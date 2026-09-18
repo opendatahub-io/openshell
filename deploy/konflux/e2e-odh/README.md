@@ -15,6 +15,7 @@ to the next phase. Local `mise run e2e:odh*` tasks use the same plan,
 entrypoint, and deployment path. Tier 2 runs shared mode followed by
 managed-workspace mode; its shared phase also runs the Python
 gateway E2E. Each nextest-backed tier runs image provenance once in the shared phase.
+Tier 3 adds a gateway failover phase backed by external PostgreSQL.
 The entrypoint preserves
 cleanup on failures and signals, continues after a test-phase failure, and
 merges the ordered JUnit files into `agent-ops_xunit.xml` with one `agent-ops`

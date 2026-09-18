@@ -206,6 +206,10 @@ if [[ "${TIER}" =~ ^[[:alnum:]_-]+$ ]]; then
 fi
 plan_json="$("${PYTHON_BIN}" "${PLAN_RESOLVER}" "${TIER}" "${TIERS_FILE}")"
 phase_lines="$(printf '%s' "${plan_json}" | "${PYTHON_BIN}" -c 'import json,sys; print(chr(10).join(p["name"]+"|"+p["mode"]+"|"+",".join(p["runners"]) for p in json.load(sys.stdin)["phases"]))')"
+[[ -n "${phase_lines}" ]] || {
+	echo "ERROR: ${TIER} did not resolve the required phase" >&2
+	exit 1
+}
 phase_count=0
 while IFS= read -r _; do ((phase_count+=1)); done <<< "${phase_lines}"
 has_python_runner=0
