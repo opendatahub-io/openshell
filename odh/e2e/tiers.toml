@@ -8,6 +8,10 @@ expected_helm_values = { gatewayConfig = { "openshell.gateway.auth" = { allow_un
 helm_values = ["deploy/helm/openshell/ci/values-workspace-managed.yaml"]
 expected_helm_values = { gatewayConfig = { "openshell.gateway.auth" = { allow_unauthenticated_users = false }, "openshell.drivers.kubernetes" = { workspace_mode = "managed", image_pull_policy = "IfNotPresent", sandbox_runtime_image_pull_policy = "IfNotPresent", supervisor_image_pull_policy = "IfNotPresent" } } }
 
+[modes.ha]
+helm_values = ["deploy/helm/openshell/ci/values-high-availability.yaml"]
+expected_helm_values = { replicaCount = 2, workload = { kind = "deployment" }, server = { externalDbSecret = "openshell-ha-pg" }, gatewayConfig = { "openshell.gateway.auth" = { allow_unauthenticated_users = false }, "openshell.drivers.kubernetes" = { workspace_mode = "shared", image_pull_policy = "IfNotPresent", sandbox_runtime_image_pull_policy = "IfNotPresent", supervisor_image_pull_policy = "IfNotPresent" } } }
+
 [smoke]
 description = "Component-level critical tests (5 min target)"
 # The standalone smoke binary was removed in favor of the portable CLI
@@ -40,8 +44,15 @@ odh_filter = "tier2::managed_identity::"
 runners = ["nextest", "workspace-managed"]
 
 [tier3]
-description = "Reserved for negative and destructive tests; currently image provenance only"
+description = "Shared image provenance and dedicated HA gateway failover"
 include_image_provenance = true
+
+[tier3.ha]
+description = "Destructive HA gateway failover coverage"
+mode = "ha"
+odh_filter = "tier3::gateway_failover::"
+include_image_provenance = false
+run_ignored = true
 
 [python]
 description = "Supported upstream Python gateway E2E on OpenShift"

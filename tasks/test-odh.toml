@@ -54,7 +54,7 @@ depends = ["build:openshell-cli", "odh:python-dev"]
 run = "odh/scripts/e2e-odh-entrypoint.sh tier2"
 
 ["e2e:odh:tier3"]
-description = "Run ODH Tier 3 image provenance; no tier-specific scenarios yet"
+description = "Run ODH Tier 3 image provenance and HA gateway failover"
 depends = ["build:openshell-cli"]
 run = "odh/scripts/e2e-odh-entrypoint.sh tier3"
 

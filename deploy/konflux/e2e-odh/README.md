@@ -16,13 +16,15 @@ phase's configured ODH Rust, upstream managed-workspace, and Python runners,
 then tears down that deployment before moving to the next phase. Local
 mise e2e:odh tasks use the same plan, entrypoint, and deployment path. Tier 2
 runs shared mode followed by managed-workspace mode; its shared phase also runs
-the Python gateway E2E, and its managed phase runs both Rust packages. The
-entrypoint preserves cleanup on failures and signals, continues after a
+the Python gateway E2E, and its managed phase runs both Rust packages.
+Tier 3 runs image provenance in shared mode, then gateway failover with
+external PostgreSQL. The entrypoint preserves cleanup on failures and signals,
+continues after a
 test-phase failure, and merges ordered JUnit files into agent-ops_xunit.xml
 with one agent-ops suite for Jenkins discovery, plus a tier-specific HTML report. A
 missing or empty phase report becomes a failure testcase, including when
 deployment fails before tests start. Phase reports remain available as
-e2e-odh-<tier>-<phase>.xml. The no-deploy option is supported only for
+`e2e-odh-<tier>-<phase>.xml`. The no-deploy option is supported only for
 single-phase tiers. Extracted client mTLS material is stored in a mode 0700
 directory with mode 0600 files. The runtime image owns its home and workspace
 as UID/GID 1001:1001, matching the Shift-Left pipeline's Podman user and

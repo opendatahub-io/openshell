@@ -6,3 +6,4 @@ mod odh_harness;
 mod smoke;
 mod tier1;
 mod tier2;
+mod tier3;
