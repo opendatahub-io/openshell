@@ -79,6 +79,50 @@ for key in raw:
 ')
 echo "ok: all tiers resolve"
 
+echo ">> every tier filter references binaries enabled by the ODH feature"
+"${PYTHON_BIN}" - "${ROOT}" <<'PY'
+import importlib.util
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+root = Path(sys.argv[1])
+e2e = root / "e2e/rust"
+manifest = tomllib.loads((e2e / "Cargo.toml").read_text())
+features = manifest["features"]
+enabled = set()
+pending = ["e2e-odh", "default"]
+while pending:
+    feature = pending.pop()
+    if feature in enabled:
+        continue
+    enabled.add(feature)
+    pending.extend(item for item in features.get(feature, []) if item in features)
+
+explicit = {target["name"]: target for target in manifest.get("test", [])}
+binaries = {path.stem for path in (e2e / "tests").glob("*.rs")}
+binaries.update(path.parent.name for path in (e2e / "tests").glob("*/main.rs"))
+binaries -= explicit.keys()
+binaries.update(
+    name for name, target in explicit.items()
+    if set(target.get("required-features", [])) <= enabled
+)
+spec = importlib.util.spec_from_file_location("tier_plan", e2e / "tests/odh/tier_plan.py")
+resolver = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(resolver)
+raw = tomllib.loads((e2e / "tests/odh/tiers.toml").read_text())
+for tier in raw.keys() - {"modes", "global_test_exclusions"}:
+    for phase in resolver.load_plan(tier)["phases"]:
+        if "nextest" not in phase["runners"]:
+            continue
+        filterset = resolver.nextest_filter(phase)
+        referenced = set(re.findall(r"binary\(=([A-Za-z0-9_-]+)\)", filterset))
+        missing = referenced - binaries
+        assert not missing, f"{tier}/{phase['name']} references unavailable binaries: {sorted(missing)}"
+print("ok: every filter binary is enabled")
+PY
+
 echo ">> validation: unknown runner, phase-scoped python runner, python-only without selection"
 WORKDIR="$(mktemp -d)"
 trap 'rm -rf "${WORKDIR}"' EXIT

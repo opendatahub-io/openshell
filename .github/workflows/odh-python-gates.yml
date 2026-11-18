@@ -6,8 +6,8 @@ on:
     paths:
       - ".github/workflows/odh-python-gates.yml"
       - "e2e/python/**"
-      - "e2e/rust/tests/odh/tier_plan.py"
-      - "e2e/rust/tests/odh/tiers.toml"
+      - "e2e/rust/Cargo.toml"
+      - "e2e/rust/tests/**"
       - "deploy/konflux/e2e-odh/**"
       - "mise.toml"
       - "mise.lock"
