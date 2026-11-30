@@ -71,8 +71,9 @@ spec:
 EOF
 ```
 
-Deploy PostgreSQL from Red Hat's hardened image and pin it by digest. The image
-is public. To use a newer build, get the current digest for the `18.4` tag:
+Deploy PostgreSQL 18.4 from Red Hat's hardened image and pin it by digest. The
+image is public. To use a newer build, get the current digest for the `18.4`
+tag:
 
 ```shell
 skopeo inspect --format '{{.Digest}}' \
