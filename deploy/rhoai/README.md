@@ -140,6 +140,11 @@ The label marks the new, empty namespace as created for the installer, so
 reruns do not need `--adopt-existing`. Do not add it to a namespace that
 already existed; see [Reinstalling into an existing namespace](#reinstalling-into-an-existing-namespace).
 
+Labeling the namespace requires permission to patch namespaces. If `oc create
+namespace` succeeds but `oc label` fails, have an administrator add the label:
+without it, the installer finds its state but not the namespace marker, and a
+rerun requires `--adopt-existing`.
+
 Create a password Secret and a persistent volume claim:
 
 ```shell
@@ -511,9 +516,15 @@ After the upgrade:
   recreated. Create a new sandbox to check the new images, and check that the
   existing sandboxes still respond.
 
-You cannot roll back in place. To return to the previous versions, restore the
-database backup into an empty database, then rerun the installer with the
-previous configuration.
+You cannot roll back in place. To return to the previous versions, stop the
+gateway first so no writes reach the database during the restore
+(`oc -n "$NS" scale deployment/openshell --replicas=0`, or
+`statefulset/openshell` in SQLite mode). Restore the backup into the database
+the previous configuration points at after emptying it, then rerun the
+installer with the previous configuration. The installer requires the URI in
+`gateway-db-uri.txt` to match the existing `openshell-gateway-db` Secret, so
+restoring into a different database also requires updating that Secret and the
+URI file first.
 
 ## Uninstall
 
@@ -614,6 +625,9 @@ IDMS redirects digest references only, so the configuration must pin every image
 
 - The Dashboard's oauth2-proxy image, `registry.access.redhat.com/hi/oauth2-proxy`.
   It is not part of OpenShift AI.
+
+- The development PostgreSQL image, `registry.access.redhat.com/hi/postgresql`,
+  if the cluster uses [Set up PostgreSQL for development](#set-up-postgresql-for-development).
 
 - Any other sandbox image that users pass to `openshell sandbox create --from`.
   Mirror it, make sure an IDMS covers its repository, and reference it by
