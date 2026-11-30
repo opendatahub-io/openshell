@@ -72,8 +72,9 @@ Python dependencies at `odh`:
 }
 ```
 
-The image name is `odh-openshell-e2e`; Konflux automation generates the
-Tekton YAML files.
+The image name is `odh-openshell-e2e`. Pushes to `main` publish `:odh-stable`.
+Pushes to versioned `e2e-*` branches are documented in
+[odh/e2e-images.md](../../../odh/e2e-images.md).
 Before merging, validate the local hermetic build on both `linux/amd64` and
 `linux/arm64` using `PLATFORM` with `deploy/konflux/build-local.sh e2e-odh`.
 
