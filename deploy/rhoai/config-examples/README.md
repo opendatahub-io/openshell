@@ -13,9 +13,10 @@ cp deploy/rhoai/config-examples/config.example-rhoai-3.6-postgresql-keycloak.jso
   "${XDG_CONFIG_HOME:-$HOME/.config}/openshell-rhoai/config.json"
 ```
 
-The filenames name the gateway database backend. The generic and ODH examples
-use SQLite (`-sqlite`) and need no database; the RHOAI examples use external
-PostgreSQL (`-postgresql`) and need `gateway-db-uri.txt`. See
+The filenames name the gateway database backend. The `-sqlite` examples need
+no database; the `-postgresql` examples use external PostgreSQL and need
+`gateway-db-uri.txt`. The generic and ODH examples use SQLite, except the ODH
+Keycloak example, which is also provided with PostgreSQL. See
 [Database backend](#database-backend).
 
 Paths in `oidc.client_secret_file`, `oidc.ca_file`, and
@@ -93,6 +94,7 @@ so keep the same files. Omitting them installs the chart defaults.
 | `config.example-sqlite.json` | ODH repositories, digest placeholders | placeholder | placeholder | generic | SQLite | custom registries or versions |
 | `config.example-odh-sqlite.json` | ODH `v0.1.7-rhaiv.0` | `0.1.7` | `0.1.5` | generic | SQLite | latest OpenShell with your own IdP |
 | `config.example-odh-sqlite-keycloak.json` | ODH `v0.1.7-rhaiv.0` | `0.1.7` | `0.1.5` | Keycloak | SQLite | latest OpenShell with Keycloak, no database |
+| `config.example-odh-postgresql-keycloak.json` | ODH `v0.1.7-rhaiv.0` | `0.1.7` | `0.1.5` | Keycloak | PostgreSQL | latest OpenShell with Keycloak and a database |
 | `config.example-rhoai-3.6-postgresql.json` | RHOAI 3.6 digests | `0.1.3` | `0.1.5` | generic | PostgreSQL | match the RHOAI 3.6 operator CSV |
 | `config.example-rhoai-3.6-postgresql-keycloak.json` | RHOAI 3.6 digests | `0.1.3` | `0.1.5` | Keycloak | PostgreSQL | default README walkthrough |
 
