@@ -15,7 +15,10 @@ separately from local gateway registration, so rollout failures remove the
 owned namespace and validation failures preserve local registration. Signals
 are forwarded through the tier runner to nextest before teardown. Extracted
 client mTLS material is stored in a mode `0700` directory with mode `0600`
-files. The Rust tests consume the deployed gateway.
+files. The runtime image owns its home and workspace as UID/GID `1001:1001`,
+matching the Shift-Left pipeline's
+`podman run --userns=keep-id --user 1001:1001`. The Rust tests consume the
+deployed gateway.
 
 The image also carries a fully prefetched Python 3.11 test environment and
 generated protobuf bindings, so later named Python test modes can execute
