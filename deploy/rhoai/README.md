@@ -437,11 +437,13 @@ one with `--workspace` or `OPENSHELL_WORKSPACE`.
 Create a sandbox:
 
 ```shell
-openshell sandbox create
+openshell sandbox create --timeout 600
 ```
 
-The gateway assigns the sandbox a name and opens a shell. Exit with Control+D
-to leave it running; use `openshell sandbox list` and
+The gateway assigns the sandbox a name and opens a shell. `--timeout` is the
+provisioning idle timeout; the first create after a fresh install can spend
+longer than the 300-second default pulling the supervisor and sandbox images.
+Exit with Control+D to leave it running; use `openshell sandbox list` and
 `openshell sandbox connect <name>` to return to it.
 
 ## Upgrade an installation
@@ -694,6 +696,7 @@ available to `uv`.
 | The gateway is not ready                                             | Inspect `oc -n <namespace> logs deployment/openshell` for PostgreSQL or `statefulset/openshell` for SQLite, and check the PostgreSQL URI, credentials, network access, and any egress policy.                           |
 | OIDC login fails or reports an `x509` error                          | Confirm `oidc.issuer`, the browser callback URL, and the client settings. For a private or self-signed issuer certificate, configure `oidc.ca_file` as described above.                                                 |
 | Pods show `ImagePullBackOff`                                         | On a disconnected cluster, confirm the image is in the mirror, an IDMS covers its repository, the configuration pins it by digest, the Machine Config Pool update finished, and the pull secret has mirror credentials. |
+| The first sandbox create after a fresh install fails with `Error 127` | The supervisor and sandbox images may still be pulling on the node. Retry the create; later creates succeed once the images are cached.                                                                                  |
 | Helm cannot pull a chart                                             | The machine running `install.py` or Helm must reach `ghcr.io` and `quay.io`, or the charts must be mirrored and their URLs updated in the installer config or Helm command.                                             |
 
 ## Related guide
