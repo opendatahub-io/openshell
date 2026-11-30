@@ -510,6 +510,9 @@ podman run --rm \
   quay.io/opendatahub/odh-openshell-e2e:odh-stable smoke
 ```
 
+Versioned RHOAI releases use `quay.io/opendatahub/odh-openshell-e2e:e2e-3.6`
+(and matching branch tags). See [odh/e2e-images.md](../../../../odh/e2e-images.md).
+
 The image runs as UID/GID `1001:1001` and owns `/home/odh`, including the
 OpenShell CLI configuration directory. Keep the pipeline's `--user` setting
 at `1001:1001` so gateway registration and client mTLS material can be written.
