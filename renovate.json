@@ -86,11 +86,19 @@
       "automerge": true
     },
     {
-      "description": "ODH e2e tool updates need recomputed generic-fetcher checksums, so never automerge them",
+      "description": "ODH e2e tool updates refresh generic-fetcher checksums and are not automerged",
       "matchFileNames": ["deploy/docker/Dockerfile.konflux.e2e-odh", "deploy/konflux/e2e-odh/generic-fetcher.yaml"],
       "matchDepNames": ["astral-sh/uv", "helm/helm", "nextest-rs/nextest", "quay.io/openshift-release-dev/ocp-release"],
       "automerge": false,
-      "prBodyNotes": ["Before merging, refresh the amd64/arm64 checksums with `deploy/konflux/e2e-odh/sync-generic-fetcher.py --update <uv|helm|nextest|oc>` and commit the result; the hermetic build fails until they match."]
+      "postUpgradeTasks": {
+        "commands": [
+          "update_artifacts_lockfile -f \"$RENOVATE_POST_UPGRADE_COMMAND_DATA_FILE\""
+        ],
+        "dataFileTemplate": "[{{#each upgrades}}{\"packageFile\": \"{{{packageFile}}}\"}{{#unless @last}},{{/unless}}{{/each}}]",
+        "fileFilters": ["deploy/konflux/e2e-odh/generic-fetcher.yaml"],
+        "executionMode": "branch"
+      },
+      "prBodyNotes": ["MintMaker refreshes the checksums in `deploy/konflux/e2e-odh/generic-fetcher.yaml` before opening this PR. If the e2e prefetch still fails checksum verification, run `deploy/konflux/e2e-odh/sync-generic-fetcher.py --update uv helm nextest oc` and commit the result."]
     },
     {
       "description": "ODH e2e base-image updates require review and a two-architecture hermetic build",
