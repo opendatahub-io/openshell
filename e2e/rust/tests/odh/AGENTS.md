@@ -15,7 +15,8 @@ is the source of truth for:
 - the image-provenance check and its required env vars
   (`ALLOWED_IMAGE_REGISTRY_PREFIXES`, `NAMESPACE`, `RELEASE`, `SKIP_IMAGE_PROVENANCE`);
 - the `KUBECONFIG` isolation gotcha for `mise` tasks;
-- the Konflux e2e image, its gateway lifecycle, and report artifacts;
+- the Konflux e2e image, its gateway lifecycle, CSV runtime-image
+  selection, and report artifacts;
 - rebase guidance for keeping this fork-only directory additive against
   `NVIDIA/OpenShell`.
 

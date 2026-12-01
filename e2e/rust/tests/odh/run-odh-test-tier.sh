@@ -90,8 +90,9 @@ fi
 
 mkdir -p "${ROOT}/results"
 junit_xml="${ROOT}/results/e2e-odh.xml"
-report="${ROOT}/results/${name}.xml"
-rm -f "${junit_xml}" "${report}" "${report%.xml}.html"
+report="${ROOT}/results/${name}-xunit.xml"
+html_report="${ROOT}/results/${name}.html"
+rm -f "${junit_xml}" "${report}" "${html_report}"
 
 nextest_args=(
 	--profile e2e-odh
@@ -140,7 +141,7 @@ if [[ -f "${junit_xml}" ]]; then
 	if command -v xsltproc >/dev/null 2>&1; then
 		xsltproc --stringparam title "${name}" \
 			"${ROOT}/scripts/junit-to-html.xsl" "${report}" \
-			> "${report%.xml}.html" \
+			> "${html_report}" \
 			|| echo "WARNING: failed to render HTML report" >&2
 	else
 		echo "WARNING: xsltproc not found; HTML report unavailable" >&2

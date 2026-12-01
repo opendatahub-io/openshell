@@ -4,11 +4,16 @@
 # opendatahub-io fork: downstream-only ODH/RHOAI e2e tasks.
 # Fork-only file — see e2e/rust/tests/odh/README.md.
 #
-# All tasks require oc CLI authenticated to an OpenShift cluster with
-# ODH/RHOAI installed and the OpenShell gateway deployed. All tasks also
-# require ALLOWED_IMAGE_REGISTRY_PREFIXES for the image provenance test
-# (smoke::image_provenance, see e2e/rust/tests/odh/smoke/image_provenance.rs)
-# — it runs automatically whenever the odh binary runs unfiltered.
+# Cluster tasks require oc CLI authenticated to an OpenShift cluster with
+# ODH/RHOAI installed and the OpenShell gateway deployed. They also require
+# ALLOWED_IMAGE_REGISTRY_PREFIXES for the image provenance test
+# (smoke::image_provenance). The e2e image entrypoint discovers runtime
+# images from the installed operator CSV; see e2e/rust/tests/odh/README.md.
+
+["test:odh-infra"]
+description = "Test ODH e2e image discovery and deployment contracts without a cluster"
+run = 'uv run --no-project "${OPENSHELL_E2E_TEST_BASH:-bash}" odh/scripts/tests/test_discover_e2e_images.sh'
+run_windows = "echo Skipping test:odh-infra: Unix ODH deployment scripts do not apply on Windows."
 
 ["e2e:odh"]
 description = "Run all ODH-specific tests (all tiers, ODH binary only), including image provenance"

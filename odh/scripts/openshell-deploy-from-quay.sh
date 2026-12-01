@@ -17,15 +17,18 @@
 #   - oc logged in to the target OpenShift cluster with cluster-admin access
 #   - helm and openshell installed
 #   - Images already pushed to
-#     quay.io/opendatahub/odh-openshell-{gateway,supervisor,sandbox}:<tag>
+#     quay.io/opendatahub/odh-openshell-{gateway,supervisor,sandbox}
+#     as a tag or digest-pinned reference (CSV discovery supplies the latter)
 #
 # Env overrides:
-#   IMAGE_TAG        image tag to deploy (required without Git branch metadata)
+#   IMAGE_TAG        tag for bare image repositories (otherwise inferred from Git)
 #   QUAY_NAMESPACE   quay.io namespace (default: opendatahub)
-#   GATEWAY_IMAGE    full gateway image repository override
-#   GATEWAY_IMAGE_DIGEST optional gateway digest, overriding IMAGE_TAG for Helm
-#   SUPERVISOR_IMAGE full supervisor image repository override
-#   SANDBOX_IMAGE    full sandbox image repository override
+#   GATEWAY_IMAGE    gateway image reference (bare repository uses IMAGE_TAG)
+#   GATEWAY_IMAGE_DIGEST optional gateway digest override
+#   SUPERVISOR_IMAGE supervisor image reference (bare repository uses IMAGE_TAG)
+#   SUPERVISOR_IMAGE_DIGEST optional supervisor digest override
+#   SANDBOX_IMAGE    sandbox image reference (bare repository uses IMAGE_TAG)
+#   SANDBOX_IMAGE_DIGEST optional sandbox runtime digest override
 #   NAMESPACE        target k8s namespace (default: openshell)
 #   RELEASE          Helm release name (default: openshell)
 #   ROUTE_HOST       gateway Route hostname (default: openshell.<apps domain>)
@@ -89,6 +92,8 @@ confirm_action() {
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+# shellcheck source=e2e/support/gateway-common.sh
+source "${REPO_ROOT}/e2e/support/gateway-common.sh"
 CHART="${REPO_ROOT}/deploy/helm/openshell"
 
 QUAY_NAMESPACE="${QUAY_NAMESPACE:-opendatahub}"
@@ -154,34 +159,92 @@ if [[ "${ACTION}" == teardown ]]; then
 	exit 0
 fi
 
-if [[ -z "${IMAGE_TAG:-}" ]]; then
+GATEWAY_IMAGE="${GATEWAY_IMAGE:-${QNS}/odh-openshell-gateway}"
+SUPERVISOR_IMAGE="${SUPERVISOR_IMAGE:-${QNS}/odh-openshell-supervisor}"
+SANDBOX_IMAGE="${SANDBOX_IMAGE:-${QNS}/odh-openshell-sandbox}"
+needs_image_tag=0
+for image in "${GATEWAY_IMAGE}" "${SUPERVISOR_IMAGE}" "${SANDBOX_IMAGE}"; do
+	if ! e2e_image_reference_is_complete "${image}"; then needs_image_tag=1; fi
+done
+if [[ "${needs_image_tag}" == 1 && -z "${IMAGE_TAG:-}" ]]; then
 	if ! branch="$(git -C "${REPO_ROOT}" symbolic-ref --quiet --short HEAD)"; then
-		fail "IMAGE_TAG is required when the source tree has no Git branch metadata"
+		fail "IMAGE_TAG is required for bare image repositories when the source tree has no Git branch metadata"
 	fi
 	IMAGE_TAG="${branch//\//-}"
 	IMAGE_TAG="${IMAGE_TAG//[^a-zA-Z0-9._-]/}"
 	IMAGE_TAG="${IMAGE_TAG:0:128}"
 fi
 
-GATEWAY_IMAGE="${GATEWAY_IMAGE:-${QNS}/odh-openshell-gateway}"
-SUPERVISOR_IMAGE="${SUPERVISOR_IMAGE:-${QNS}/odh-openshell-supervisor}"
-SANDBOX_IMAGE="${SANDBOX_IMAGE:-${QNS}/odh-openshell-sandbox}"
-for image in "${GATEWAY_IMAGE}" "${SUPERVISOR_IMAGE}" "${SANDBOX_IMAGE}"; do
-	[[ "${image}" == */* ]] || fail "image repository must include a registry: ${image}"
+# Helm receives image components through --set-string, so references must not
+# carry Helm map separators (',' or '=') that could inject additional values.
+validate_image_reference() {
+	local name="$1" image="$2" repository tag digest
+	repository="$(e2e_image_reference_repository "${image}")"
+	[[ "${repository}" =~ ^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)+$ ]] ||
+		fail "${name} must be a lowercase registry/repository reference without Helm separators"
+	# An absent tag is valid (digest-pinned or registry default), but a tag
+	# delimiter must carry a tag: an empty one would silently fall back to
+	# the cluster's default tag instead of failing the typo.
+	local last_component="${image%%@*}"
+	last_component="${last_component##*/}"
+	if [[ "${last_component}" == *:* ]]; then
+		# Extract the tag from the last path component before any digest,
+		# not from e2e_image_reference_tag: that helper intentionally
+		# returns an empty string for references that carry a digest,
+		# which would reject the valid repo:tag@sha256:… form.
+		tag="${last_component##*:}"
+		[[ "${tag}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] ||
+			fail "${name} must carry a valid image tag without Helm separators"
+	fi
+	# Likewise, a digest delimiter must carry a valid sha256 digest: an
+	# empty digest would silently drop the pin and deploy an unpinned,
+	# mutable reference.
+	if [[ "${image}" == *@* ]]; then
+		digest="$(e2e_image_reference_digest "${image}")"
+		[[ "${digest}" =~ ^sha256:[a-f0-9]{64}$ ]] ||
+			fail "${name} must carry a valid sha256 digest without Helm separators"
+	fi
+}
+
+GATEWAY_IMAGE_REF="$(e2e_resolve_image_reference "${GATEWAY_IMAGE}" "${IMAGE_TAG:-}")"
+SUPERVISOR_IMAGE_REF="$(e2e_resolve_image_reference "${SUPERVISOR_IMAGE}" "${IMAGE_TAG:-}")"
+SANDBOX_IMAGE_REF="$(e2e_resolve_image_reference "${SANDBOX_IMAGE}" "${IMAGE_TAG:-}")"
+
+# Validate the resolved references: an operator-supplied IMAGE_TAG joins the
+# reference during resolution, and every component reaches Helm through
+# --set-string.
+validate_image_reference GATEWAY_IMAGE "${GATEWAY_IMAGE_REF}"
+validate_image_reference SUPERVISOR_IMAGE "${SUPERVISOR_IMAGE_REF}"
+validate_image_reference SANDBOX_IMAGE "${SANDBOX_IMAGE_REF}"
+
+# Apply an explicit <component>_IMAGE_DIGEST override to a resolved image
+# reference. A digest already embedded in the reference must agree with the
+# override; silently picking one could deploy a different image than intended.
+apply_image_digest() {
+	local digest_var="$1" ref_var="$2" digest ref
+	digest="${!digest_var:-}"
+	ref="${!ref_var}"
+	if [[ -z "${digest}" ]]; then
+		return 0
+	fi
+	[[ "${digest}" =~ ^sha256:[a-f0-9]{64}$ ]] ||
+		fail "${digest_var} must be a lowercase sha256 digest (sha256:<64 hex digits>)"
+	if e2e_image_reference_has_digest "${ref}"; then
+		[[ "${ref}" == *"@${digest}" ]] ||
+			fail "${digest_var} conflicts with the digest already present in ${ref_var}: ${ref}"
+		return 0
+	fi
+	printf -v "${ref_var}" '%s@%s' "$(e2e_image_reference_repository "${ref}")" "${digest}"
+}
+
+apply_image_digest GATEWAY_IMAGE_DIGEST GATEWAY_IMAGE_REF
+apply_image_digest SUPERVISOR_IMAGE_DIGEST SUPERVISOR_IMAGE_REF
+apply_image_digest SANDBOX_IMAGE_DIGEST SANDBOX_IMAGE_REF
+
+for image_ref in "${GATEWAY_IMAGE_REF}" "${SUPERVISOR_IMAGE_REF}" "${SANDBOX_IMAGE_REF}"; do
+	[[ -n "$(e2e_image_reference_registry "${image_ref}")" ]] ||
+		fail "image reference must include a registry: ${image_ref}"
 done
-GATEWAY_REGISTRY="${GATEWAY_IMAGE%%/*}"
-GATEWAY_REPOSITORY="${GATEWAY_IMAGE#*/}"
-SUPERVISOR_REGISTRY="${SUPERVISOR_IMAGE%%/*}"
-SUPERVISOR_REPOSITORY="${SUPERVISOR_IMAGE#*/}"
-SANDBOX_REGISTRY="${SANDBOX_IMAGE%%/*}"
-SANDBOX_REPOSITORY="${SANDBOX_IMAGE#*/}"
-IMAGE_DIGEST_ARGS=()
-GATEWAY_IMAGE_REF="${GATEWAY_IMAGE}:${IMAGE_TAG}"
-if [[ -n "${GATEWAY_IMAGE_DIGEST:-}" ]]; then
-	[[ "${GATEWAY_IMAGE_DIGEST}" == sha256:* ]] || fail "GATEWAY_IMAGE_DIGEST must start with sha256:"
-	IMAGE_DIGEST_ARGS+=(--set-string "gateway.image.digest=${GATEWAY_IMAGE_DIGEST}")
-	GATEWAY_IMAGE_REF="${GATEWAY_IMAGE}@${GATEWAY_IMAGE_DIGEST}"
-fi
 
 if [[ -z "${ROUTE_HOST:-}" ]]; then
 	APPS="$(oc get ingresses.config/cluster -o jsonpath='{.spec.domain}')"
@@ -200,8 +263,8 @@ echo "  Gateway name: ${GATEWAY_NAME}"
 echo "  Route host:   ${ROUTE_HOST}"
 echo "  Images:"
 echo "    - ${GATEWAY_IMAGE_REF}"
-echo "    - ${SUPERVISOR_IMAGE}:${IMAGE_TAG}"
-echo "    - ${SANDBOX_IMAGE}:${IMAGE_TAG}"
+echo "    - ${SUPERVISOR_IMAGE_REF}"
+echo "    - ${SANDBOX_IMAGE_REF}"
 echo "  Actions:"
 echo "    1. Replace namespace '${NAMESPACE}' if it exists"
 echo "    2. Create namespace"
@@ -245,25 +308,30 @@ oc create namespace "${NAMESPACE}" --dry-run=client -o yaml |
 	oc create -f -
 
 echo ">> Deploying OpenShell via Helm"
+image_helm_args=()
+append_image_helm_args() {
+	local component="$1" image_ref="$2" value
+	for value in \
+		"registry=$(e2e_image_reference_registry "${image_ref}")" \
+		"repository=$(e2e_image_reference_repository_path "${image_ref}")" \
+		"tag=$(e2e_image_reference_tag "${image_ref}")" \
+		"digest=$(e2e_image_reference_digest "${image_ref}")"; do
+		image_helm_args+=(--set-string "${component}.image.${value}")
+	done
+}
+append_image_helm_args gateway "${GATEWAY_IMAGE_REF}"
+append_image_helm_args supervisor "${SUPERVISOR_IMAGE_REF}"
+append_image_helm_args sandboxRuntime "${SANDBOX_IMAGE_REF}"
 helm upgrade --install "${RELEASE}" "${CHART}" \
 	--namespace "${NAMESPACE}" --create-namespace \
-	--set-string "gateway.image.registry=${GATEWAY_REGISTRY}" \
-	--set-string "gateway.image.repository=${GATEWAY_REPOSITORY}" \
-	--set-string "gateway.image.tag=${IMAGE_TAG}" \
-	--set-string "supervisor.image.registry=${SUPERVISOR_REGISTRY}" \
-	--set-string "supervisor.image.repository=${SUPERVISOR_REPOSITORY}" \
-	--set-string "supervisor.image.tag=${IMAGE_TAG}" \
-	--set-string "sandboxRuntime.image.registry=${SANDBOX_REGISTRY}" \
-	--set-string "sandboxRuntime.image.repository=${SANDBOX_REPOSITORY}" \
-	--set-string "sandboxRuntime.image.tag=${IMAGE_TAG}" \
+	"${image_helm_args[@]}" \
 	--set "sandbox.image.pullPolicy=IfNotPresent" \
 	--set "podSecurityContext.fsGroup=null" \
 	--set "securityContext.runAsUser=null" \
 	--set "openshiftRoute.enabled=true" \
 	--set "openshiftRoute.host=${ROUTE_HOST}" \
 	--set "pkiInitJob.serverDnsNames[0]=${ROUTE_HOST}" \
-	--set "server.auth.allowUnauthenticatedUsers=true" \
-	"${IMAGE_DIGEST_ARGS[@]}"
+	--set "server.auth.allowUnauthenticatedUsers=true"
 
 echo ">> Waiting for gateway rollout"
 if ! oc -n "${NAMESPACE}" rollout status "statefulset/${HELM_FULLNAME}" --timeout=300s; then

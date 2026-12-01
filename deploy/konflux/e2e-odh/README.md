@@ -7,10 +7,21 @@ RPMs, and cluster tools prefetched by Hermeto for a network-isolated build. The 
 archive, Cargo and nextest executables, cluster tools, the SSH client needed
 by sandbox lifecycle tests, and Git for repository workloads.
 
-At runtime, the image entrypoint uses the Quay deployment script to create a
-gateway on the target OpenShift cluster, runs one selected test tier, writes
-JUnit and HTML reports to a mounted results directory, and tears down the
-deployment. Cleanup is armed before deployment and tracks namespace creation
+At runtime, the image entrypoint discovers digest-pinned runtime images from
+the installed RHOAI/ODH operator CSV, then uses the Quay deployment script to
+create a gateway on the target OpenShift cluster, runs one selected test
+tier, writes JUnit (`e2e-odh-<tier>-xunit.xml`) and HTML
+(`e2e-odh-<tier>.html`) reports to a mounted results directory, and tears
+down the deployment. Discovery uses a bash-only `discover_e2e_images`
+function compatible with Bash 3.2 and later. It fetches the selected CSV's
+deployment env vars and related images in one request, retries transient
+query failures up to three attempts, and stops before deployment if a query
+still fails. Discovered images must come from the expected registry
+(`registry.redhat.io/rhoai/` for RHOAI, `quay.io/opendatahub/` for ODH) and
+match `^[a-z0-9._/-]+@sha256:[0-9a-f]{64}$`. Per-image environment overrides
+take precedence. See
+[runtime image selection](../../../e2e/rust/tests/odh/README.md#runtime-image-selection).
+Cleanup is armed before deployment and tracks namespace creation
 separately from local gateway registration, so rollout failures remove the
 owned namespace and validation failures preserve local registration. Signals
 are forwarded through the tier runner to nextest before teardown. Extracted

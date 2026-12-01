@@ -98,7 +98,12 @@ criticality, not just copied as-is.
 
 Smoke covers gateway reachability, sandbox lifecycle, and image provenance.
 Tier 1 checks the process-supervisor SELinux label and its mapped upstream
-tests. Tier 2 and Tier 3 have no ODH scenarios yet; they run their mapped
+tests. It excludes four sandbox lifecycle tests after intermittent OpenShift
+failures: `canonical_main_disconnect_reconnect_replays_history_for_same_process`,
+`canonical_main_exit_255_is_not_retried_as_transport_failure`,
+`on_failure_policy_replaces_runtime_and_preserves_workspace`, and
+`canonical_main_and_exec_receive_declared_environment`. Full still includes all four.
+Tier 2 and Tier 3 have no ODH scenarios yet; they run their mapped
 upstream tests and the image provenance check. Add scenarios by creating a
 `.rs` file under the tier's directory and declaring it with a `mod` line in
 that tier's `mod.rs`.
@@ -160,6 +165,7 @@ context you happen to have active elsewhere. This means:
 | `mise run e2e:odh:tier1` | Tier 1: mapped upstream tests + ODH `tier1::` + image provenance |
 | `mise run e2e:odh:tier2` | Tier 2: mapped upstream tests + ODH `tier2::` + image provenance |
 | `mise run e2e:odh:tier3` | Tier 3: mapped upstream tests + ODH `tier3::` + image provenance |
+| `mise run test:odh-infra` | CSV discovery and deploy-script contracts (no cluster) |
 | `cargo nextest run --manifest-path e2e/rust/Cargo.toml --features e2e-odh --test odh -E 'test(=module::test_name)'` | A single ODH test function |
 
 Example, running the Smoke tier against a real cluster:
@@ -173,7 +179,10 @@ ALLOWED_IMAGE_REGISTRY_PREFIXES="quay.io/opendatahub/,nvcr.io/nvidia/base/" \
 ```
 
 `ALLOWED_IMAGE_REGISTRY_PREFIXES` is required by the image provenance test —
-see below. For RHOAI images, use
+see below. Runtime images in the e2e image default to the installed operator
+CSV; `IMAGE_TAG` is only needed for bare repository overrides or fallback
+images without Git metadata — see [Runtime image selection](#runtime-image-selection).
+For RHOAI images, use
 `registry.redhat.io/,nvcr.io/nvidia/base/` instead. Set `NAMESPACE`/`RELEASE`
 too if your deployment doesn't use the defaults (`openshell`/`openshell`).
 The Quay deployment script sets
@@ -204,7 +213,8 @@ SELinux-specific proxy fixture.
 `e2e-odh` activates the upstream `e2e-kubernetes` and `e2e` features.
 `run-odh-test-tier.sh` selects tests with one nextest filter per tier.
 `e2e:odh` selects the `odh` binary; `e2e:odh:full` selects every test binary
-enabled by those features. Both produce JUnit XML and HTML in `results/`.
+enabled by those features. Both produce JUnit XML (`e2e-odh-<tier>-xunit.xml`)
+and HTML (`e2e-odh-<tier>.html`) in `results/`.
 
 ### Every `e2e:odh*` task runs the image provenance check
 
@@ -314,21 +324,97 @@ replace an existing namespace unless
 cleaned up after namespace creation; validation failures preserve local
 gateway registration. SIGTERM is forwarded to nextest before teardown.
 The kubeconfig must permit
-namespace creation, Helm deployment, and the OpenShift operations used by
-the tests. Set `OPENSHELL_E2E_DEPLOY_GATEWAY=0` only when a gateway is
+namespace creation, Helm deployment, listing operator CSVs, and the OpenShift
+operations used by the tests. Set `OPENSHELL_E2E_DEPLOY_GATEWAY=0` only when a gateway is
 already deployed and configured for the CLI inside the container.
 
-The environment file must set `IMAGE_TAG` for the gateway, supervisor,
-and sandbox images, plus `ALLOWED_IMAGE_REGISTRY_PREFIXES` for the
-provenance test. By default, the deployment uses the
+The environment file must set `ALLOWED_IMAGE_REGISTRY_PREFIXES` for the
+provenance test. Runtime image selection follows the same rules as
+[Runtime image selection](#runtime-image-selection): digest-pinned CSV
+images need no `IMAGE_TAG`. By default, unset images fall back to the
 `quay.io/opendatahub/odh-openshell-*` midstream repositories.
 Override `QUAY_NAMESPACE`, `GATEWAY_IMAGE`, `SUPERVISOR_IMAGE`, or
-`SANDBOX_IMAGE` when testing another repository. `NAMESPACE`, `RELEASE`,
-`ROUTE_HOST`, and `GATEWAY_NAME` control the deployment. The image writes
-`e2e-odh-<tier>.xml` and
-`e2e-odh-<tier>.html` to `results/`. Set
-`OPENSHELL_E2E_REPORT_NAME` to choose another basename. The JUnit report
-is produced by one nextest invocation per tier.
+`SANDBOX_IMAGE` when testing another repository. Bare repositories inherit
+`IMAGE_TAG`; complete tagged or digest references do not need it. In the
+test image, which has no Git branch metadata, set `IMAGE_TAG` when using
+bare repositories. `NAMESPACE`, `RELEASE`, `ROUTE_HOST`, and `GATEWAY_NAME`
+control the deployment. The image writes
+`e2e-odh-<tier>-xunit.xml` and `e2e-odh-<tier>.html` to `results/` so Jenkins'
+`**/*unit*.xml` pattern collects them. Set `OPENSHELL_E2E_REPORT_NAME` to
+choose another basename (`<name>-xunit.xml` and `<name>.html`). The JUnit
+report is produced by one nextest invocation per tier.
+
+### Runtime image selection
+
+Before deploying, the image entrypoint's `discover_e2e_images` function
+detects RHOAI or ODH by listing operator ClusterServiceVersions (CSVs)
+across namespaces. Discovery supports Bash 3.2 and later. After checking
+the OLM API, it uses two `oc` calls: one jsonpath listing for
+`namespace|name|phase|copiedFrom|reason`, then one fetch of the selected
+CSV's deployment env vars and `spec.relatedImages`. It selects the single
+`Succeeded` CSV named `rhods-operator.*` or `opendatahub-operator.*`,
+ignoring OLM copies (`metadata.labels["olm.copiedFrom"]`) and
+`status.reason == "Copied"`. It reads these environment variables from the
+CSV's deployment containers, falling back to `spec.relatedImages` entries
+when the env vars are absent:
+
+| E2E override | CSV environment variable | relatedImages name |
+|---|---|---|
+| `GATEWAY_IMAGE` | `RELATED_IMAGE_ODH_OPENSHELL_GATEWAY_IMAGE` | `odh_openshell_gateway_image` |
+| `SANDBOX_IMAGE` | `RELATED_IMAGE_ODH_OPENSHELL_SANDBOX_IMAGE` | `odh_openshell_sandbox_image` |
+| `SUPERVISOR_IMAGE` | `RELATED_IMAGE_ODH_OPENSHELL_SUPERVISOR_IMAGE` | `odh_openshell_supervisor_image` |
+
+Discovered references must be sha256-pinned
+(`^[a-z0-9._/-]+@sha256:[0-9a-f]{64}$`) and must come from the expected
+registry for the detected product:
+
+- **RHOAI** (`rhods-operator.*`): `registry.redhat.io/rhoai/`
+- **ODH** (`opendatahub-operator.*`): `quay.io/opendatahub/`
+
+This registry allowlist prevents a rogue CSV from injecting images from an
+unauthorized registry. The strict character class also rejects `,` and `=`,
+preventing Helm `--set-string` injection.
+
+Discovery preserves the full `registry/repository@sha256:...` references.
+The kubeconfig must allow cluster API discovery and listing
+`clusterserviceversions.operators.coreos.com` across namespaces.
+
+Set any of the three override variables to replace that image; the remaining
+images still come from the CSV. Setting all three bypasses CSV discovery,
+including its permission requirements. For example, this environment file
+replaces just the gateway:
+
+```shell
+GATEWAY_IMAGE=quay.io/my-team/odh-openshell-gateway:custom
+ALLOWED_IMAGE_REGISTRY_PREFIXES=quay.io/my-team/,registry.redhat.io/,nvcr.io/nvidia/base/
+```
+
+Fully tagged or digest-pinned images need no `IMAGE_TAG`. Bare repositories
+use `IMAGE_TAG`, falling back to a sanitized Git branch name when available.
+`IMAGE_TAG` alone does not override CSV images. `GATEWAY_IMAGE_DIGEST` still
+overrides the selected gateway digest.
+
+If OLM is absent or no RHOAI/ODH operator CSV is installed, deployment keeps
+the existing `quay.io/opendatahub/odh-openshell-*` defaults for unset images.
+`QUAY_NAMESPACE` changes the namespace of those fallback repositories.
+Query failures, multiple successful operator CSVs, or an installed operator
+without a successful CSV stop the run before deployment. Missing, conflicting,
+unpinned, or wrong-registry CSV images also stop the run unless that image
+has an explicit override. `OPENSHELL_E2E_DEPLOY_GATEWAY=0` skips discovery.
+
+Each discovery query has a 30-second request timeout. Transient API failures
+(such as timeouts, throttling, and connection resets) receive up to three
+attempts with 1-second and 2-second backoff. Authorization errors fail
+immediately; exhausted retries stop the run before deployment.
+
+Run the discovery and deployment contract tests without a cluster:
+
+```shell
+mise run test:odh-infra
+```
+
+To select the system Bash (including macOS Bash 3.2), set
+`OPENSHELL_E2E_TEST_BASH=/bin/bash`.
 
 Konflux automation creates the Tekton YAML files for the e2e image.
 
