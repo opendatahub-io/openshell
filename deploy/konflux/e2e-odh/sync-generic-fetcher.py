@@ -90,7 +90,7 @@ TOOLS = {
 
 _ARG = re.compile(r"^ARG (?P<name>[A-Z_]+)=(?P<value>\S+)$", re.MULTILINE)
 _ARTIFACT = re.compile(
-    r'^  - download_url: (?P<url>\S+)\n    checksum: "(?P<checksum>[^"]+)"\n    filename: (?P<filename>\S+)$',
+    r'^  - download_url:[ \t]*(?:\n[ \t]+)?(?P<url>\S+)\n    checksum: "(?P<checksum>[^"]+)"\n    filename: (?P<filename>\S+)$',
     re.MULTILINE,
 )
 _CHECKSUM = re.compile(r"sha256:[0-9a-f]{64}\Z")

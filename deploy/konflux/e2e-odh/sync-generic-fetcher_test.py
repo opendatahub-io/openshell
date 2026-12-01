@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import io
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stderr
 from email.message import Message
@@ -197,6 +198,34 @@ class SyncGenericFetcherTests(unittest.TestCase):
             sync_generic_fetcher.published_checksum(
                 "https://example.test/artifact.sha256", "expected-asset.tar.gz"
             )
+
+    def test_read_fetcher_accepts_folded_download_urls(self) -> None:
+        checksum = "sha256:" + "a" * 64
+        url = (
+            "https://github.com/astral-sh/uv/releases/download/0.13.10/"
+            "uv-x86_64-unknown-linux-gnu.tar.gz"
+        )
+        filename = "uv-0.13.10-x86_64-unknown-linux-gnu.tar.gz"
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".yaml", delete=False
+        ) as handle:
+            handle.write(
+                "artifacts:\n"
+                "  - download_url: \n"
+                f"      {url}\n"
+                f'    checksum: "{checksum}"\n'
+                f"    filename: {filename}\n"
+            )
+            path = Path(handle.name)
+        try:
+            _, artifacts = sync_generic_fetcher.read_fetcher(path)
+        finally:
+            path.unlink(missing_ok=True)
+
+        self.assertEqual(
+            [(a.url, a.checksum, a.filename) for a in artifacts],
+            [(url, checksum, filename)],
+        )
 
     def test_uv_sidecar_accepts_its_unversioned_asset_name(self) -> None:
         _, versioned_filename, sidecar_url, sidecar_filename = (
