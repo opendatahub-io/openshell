@@ -694,13 +694,13 @@ arches:
     name: gawk-all-langpacks
     evr: 5.1.0-7.el9
     sourcerpm: gawk-5.1.0-7.el9.src.rpm
-  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/appstream/os/Packages/g/git-core-2.52.0-1.el9.x86_64.rpm
+  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/appstream/os/Packages/g/git-core-2.52.1-1.el9_9.x86_64.rpm
     repoid: ubi-9-for-x86_64-appstream-rpms
-    size: 5293286
-    checksum: sha256:6264aa556d583604f34def3674f5830a70cfee0aac283719e4df295db38acb53
+    size: 5296855
+    checksum: sha256:6ba3fae1010b62fd3f59bbc143dc9eac4b42a000747419090222c793bb71489f
     name: git-core
-    evr: 2.52.0-1.el9
-    sourcerpm: git-2.52.0-1.el9.src.rpm
+    evr: 2.52.1-1.el9_9
+    sourcerpm: git-2.52.1-1.el9_9.src.rpm
   - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/appstream/os/Packages/l/libtool-ltdl-2.4.6-46.el9.x86_64.rpm
     repoid: ubi-9-for-x86_64-appstream-rpms
     size: 38043
