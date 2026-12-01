@@ -26,10 +26,11 @@ To move an OpenShell  installation to newer releases, see [Upgrade an installati
 - Cluster nodes must be able to pull the configured images. RHOAI images from
   `registry.redhat.io` require cluster pull credentials. For disconnected
   clusters, see [Disconnected clusters](#disconnected-clusters) for image mirroring guidance.
-- A PostgreSQL database reachable from the OpenShell namespace, and an OIDC
-  provider reachable from the workloads and users, with a confidential browser
-  client using PKCE S256. The example uses Keycloak and PostgreSQL. For a
-  development Keycloak deployment, follow the [Keycloak development guide](keycloak-dev-guide.md).
+- A PostgreSQL 15 or newer database reachable from the OpenShell namespace,
+  and an OIDC provider reachable from the workloads and users, with a
+  confidential browser client using PKCE S256. The example uses Keycloak and
+  PostgreSQL. For a development Keycloak deployment, follow the
+  [Keycloak development guide](keycloak-dev-guide.md).
 - Permission to create resources in the target namespace. Cluster-scoped
   permission to create namespaces when the installer creates it, read the
   Namespace object, the Agent Sandbox CRD, the ClusterVersion, StorageClasses,
@@ -165,8 +166,8 @@ spec:
 EOF
 ```
 
-Create the database Deployment and Service from the Red Hat PostgreSQL image,
-then add the password Secret and persistent storage:
+Create the database Deployment and Service from the Red Hat PostgreSQL 18.4
+image, then add the password Secret and persistent storage:
 
 ```shell
 oc -n "$NS" new-app \
