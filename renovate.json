@@ -12,7 +12,7 @@
     {
       "customType": "regex",
       "description": "Track the digest-pinned ubi-minimal-pqc runtime bases of the product Konflux images",
-      "managerFilePatterns": ["/^deploy/docker/Dockerfile\\.konflux\\.(gateway|supervisor|cli)$/"],
+      "managerFilePatterns": ["/^deploy/docker/Dockerfile\\.konflux\\.(gateway|supervisor|cli|sandbox)$/"],
       "matchStrings": ["FROM (?<depName>registry\\.redhat\\.io/ubi9/ubi-minimal-pqc):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"],
       "datasourceTemplate": "docker"
     },

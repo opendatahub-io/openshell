@@ -203,8 +203,10 @@ build_image() {
         "${REPO_ROOT}"
 
     echo "=== ${component} built successfully ==="
-    # Read the policy file on ubi-minimal-pqc. The E2E and OpenClaw images
-    # check it with update-crypto-policies.
+    # OpenClaw still installs crypto-policies-scripts; smoke-test.sh asserts
+    # DEFAULT:PQ. Product runtimes (including sandbox) use ubi-minimal-pqc,
+    # which has no update-crypto-policies binary, so read the policy file
+    # instead. e2e-odh still has the binary.
     if [[ "${component}" == "gateway" || "${component}" == "supervisor" || "${component}" == "sandbox" || "${component}" == "cli" ]]; then
         test "$(podman run --rm --platform "${PLATFORM}" --user=0 --entrypoint /bin/sh "${image_name}" -c 'cat /etc/crypto-policies/config')" = "DEFAULT:PQ"
     elif [[ "${component}" == "e2e-odh" ]]; then
