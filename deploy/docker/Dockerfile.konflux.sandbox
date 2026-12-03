@@ -146,11 +146,11 @@ RUN set -eu; \
 # ---------------------------------------------------------------------------
 # Runtime
 # ---------------------------------------------------------------------------
-# ubi-micro with no extra RPMs: the Podman driver mounts this whole image into
-# every workload, so keep it small. Unlike the other Konflux images, it does
-# not set the DEFAULT:PQ crypto policy: the static binary uses its own TLS
-# stack and never reads the system policy.
-FROM registry.access.redhat.com/ubi9/ubi-micro:9.8@sha256:5be877a2a280ae36eb9ab80ca4efb28bbf77c57abbba38137cdc37a03b8465e6
+# The Podman driver mounts this image into workloads. Use the same
+# DEFAULT:PQ base as the other Konflux runtimes without adding RPMs.
+FROM registry.redhat.io/ubi9/ubi-minimal-pqc:9.9@sha256:634691abff4461c902f152940a26d2dccdae6494b97b42cbb6b31ed3d5167b71
+
+RUN test "$(cat /etc/crypto-policies/config)" = "DEFAULT:PQ"
 
 # Keep the binary root-owned for image-volume mounts and executable by the
 # sandbox runtime's non-root UID.
