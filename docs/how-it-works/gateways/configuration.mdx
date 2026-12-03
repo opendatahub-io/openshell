@@ -56,6 +56,32 @@ preflight and gateway startup.
 
 `name` assigns an operator-facing identity to the gateway installation. Set it with `[openshell.gateway].name`, `--name`, or `OPENSHELL_GATEWAY_NAME`. It defaults to `openshell`; the Helm chart defaults it to the chart fullname so all replicas in one installation share a name. Chart fullnames are only unique within their Kubernetes namespace, so set `server.name` explicitly when one collector receives telemetry from multiple namespaces or clusters. This identity is independent of client-side gateway aliases, TLS names, and `gateway_jwt.gateway_id`.
 
+## Drop-In Configs
+
+The gateway merges `*.toml` drop-in configs from a directory over the base file. Use drop-in configs to customize a package-seeded `gateway.toml` without editing it. Set the directory with `--config-dir` or `OPENSHELL_GATEWAY_CONFIG_DIR`. When you do not set it, the gateway uses `gateway.d` next to the base file if that directory exists. An explicit directory must exist. A `gateway.d` that exists but is not a readable directory, such as a dangling symlink or a regular file, stops the gateway instead of being skipped, so overrides are never dropped silently. Set `--config-dir` or `OPENSHELL_GATEWAY_CONFIG_DIR` to an empty value to turn drop-in configs off, which also ignores a broken `gateway.d`. The gateway reads only files whose names end in lowercase `.toml` and ignores everything else without a message, so `10-tls.TOML` and `override.conf` have no effect, and neither do hidden files.
+
+The gateway trusts everyone who can write the drop-in directory, because its files override the base file. That includes the `gateway.d` next to an explicit `--config` file. If the base file sits in a directory that other users can write to, set `--config-dir ""` (or `OPENSHELL_GATEWAY_CONFIG_DIR=`) to turn drop-in discovery off. Ownership and permission checks on drop-in files are tracked in [issue 5704](https://github.com/NVIDIA/OpenShell/issues/5704).
+
+Drop-in configs apply in lexical order by file name, and a later one wins. Each file must declare `[openshell] version = 2` as an integer. The merge works as follows:
+
+- Tables merge key by key.
+- Scalars and arrays replace the earlier value. An array in a drop-in config replaces the whole array.
+- A drop-in config cannot unset a key. Set it to a different value instead.
+- Hidden files and files without a `.toml` extension are ignored.
+- The gateway does not follow a symlinked base file. A drop-in config can be a symlink only when it resolves to a file inside the drop-in directory, as in a Kubernetes ConfigMap mount; a link that leaves the directory fails startup.
+- A `gateway.d` directory next to an explicit `--config` file is merged too, so remove files you do not want applied.
+
+The gateway reads each file, requires its version, merges the files, and validates the merged result once. A drop-in config can set part of a table, such as a single key under `[openshell.gateway.tls]`, and a key a file sets wrongly is reported against that file: an unknown key, a value of the wrong type, or a value that must come from the environment. With a single file, an error also gives the line and column. With several files, it gives the key path, which holds key names and never values. A required key that no file sets, and rules that relate keys across files, name the merged configuration and list the files merged. The gateway logs the files it merged at startup. The precedence is: command-line flag, then `OPENSHELL_*` environment variable, then drop-in configs, then the base file, then the built-in default.
+
+```toml
+# ~/.config/openshell/gateway.d/10-podman.toml
+[openshell]
+version = 2
+
+[openshell.drivers.podman]
+userns = "keep-id"
+```
+
 ## Package-Managed Locations
 
 Package-managed gateways use either built-in defaults or a package-seeded TOML file. Set `OPENSHELL_GATEWAY_CONFIG` in the launch environment to use a different file.
@@ -118,6 +144,10 @@ variables override TOML values.
 | `sandbox_attach_request_timeout_seconds` | `[openshell.drivers.kubernetes]`: dedicated supervisor startup | `OPENSHELL_ATTACH_REQUEST_TIMEOUT_SECONDS` |
 
 For a 15-minute Kubernetes startup window, set both driver settings to `900`.
+`runtime_bootstrap_grace_seconds` also sets how long the Kubernetes driver
+waits before it reclaims a start abandoned by a failed gateway replica. Until
+then, the workload stays gated, and the driver checks the namespace workload
+fence but defers runtime drift checks.
 On shared supervisor deployments, set `OPENSHELL_ATTACH_REQUEST_TIMEOUT_SECONDS=900`
 directly; the driver setting does not configure shared hosts. Directly launched
 supervisors also accept `--attach-request-timeout-seconds`.
@@ -334,6 +364,8 @@ max_service_connections_per_sandbox = 20
 
 # Absolute image preparation and initial supervisor startup budget.
 # Applies to new attempts only; allowed values are 1 through 86400 seconds.
+# It also bounds how long a launched driver may take to start, which includes
+# pulling its supervisor and runtime images.
 image_preparation_timeout_seconds = 1800
 
 # Admission repair window in seconds; existing deadlines are preserved.
@@ -504,7 +536,8 @@ Set `[openshell.gateway.mtls_auth] enabled = true` to map a verified client cert
 
 Set `[openshell.gateway.mtls_auth] operator_enabled = true`,
 `--enable-operator-auth true`, or `OPENSHELL_ENABLE_OPERATOR_AUTH=true` to enable
-direct mTLS operators. The default is false. TLS and a client CA are required.
+an operator application or user to authenticate through direct mTLS as a gateway
+administrative principal. The default is false. TLS and a client CA are required.
 This setting is independent of `enabled` and OIDC. A verified certificate with
 the exact `OU=operator` grants user/platform-admin capabilities across all
 workspaces and access to `GetProviderCredentials`. Do not combine an operator
@@ -515,6 +548,12 @@ certificate trust boundary.
 With operator authentication enabled and user mTLS disabled, callers without a
 verified operator certificate receive `Unauthenticated` unless another configured
 authentication mechanism accepts them or `allow_unauthenticated_users = true`.
+
+On Helm deployments, set
+`gatewayConfig["openshell.gateway.mtls_auth"].operator_enabled=true` and use an
+operator client certificate signed by a trusted client CA.
+See [Managing Certificates](/kubernetes/managing-certificates#issue-an-operator-client-certificate)
+for an example using cert-manager to issue an operator client certificate.
 
 The client-certificate handshake policy has no `require_client_auth` TOML field. Client certificates are optional at the transport layer; gateway RPC authorization enforces the configured user or sandbox identity.
 
@@ -1555,6 +1594,26 @@ policy_dns_ipv6_egress = "auto"
 nat64_prefixes         = ["2001:db8:64::/96"]
 ```
 
+### Launched drivers
+
+The gateway launches the VM, Podman, and Docker drivers as subprocesses. Each driver reads and validates its own `[openshell.drivers.<name>]` table, so the keys in the table stay the same.
+
+The gateway starts `openshell-driver-<name> serve` and passes the table as text on the driver's standard input. After the driver accepts a connection, the gateway sends gateway-owned values over the private socket: the gateway port and listener, gateway name, guest CA path, trusted runtime images from the environment, destination trust, OTLP settings, and the admission policy. The command line carries only the socket path, the gateway's process ID, and the log level. Trace headers and other secrets never appear in arguments or the environment.
+
+A driver exits with status 69 when its backend is not reachable, including when the backend does not answer within 20 seconds, and 78 when its table is invalid. It writes one JSON line describing the reason to standard output first. Standard error stays for logs. The exit status decides what the gateway does; the line explains why, and a crash is never treated as an absent backend.
+
+The gateway owns the admission policy (`allow_driver_config` and `resource_admission`). It validates the keys, removes them from the forwarded table, and sends the policy in `Configure`. The drivers' tables reject `gateway_port`, `guest_tls_ca` and these keys. The gateway drops a legacy `gateway_port` from the Podman table with a warning, because earlier releases accepted and overwrote it. `grpc_endpoint` remains an optional override: `preflight` checks its syntax and scheme, and an `https://` endpoint needs the gateway CA.
+
+Set `driver_dir` in `[openshell.gateway]`. A `driver_dir` in a driver table is deprecated: the gateway removes it with a warning and uses it only when `[openshell.gateway]` sets none. The gateway looks for the driver binary in `driver_dir`, then in `~/.local/libexec/openshell`, `/usr/libexec/openshell`, `/usr/local/libexec/openshell`, and `/usr/local/libexec`, then next to the gateway binary.
+
+When no driver is selected, the gateway tries Kubernetes, then Podman, then Docker. For Podman and Docker it starts the driver with the operator's table, so a configured `socket_path` is honored. The first driver that binds its socket is kept and configured, so detection never starts a driver it then stops. For Docker it does the same with the Docker table. A table that is invalid, or a socket that is not reachable, moves detection to the next candidate and logs the reason. A driver that crashes or times out stops startup. If a driver is selected by name, any such failure stops startup, except that Podman is started again a few times while its socket is unreachable, as the in-process driver retried.
+
+On shutdown, the gateway stops sandboxes through each launched driver and then releases the driver with the launch protocol's `Shutdown` call. A driver defers a `SIGTERM` or `SIGINT` that reaches it from elsewhere, such as the signal a service manager sends to every process of the gateway's unit, until the gateway releases it, the gateway exits, or 30 seconds pass. Sandboxes therefore stop even when the whole unit is signalled.
+
+Each launch gets its own private socket directory, which goes away with the driver. If a launched driver exits while the gateway is running, the gateway logs an error and exits with a nonzero status. Running sandboxes continue.
+
+`openshell-gateway config preflight` runs `openshell-driver-<name> preflight` with the table. The driver checks the table and contacts no backend.
+
 ### Kubernetes
 
 The gateway runs as a Pod and creates paired workload and supervisor Pods in another namespace. The gateway CA is projected from a Kubernetes Secret into supervisor Pods; user client certificate and key entries in that Secret are not exposed to either Pod.
@@ -1975,15 +2034,15 @@ network_name            = "openshell"
 # Rootless socket path. For root Podman use /run/podman/podman.sock.
 # Omit to auto-detect: the driver probes for a responsive Podman socket, then
 # asks the podman CLI where its socket is, and fails to start if neither finds
-# one. Set this to pin a specific Podman machine instead.
+# one. Set this to pin a specific Podman machine instead; gateway driver
+# detection honors it too.
 socket_path             = "/run/user/1000/podman/podman.sock"
 default_image           = "nvcr.io/nvidia/base/ubuntu:24.04"
 image_pull_policy       = "if_not_present" # always | if_not_present | never | newer
 # Optional override. When omitted, Linux uses gateway loopback and Podman
-# Machine uses host.containers.internal.
+# Machine uses host.containers.internal. An https:// endpoint needs the
+# gateway CA from [openshell.gateway]. The gateway supplies the port.
 grpc_endpoint           = "https://127.0.0.1:17670"
-# The gateway overwrites gateway_port from bind_address at runtime.
-gateway_port            = 17670
 # Trusted supervisor-side destination returned for host.openshell.internal.
 # Omit for the platform default: 127.0.0.1 on native Linux and
 # 192.168.127.254 on macOS Podman Machine.
@@ -2127,6 +2186,8 @@ log_level       = "info"
 compute_driver = "vm"
 # Gateway-owned CA injected into the selected local driver.
 guest_tls_ca  = "/var/lib/openshell/guest-tls/ca.pem"
+# Where the gateway looks for the openshell-driver-vm subprocess binary.
+driver_dir    = "/usr/local/libexec/openshell"
 
 # Sandbox launch signing is separate from listener and guest TLS.
 [openshell.gateway.gateway_jwt]
@@ -2137,8 +2198,6 @@ gateway_id       = "openshell"
 
 [openshell.drivers.vm]
 state_dir        = "/var/lib/openshell/vm"
-# Where the gateway looks for the openshell-driver-vm subprocess binary.
-driver_dir       = "/usr/local/libexec/openshell"
 default_image    = "nvcr.io/nvidia/base/ubuntu:24.04"
 # Optional override. When omitted, the gateway derives
 # https://host.openshell.internal:<gateway-port> for the VM driver.
@@ -2265,7 +2324,7 @@ changing it:
 openshell-gateway config preflight --path ~/.config/openshell/gateway.toml
 ```
 
-Without `--path`, the command validates a nonempty `OPENSHELL_GATEWAY_CONFIG`. Otherwise, it validates an existing XDG gateway config when one is discovered. When neither source selects a config, preflight validates the effective daemon arguments. An explicit missing path, a legacy schema-v1 file, invalid TOML, a symlink, or any nonregular file fails. Preflight merges the selected file with the current `OPENSHELL_*` environment and applies the daemon's read-only startup checks. These checks include selector and socket normalization, registered-driver selection and configuration, rate-limit pairs, TLS and mTLS relationships, interceptor registrations, and supervisor middleware registrations. When a selected file omits `compute_driver`, preflight validates each configured table for an auto-detectable driver without running the runtime detection probes, which can connect local sockets or launch discovery commands. It validates configured driver TLS requirements, including the gateway CA, without requiring package-generated certificate files to exist before certificate generation. It does not construct a compute driver or connect to a transport. A failed preflight always preserves the file; it never migrates, replaces, or rewrites configuration.
+`--config` is an alias for `--path`. Without either, the command validates a nonempty `OPENSHELL_GATEWAY_CONFIG`. Otherwise, it validates an existing XDG gateway config when one is discovered. When neither source selects a config, preflight validates the effective daemon arguments, and it still loads a `gateway.d` directory beside the default config path when one holds drop-in configs. An explicit missing path, a legacy schema-v1 file, invalid TOML, a symlink, or any nonregular file fails. Preflight also loads the drop-in configs, prints the files it merged, and fails on the same errors as startup; pass `--config-dir` to select a directory. It merges the selected file with the current `OPENSHELL_*` environment and applies the daemon's read-only startup checks. These checks include selector and socket normalization, registered-driver selection and configuration, rate-limit pairs, TLS and mTLS relationships, interceptor registrations, and supervisor middleware registrations. When a selected file omits `compute_driver`, preflight validates each configured table for an auto-detectable driver without running the runtime detection probes, which can connect local sockets or launch discovery commands. It validates configured driver TLS requirements, including the gateway CA, without requiring package-generated certificate files to exist before certificate generation. It does not construct a compute driver or connect to a transport. A failure found after the configuration loads, such as an invalid driver setting, reports only the base file, or the drop-in directory when there is no base file, and no detail, even when a drop-in config set the key. A failed preflight always preserves the file; it never migrates, replaces, or rewrites configuration.
 
 Config preflight validates configuration without loading launch-signing keys, so a successful result does not confirm that the key files exist or form a usable pair. Gateway startup validates configured or discovered signing bundles. Sandbox creation checks the selected driver's launch-signing requirement before image preparation.
 
@@ -2318,7 +2377,7 @@ env PATH=/opt/company/e2fsprogs/sbin:/opt/company/e2fsprogs/bin:/usr/bin:/bin /u
 
 Replace the executable and configuration paths with your installation's paths, and run this command as the service account. Preflight and VM image operations search inherited `PATH` entries, then the existing e2fsprogs `sbin` and `bin` directories under `/opt/homebrew/opt/e2fsprogs` and `/usr/local/opt/e2fsprogs`. They prefer `mke2fs` and try `mkfs.ext4` only when `mke2fs` is absent. A selected file that cannot run is an error; fix that installation or the service's `PATH` before rerunning the command.
 
-The command reports each selected executable path and version. Each tool receives only `-V`, with a five-second deadline and an 8 KiB output limit per stream. Missing, non-executable, outdated, or failing tools return a nonzero exit status with corrective guidance and the selected tool's error. The checks create no gateway state or images and do not start a driver or VM. Version checks confirm the installation; they do not test image creation or filesystem recovery.
+The command reports each selected executable path and version. Each tool receives only `-V`, with a five-second deadline and an 8 KiB output limit per stream. Missing, non-executable, outdated, or failing tools return a nonzero exit status with corrective guidance and the selected tool's error. The checks create no gateway state or images and start no VM. The gateway runs the driver's `preflight` command, which only validates the table. Version checks confirm the installation; they do not test image creation or filesystem recovery.
 
 Other drivers do not require these VM tools. A VM configuration table alone does not select the VM driver. When a remote driver socket is configured, preflight reports that host tool checks were not performed; run the check on that host in the driver service's environment with a local VM configuration.
 

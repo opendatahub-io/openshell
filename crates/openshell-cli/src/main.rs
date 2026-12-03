@@ -1033,7 +1033,7 @@ enum ProviderCommands {
         #[arg(long = "config", value_name = "KEY=VALUE")]
         config: Vec<String>,
 
-        /// Credential expiry (`KEY=TIMESTAMP`). Accepts epoch milliseconds or RFC3339. A zero timestamp clears expiry.
+        /// Credential expiry (`KEY=TIMESTAMP`). Accepts epoch milliseconds, RFC3339, or ISO 8601 with a UTC offset. A zero timestamp clears expiry.
         #[arg(long = "credential-expires-at", value_name = "KEY=TIMESTAMP")]
         credential_expires_at: Vec<String>,
 
@@ -1097,7 +1097,7 @@ enum ProviderRefreshCommands {
         #[arg(long = "material-secret", value_name = "KEY=SECRET")]
         material_secrets: Vec<String>,
 
-        /// Expiry for the current credential. Accepts epoch milliseconds or RFC3339.
+        /// Expiry for the current credential. Accepts epoch milliseconds, RFC3339, or ISO 8601 with a UTC offset.
         #[arg(
             long = "credential-expires-at",
             value_name = "TIMESTAMP",
@@ -1919,7 +1919,7 @@ enum SandboxCommands {
 
         /// Destination path in the sandbox (defaults to its working directory).
         ///
-        /// For an unfiltered single-file upload, an existing directory or a
+        /// For a single-file upload, an existing directory or a
         /// trailing slash places the file inside that directory. A missing
         /// nested path without a trailing slash renames the file.
         dest: Option<String>,

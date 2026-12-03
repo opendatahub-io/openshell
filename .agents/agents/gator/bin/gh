@@ -116,10 +116,20 @@ is_ttl_state_nudge() {
     esac
 }
 
+is_deferred_process_disposition() {
+    local lower_body
+    lower_body="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+    [[ "$lower_body" == *"## blocked"* ]] || return 1
+    [[ "$lower_body" == *"reviewer deferred"* ]] || return 1
+    [[ "$lower_body" != *"## pr review status"* && "$lower_body" != *"## re-check after"* ]] || return 1
+    ! grep -Eq 'GATOR-[[:xdigit:]]{8}-[[:digit:]]+' <<< "$1"
+}
+
 has_blocking_same_sha_disposition() {
     local head_sha="$1"
     local current_is_draft="$2"
     local encoded_bodies="$3"
+    local proposed_body="$4"
     local encoded_body existing_body
 
     while IFS= read -r encoded_body; do
@@ -133,6 +143,13 @@ has_blocking_same_sha_disposition() {
         fi
 
         if [[ "$current_is_draft" != "true" ]] && is_draft_only_blocker_disposition "$existing_body" "$head_sha"; then
+            continue
+        fi
+
+        # A deferred process report consumes no review slot, but still prevents
+        # repeated blocker comments. The gate must recheck blockers before review.
+        if [[ "$current_is_draft" != "true" && "$proposed_body" == *"## PR Review Status"* ]] &&
+            is_deferred_process_disposition "$existing_body"; then
             continue
         fi
 
@@ -183,7 +200,7 @@ guard_duplicate_gator_disposition() {
         return 21
     fi
 
-    if has_blocking_same_sha_disposition "$head_sha" "$current_is_draft" "$(printf '%s\n%s\n' "$existing_comments" "$existing_reviews")"; then
+    if has_blocking_same_sha_disposition "$head_sha" "$current_is_draft" "$(printf '%s\n%s\n' "$existing_comments" "$existing_reviews")" "$body"; then
         echo "openshell-agent: blocked duplicate gator same-SHA disposition for $owner/$repo#$number ($head_sha)" >&2
         echo "openshell-agent: push a new commit, remove the old disposition, or set OPENSHELL_GATOR_ALLOW_SAME_SHA_COMMENT=1 for an explicit maintainer-requested same-SHA action" >&2
         return 20

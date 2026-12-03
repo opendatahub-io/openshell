@@ -311,6 +311,7 @@ mod linux {
         runtime: Arc<BoundaryRuntime>,
     ) -> Result<(), String> {
         let result = serve(config, runtime);
+        crate::process_events::log().close();
         process_runtime.shutdown_timeout(PROCESS_RUNTIME_SHUTDOWN_TIMEOUT);
         result
     }
@@ -2969,7 +2970,7 @@ mod linux {
                     .map(|()| true)
                     .map_err(|error| error.to_string()),
                 // Waiting reads status and may block for the process lifetime.
-                Request::Wait { .. } => self
+                Request::Wait { .. } | Request::ReadProcessEvents { .. } => self
                     .connections
                     .require_active(principal)
                     .map(|()| true)
@@ -3485,6 +3486,21 @@ mod linux {
                     provider_files,
                 ),
                 Request::Wait { process_id } => self.wait(&process_id),
+                Request::ReadProcessEvents {
+                    after_sequence,
+                    wait,
+                } => {
+                    let (events, lost) = crate::process_events::log().read(
+                        after_sequence,
+                        crate::process_events::MAX_READ,
+                        if wait {
+                            crate::process_events::READ_WAIT
+                        } else {
+                            Duration::ZERO
+                        },
+                    );
+                    Response::ProcessEvents { events, lost }
+                }
                 Request::Signal { process_id, signal } => self.signal(&process_id, signal),
                 Request::Terminate { process_id } => self.terminate(&process_id),
                 Request::Resize {
@@ -9324,6 +9340,26 @@ mod linux {
                     .all(|process| process.kind == ProcessKindWire::Main)
             );
 
+            // Reading process events holds no ownership guard, so a long
+            // poll never delays a promotion. Only the owner in force starts a
+            // read; one already waiting at promotion can still return events
+            // to the previous owner.
+            let read_events = Request::ReadProcessEvents {
+                after_sequence: None,
+                wait: true,
+            };
+            assert!(
+                boundary
+                    .authorize_request(&old, &read_events)
+                    .expect("the owner reads process events")
+                    .is_none()
+            );
+            assert!(
+                boundary
+                    .authorize_request(&candidate, &read_events)
+                    .is_err()
+            );
+
             // The owner is authorized for an operation and, still holding
             // that authorization, starts an exec the replacement's staged
             // snapshot does not show.
@@ -9397,9 +9433,16 @@ mod linux {
                     provider_files: std::collections::HashMap::new(),
                 },
                 Request::TerminateBoundary,
+                read_events.clone(),
             ] {
                 assert!(boundary.authorize_request(&old, &request).is_err());
             }
+            assert!(
+                boundary
+                    .authorize_request(&candidate, &read_events)
+                    .expect("the promoted owner reads process events")
+                    .is_none()
+            );
             let resumed = boundary.running_process(&process_id).expect("workload");
             assert!(!resumed.has_exited());
 
