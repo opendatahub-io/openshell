@@ -132,6 +132,13 @@ These fields are optional; the installer derives or defaults them:
 | `oidc.client_secret_file`, `oidc.ca_file` | none |
 | `oidc.scope` | Provider defaults |
 
+On RHOAI 3.7, omitting `gateway.telemetry.agent` uses the installer’s managed
+MLflow defaults and attempts direct relay setup when its prerequisites are
+available. The installer does not dynamically discover or select an MLflow
+Service or workspace. See
+[Configure agent traces with managed MLflow](../README.md#configure-agent-traces-with-managed-mlflow)
+for the supported settings and bootstrap behavior.
+
 `oidc.allowed_roles` is accepted only with `oidc.provider: "keycloak-oidc"`.
 Generic OIDC configurations restrict the dashboard login with
 `oidc.allowed_groups` instead.
