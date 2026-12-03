@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # RPM dependencies for Dockerfile.konflux.sandbox
-# Build stage only: the ubi-micro runtime stage installs no RPMs.
+# Build stage only: the ubi-minimal-pqc runtime stage installs no extra RPMs.
 #
 # Resolved with `context.bare: true` so the lockfile pins the full dependency
 # closure; bare guarantees every package is pinned and prefetched regardless
