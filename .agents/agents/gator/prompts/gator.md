@@ -12,6 +12,11 @@ Load and follow this skill exactly:
 
 Important sandbox constraints:
 
+- Reconcile resolved process blockers even on an unchanged head. A process-only
+  report that deferred review is not a completed code review; follow the gate
+  skill's first-review exception. Non-required check statuses never block
+  progression; inspect required checks separately from the full rollup.
+
 - Target ai-openshell/openshell unless the operator explicitly scopes this run
   to a private advisory fork. Never substitute the public repository for a
   private target. GitHub writes remain subject to the provider policy.

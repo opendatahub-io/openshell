@@ -46,6 +46,9 @@ if [[ "$1" == "api" && "$2" == "repos/ai-openshell/openshell/issues/1865/comment
     if [[ -n "$MOCK_EXISTING_BODY" ]]; then
         jq -Rn --arg body "$MOCK_EXISTING_BODY" '$body'
     fi
+    if [[ -n "${MOCK_EXTRA_EXISTING_BODY:-}" ]]; then
+        jq -Rn --arg body "$MOCK_EXTRA_EXISTING_BODY" '$body'
+    fi
     exit 0
 fi
 
@@ -294,5 +297,43 @@ Gator payload: `2`' \
     21 \
     false \
     comments
+
+process_blocked_body='> **gator-agent**
+
+## Blocked
+
+Required workflows await native approval. Code review remains deferred.
+
+Head SHA: `0e4d7af7722fbedce2307d571b0c937a1eb3250f`
+Review mode: `initial; reviewer deferred for process blockers`
+Blocked reason: `test_dispatch_required`'
+
+run_review_case "allows first review after a deferred process report" \
+    "$process_blocked_body" 0
+MOCK_EXTRA_EXISTING_BODY="$same_sha_body" \
+    run_review_case "an actual review still blocks alongside a process report" \
+    "$process_blocked_body" 20
+run_case "does not allow repeated process reports" \
+    "$process_blocked_body" "$process_blocked_body" 20
+run_case "does not allow CI updates after a process report" \
+    "$process_blocked_body" '> **gator-agent**
+
+## CI Update' 20
+run_case "does not allow a review while still draft" \
+    "$process_blocked_body" '> **gator-agent**
+
+## PR Review Status' 20 true
+run_review_case "does not ignore a blocker with review findings" \
+    "$process_blocked_body
+Carried finding: GATOR-11111111-01" 20
+run_review_case "does not ignore an actual review mentioning deferral" \
+    "$process_blocked_body
+## PR Review Status
+The review found a blocking regression." 20
+run_review_case "does not infer review deferral from a generic blocker" \
+    '> **gator-agent**
+
+## Blocked
+Head SHA: `0e4d7af7722fbedce2307d571b0c937a1eb3250f`' 20
 
 printf 'PASS: gh same-SHA guard tests\n'

@@ -97,18 +97,6 @@ podman_cmd() {
 WORKDIR_PARENT="${TMPDIR:-/tmp}"
 WORKDIR_PARENT="${WORKDIR_PARENT%/}"
 WORKDIR="$(mktemp -d "${WORKDIR_PARENT}/openshell-e2e-podman.XXXXXX")"
-if [ "${OPENSHELL_E2E_SPIFFE_FIXTURE:-0}" = "1" ]; then
-  mkdir -p "${WORKDIR}/spiffe"
-  export OPENSHELL_E2E_GATEWAY_SPIFFE_SOCKET="${OPENSHELL_E2E_GATEWAY_SPIFFE_SOCKET:-${WORKDIR}/spiffe/gateway.sock}"
-  export OPENSHELL_GATEWAY_SPIFFE_WORKLOAD_API_SOCKET="${OPENSHELL_E2E_GATEWAY_SPIFFE_SOCKET}"
-  if [ -z "${OPENSHELL_E2E_PROVIDER_SPIFFE_SOCKET:-}" ]; then
-    OPENSHELL_E2E_PROVIDER_SPIFFE_PORT="$(e2e_pick_port)"
-    export OPENSHELL_E2E_PROVIDER_SPIFFE_LISTEN="0.0.0.0:${OPENSHELL_E2E_PROVIDER_SPIFFE_PORT}"
-    # Podman supervisors run with host networking, so reach the host-side
-    # Workload API fixture over loopback rather than the workload bridge.
-    export OPENSHELL_E2E_PROVIDER_SPIFFE_SOCKET="tcp:127.0.0.1:${OPENSHELL_E2E_PROVIDER_SPIFFE_PORT}"
-  fi
-fi
 GATEWAY_BIN=""
 CLI_BIN=""
 GATEWAY_PID=""
@@ -500,10 +488,10 @@ fi
 
 e2e_build_gateway_binaries "${ROOT}" TARGET_DIR GATEWAY_BIN CLI_BIN
 export OPENSHELL_BIN="${CLI_BIN}"
-if [ "${OPENSHELL_E2E_EXTERNAL_COMPUTE_DRIVER:-0}" = "1" ]; then
-  e2e_build_external_driver \
-    "${ROOT}" openshell-driver-podman openshell-driver-podman DRIVER_BIN
-fi
+# A standalone lane starts the driver itself. Otherwise the gateway launches
+# it, so build it (or use the prebuilt one) and point the gateway at it.
+e2e_build_external_driver \
+  "${ROOT}" openshell-driver-podman openshell-driver-podman DRIVER_BIN
 
 SUPERVISOR_IMAGE="$(resolve_podman_supervisor_image)"
 ensure_podman_supervisor_image "${SUPERVISOR_IMAGE}"
@@ -583,7 +571,6 @@ e2e_write_podman_gateway_config \
   "${PODMAN_STOP_TIMEOUT_SECS}" \
   "${SUPERVISOR_IMAGE}" \
   "${SANDBOX_BOUNDARY_IMAGE}" \
-  "${OPENSHELL_E2E_PROVIDER_SPIFFE_SOCKET:-}" \
   "${OPENSHELL_PODMAN_SOCKET:-}" \
   "${OIDC_MODE}" \
   "${OPENSHELL_OIDC_ISSUER:-}"
@@ -600,6 +587,21 @@ if [ "${ADDITIONAL_CA_MODE}" = "1" ]; then
     END { if (!inserted) exit 42 }
   ' "${GATEWAY_CONFIG}" >"${CONFIG_WITH_ADDITIONAL_CA}"
   mv "${CONFIG_WITH_ADDITIONAL_CA}" "${GATEWAY_CONFIG}"
+fi
+if [ "${OPENSHELL_E2E_EXTERNAL_COMPUTE_DRIVER:-0}" != "1" ]; then
+  # The gateway launches the Podman driver from this directory.
+  CONFIG_WITH_DRIVER_DIR="${GATEWAY_CONFIG}.driver-dir"
+  awk -v driver_dir="$(e2e_podman_toml_string "$(dirname "${DRIVER_BIN}")")" '
+    !inserted && $0 == "[openshell.gateway]" {
+      print
+      print "driver_dir = " driver_dir
+      inserted = 1
+      next
+    }
+    { print }
+    END { if (!inserted) exit 42 }
+  ' "${GATEWAY_CONFIG}" >"${CONFIG_WITH_DRIVER_DIR}"
+  mv "${CONFIG_WITH_DRIVER_DIR}" "${GATEWAY_CONFIG}"
 fi
 EXTERNAL_DRIVER_GRPC_ENDPOINT="https://127.0.0.1:${HOST_PORT}"
 EXTERNAL_DRIVER_HEALTH_CHECK_INTERVAL_SECS=10

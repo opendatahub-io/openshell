@@ -245,12 +245,23 @@ the driver did not supply an immutable image ID; Kubernetes currently omits it.
 When no image UID is available, `unmapped.container_image` preserves any known
 workload image reference, including for VM and shared-supervisor records.
 For custom builds using `SUPERVISOR_BASE_IMAGE`, check the selected base's GNU
-runtime libraries, CA certificates, and inherited user and working directory.
+runtime libraries, CA certificates, and working directory. The image defaults
+to UID/GID `65534:65534`; compute drivers select the runtime identity explicitly.
 Use container logs, engine inspection and the configured exec health probe for
 diagnostics; `exec ... sh`, package installation and in-container shell scripts
 are unavailable. Workload shells belong to the separate sandbox image. Preserve
 the driver-selected UID and writable runtime/log mounts when reproducing a
 supervisor startup failure.
+
+The image's exec healthcheck uses `/run/openshell/health.sock`. Docker and
+Podman override it to match their configured readiness sockets; Kubernetes
+uses its own TCP probes. On a direct image launch, check that the image probe
+matches the explicitly configured `--health-socket-path`; a dedicated
+supervisor does not create a readiness socket unless this flag is set.
+For direct shared or network-proxy launches, use `docker run --no-healthcheck`
+and monitor readiness externally: the shell-free image's native probe supports
+only Unix sockets. The dedicated readiness socket closes when the
+supervisor session becomes unready, so a stale socket file is not sufficient.
 
 A `ConfigurationInvalid` readiness condition means startup admission rejected
 the image/effective policy or provider configuration. The supervisor remains
@@ -534,6 +545,15 @@ the release. Look for failed installs, unexpected values, missing namespace, wro
 image tag, TLS settings that do not match the registered endpoint, and
 scheduling failures.
 
+If the opt-in storage preflight stops a fresh StatefulSet install, run
+`kubectl get storageclass` and set `server.dataStorageClass` to an existing
+class for dynamic provisioning. The Helm identity needs cluster-scoped
+`list storageclasses` permission for the check. If the API denies the lookup,
+set an explicit gateway class or disable the check. Set
+`storageClass.preflight.enabled=false` when reinstalling with retained gateway
+PVCs. Check `server.workspaceStorageClass` separately when the cluster has no
+default class.
+
 If Kubernetes rejects `app.kubernetes.io/version` on a resource or certgen hook,
 inspect the rendered label and chart app version. Charts normalize SemVer build
 metadata for labels (`0.1.9+build.1` becomes `0.1.9_build.1`) without changing
@@ -575,6 +595,15 @@ kubectl -n openshell logs <gateway-pod> -c openshell-gateway --tail=200
 
 `server.telemetryEnabled` renders `OPENSHELL_TELEMETRY_ENABLED` on the gateway
 pod, and the gateway propagates the effective value to sandbox supervisors.
+
+The Helm gateway container defaults to a read-only root filesystem. For
+`Read-only file system` errors, check that writes target the writable `/tmp`,
+`/var/lib/openshell-state`, or StatefulSet `/var/openshell` mounts. The chart adds
+a `gateway-tmp` emptyDir at `/tmp` unless `server.extraVolumeMounts` already mounts
+that path; the default optional OCSF log uses `/tmp/gateway-ocsf.jsonl`. Custom
+output paths need writable mounts through `server.extraVolumes` and
+`server.extraVolumeMounts`. Inspect `securityContext.readOnlyRootFilesystem` if
+an operator explicitly opted out.
 
 Gateway pod scheduling accepts top-level `nodeSelector`, `affinity`,
 `tolerations`, `priorityClassName`, and `topologySpreadConstraints` values for
@@ -960,6 +989,15 @@ If the gateway pod is pending with `MountVolume.SetUp failed for volume
 "sandbox-jwt"` and `openshell-jwt-keys` is absent, inspect the rendered
 `templates/certgen.yaml` output and the hook Job logs; cert-manager creates TLS
 Secrets but does not create the sandbox JWT signing Secret.
+
+Operator certificates can be issued with a standalone cert-manager `Certificate`
+using the chart's existing `<fullname>-ca-issuer`. Verify exact `OU=operator`,
+client authentication usage, and a chain trusted by the gateway client CA.
+Authorization needs `gatewayConfig["openshell.gateway.mtls_auth"].operator_enabled=true`
+and direct mTLS. Check the standalone Certificate's Ready condition and its
+Secret's subject and expiry. Keep this dedicated Secret outside gateway,
+supervisor, and workload pods. Exported CLI certificate/key files need refreshing
+after renewal. See Managing Certificates in the published Kubernetes docs.
 
 If the gateway exits with `failed to read sandbox JWT signing key from
 /etc/openshell-jwt/signing.pem`, verify that `openshell-jwt-keys` contains
@@ -1399,9 +1437,12 @@ member at its cap, or the pool at gateway replicas × members × instances
 reached"; the gateway log warns "every supervisor is at its sandbox limit" or
 "supervisor pool is at its sandbox limit" to say which. Raise the cap or add
 members. Supervisor container
-resources come from `supervisor.resources` (unset by default; the chart
-recommends requests 250m and 768Mi with a 1.5Gi memory limit for 128
-sandboxes per supervisor). The chart rolls one member
+resources come from `supervisor.resources` and gateway resources from
+`resources`; the chart sets neither by default (suggested requests: 250m and
+768Mi per supervisor for 128 sandboxes, 500m and 512Mi per gateway). Check for
+unschedulable requests, for `OOMKilled` or CPU throttling under operator-set
+limits, and for evictions under node memory pressure.
+The chart rolls one member
 at a time, sets no affinity by default (set `supervisor.affinity` to control
 supervisor scheduling; top-level `affinity` applies only to the gateway), gives
 each member a 60-second grace period to leave,
@@ -1757,11 +1798,13 @@ For a Debian, Ubuntu, or snap gateway that stops before certificate generation o
 daemon startup, validate the selected configuration without starting the service:
 
 ```shell
-openshell-gateway config preflight [--path PATH | -- GATEWAY_ARGS...]
+openshell-gateway config preflight [[--path PATH (alias --config)] [--config-dir DIR] | -- GATEWAY_ARGS...]
 ```
 
 Without a path, preflight validates a nonempty `OPENSHELL_GATEWAY_CONFIG` or an
-auto-discovered XDG config; no config succeeds. An explicit missing path, legacy
+auto-discovered XDG config; no config succeeds. It also merges the drop-in configs
+in `--config-dir`, or in a `gateway.d` directory beside the config, and prints the
+files it merged. An explicit missing path, legacy
 schema-v1 file, malformed TOML, symlink, or nonregular file fails before gateway
 startup. It also applies read-only effective-config checks for driver selection
 and configuration, sockets, rate limits, TLS, interceptors, and supervisor

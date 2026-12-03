@@ -260,12 +260,51 @@ const START_PHASE_CAS_RETRY_LIMIT: usize = 3;
 /// which every HA replica applies without the per-replica lifecycle gate.
 const STOP_PHASE_CAS_RETRY_LIMIT: usize = 5;
 const SUPERVISOR_SESSION_CAS_RETRY_LIMIT: usize = 3;
+/// Watch snapshots are phase-agnostic, so this retry does not belong to the
+/// `<LIFECYCLE>_PHASE_CAS_RETRY_LIMIT` family above.
+const WATCH_UPDATE_CAS_RETRY_LIMIT: usize = 3;
+// The loop below always attempts the update at least once, so its trailing
+// `Ok(())` can never report success without a write having been attempted.
+const _: () = assert!(WATCH_UPDATE_CAS_RETRY_LIMIT >= 1);
+
+/// Failure of a watch-driven sandbox update.
+///
+/// The retry wrapper only re-enters the update on [`Self::Conflict`]; every
+/// other failure is surfaced without retrying.
+#[derive(Debug)]
+enum SandboxUpdateError {
+    Conflict {
+        current_resource_version: Option<u64>,
+    },
+    Other(String),
+}
+
+impl fmt::Display for SandboxUpdateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Conflict {
+                current_resource_version,
+            } => write!(
+                f,
+                "concurrent modification detected during sandbox reconciliation (current resource_version: {})",
+                current_resource_version
+                    .map_or_else(|| "unknown".to_string(), |version| version.to_string())
+            ),
+            Self::Other(message) => f.write_str(message),
+        }
+    }
+}
 
 /// Serializes request-side lifecycle mutations for the same stable sandbox ID.
 ///
-/// Watch events deliberately do not use these gates, so a slow driver delete
-/// cannot block the sequential watch loop. Weak values let entries disappear
-/// after the last request using a sandbox's gate completes.
+/// A watch snapshot that can be applied directly never takes these gates. A
+/// snapshot that must be revalidated (`apply_sandbox_update_once`, gated on
+/// Starting, a Ready container exit, or a stopped bootstrap) takes the gate:
+/// the first attempt waits for it (`lock_for`), while a retry only tries it
+/// without blocking (`try_lock_for`) and defers to reconciliation when it is
+/// held. A slow driver operation can therefore not stall the sequential watch
+/// loop through the retry path. Weak values let entries disappear after the
+/// last request using a sandbox's gate completes.
 #[derive(Debug, Default)]
 struct LifecycleGateRegistry {
     gates: StdMutex<HashMap<String, Weak<Mutex<()>>>>,
@@ -561,18 +600,159 @@ const ORPHAN_GRACE_PERIOD: Duration = Duration::from_mins(5);
 // Re-export the shared error type under the name used by this module.
 pub use openshell_core::ComputeDriverError as ComputeError;
 
+/// What a managed driver process is doing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DriverProcessState {
+    /// The process is running.
+    Running,
+    /// The process ended without the gateway asking it to; the text says how.
+    Exited(String),
+    /// The gateway stopped or released the process.
+    Released,
+}
+
+/// A driver process, started with tokio or with `std`.
+#[derive(Debug)]
+enum DriverChild {
+    Tokio(tokio::process::Child),
+    Std(std::process::Child),
+}
+
+impl DriverChild {
+    fn id(&self) -> Option<u32> {
+        match self {
+            Self::Tokio(child) => child.id(),
+            Self::Std(child) => Some(child.id()),
+        }
+    }
+
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        match self {
+            Self::Tokio(child) => child.try_wait(),
+            Self::Std(child) => child.try_wait(),
+        }
+    }
+
+    /// Wait up to `timeout` for the process to exit. Returns whether it did.
+    async fn wait_for_exit(&mut self, timeout: Duration) -> std::io::Result<bool> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.try_wait()?.is_some() {
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn kill_and_reap(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Tokio(child) => {
+                child.kill().await?;
+                child.wait().await.map(|_| ())
+            }
+            Self::Std(child) => {
+                child.kill()?;
+                child.wait().map(|_| ())
+            }
+        }
+    }
+}
+
+/// How long to wait for a driver to answer a request to stop.
+const GRACEFUL_STOP_CALL_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long a driver has to finish and exit after it was asked to stop.
+const GRACEFUL_STOP_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a driver has to exit after SIGTERM before it is killed.
+const SIGTERM_WAIT: Duration = Duration::from_secs(5);
+
+/// Asks a driver to stop through its own protocol, before the gateway signals
+/// the process.
+pub struct GracefulStop(Box<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>);
+
+impl GracefulStop {
+    /// A request to stop, made by `stop`, which reports whether the driver
+    /// accepted it. It is best effort: a refusal or a timeout falls back to
+    /// signals.
+    pub fn new<F, Fut>(stop: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = bool> + Send + 'static,
+    {
+        Self(Box::new(move || Box::pin(stop())))
+    }
+}
+
+impl fmt::Debug for GracefulStop {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("GracefulStop")
+    }
+}
+
 #[derive(Debug)]
 pub struct ManagedDriverProcess {
-    child: std::sync::Mutex<Option<tokio::process::Child>>,
+    child: std::sync::Mutex<Option<DriverChild>>,
     socket_path: PathBuf,
+    /// The socket's directory belongs to this process and goes with it.
+    owns_socket_dir: bool,
+    /// How to ask the driver to stop before it is signalled.
+    graceful_stop: Option<GracefulStop>,
 }
 
 impl ManagedDriverProcess {
     #[cfg(unix)]
     pub fn new(child: tokio::process::Child, socket_path: PathBuf) -> Self {
         Self {
-            child: std::sync::Mutex::new(Some(child)),
+            child: std::sync::Mutex::new(Some(DriverChild::Tokio(child))),
             socket_path,
+            owns_socket_dir: false,
+            graceful_stop: None,
+        }
+    }
+
+    /// Manage a driver started with `std::process`, such as one that
+    /// auto-detection started and kept. The process is stopped when this
+    /// handle drops, and the directory holding `socket_path` is removed with
+    /// it, so it must be a directory made for this process alone.
+    #[cfg(unix)]
+    pub fn from_std(child: std::process::Child, socket_path: PathBuf) -> Self {
+        Self {
+            child: std::sync::Mutex::new(Some(DriverChild::Std(child))),
+            socket_path,
+            owns_socket_dir: true,
+            graceful_stop: None,
+        }
+    }
+
+    /// Ask the driver to stop through `stop` before this handle signals it.
+    ///
+    /// A launched driver defers a stop signal until its gateway has released
+    /// it, so the gateway's own shutdown work can still use the driver.
+    #[must_use]
+    pub fn with_graceful_stop(mut self, stop: GracefulStop) -> Self {
+        self.graceful_stop = Some(stop);
+        self
+    }
+
+    /// Check whether the process is still running without waiting for it.
+    /// An exit the gateway caused through shutdown reports
+    /// [`DriverProcessState::Released`], not [`DriverProcessState::Exited`].
+    pub fn poll_exit(&self) -> DriverProcessState {
+        let mut child = self
+            .child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(process) = child.as_mut() else {
+            return DriverProcessState::Released;
+        };
+        match process.try_wait() {
+            Ok(None) => DriverProcessState::Running,
+            Ok(Some(status)) => DriverProcessState::Exited(format!("exited with {status}")),
+            Err(error) => DriverProcessState::Exited(format!("could not be polled: {error}")),
         }
     }
 
@@ -587,42 +767,286 @@ impl ManagedDriverProcess {
             .lock()
             .map_err(|_| "managed compute-driver process lock poisoned".to_string())?
             .take();
-        let Some(mut child) = child else {
+        let Some(child) = child else {
             return Ok(());
         };
+        let mut stopping = Stopping(Some(child));
+        let wait_error =
+            |err: std::io::Error| format!("failed to wait for managed compute driver: {err}");
 
-        if let Some(pid) = child.id()
+        // A process that has exited may already be reaped, and its PID is then
+        // no longer reserved for it, so it must not be signalled.
+        if stopping.child().try_wait().map_err(wait_error)?.is_some() {
+            stopping.disarm();
+            return Ok(());
+        }
+
+        if let Some(stop) = &self.graceful_stop {
+            // The driver finishes the calls in flight and exits on its own.
+            let accepted = tokio::time::timeout(GRACEFUL_STOP_CALL_TIMEOUT, (stop.0)())
+                .await
+                .unwrap_or(false);
+            if accepted
+                && stopping
+                    .child()
+                    .wait_for_exit(GRACEFUL_STOP_WAIT)
+                    .await
+                    .map_err(wait_error)?
+            {
+                stopping.disarm();
+                return Ok(());
+            }
+        }
+
+        if let Some(pid) = stopping.child().id()
             && let Err(err) = kill(Pid::from_raw(pid.cast_signed()), Signal::SIGTERM)
             && err != Errno::ESRCH
         {
             return Err(format!("failed to terminate managed compute driver: {err}"));
         }
+        if stopping
+            .child()
+            .wait_for_exit(SIGTERM_WAIT)
+            .await
+            .map_err(wait_error)?
+        {
+            stopping.disarm();
+            return Ok(());
+        }
+        let killed = stopping
+            .child()
+            .kill_and_reap()
+            .await
+            .map_err(|err| format!("failed to kill managed compute driver: {err}"));
+        if killed.is_ok() {
+            stopping.disarm();
+        }
+        killed
+    }
+}
 
-        match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
-            Ok(Ok(_)) => Ok(()),
-            Ok(Err(err)) => Err(format!("failed to wait for managed compute driver: {err}")),
-            Err(_) => {
-                child
-                    .kill()
-                    .await
-                    .map_err(|err| format!("failed to kill managed compute driver: {err}"))?;
-                child
-                    .wait()
-                    .await
-                    .map(|_| ())
-                    .map_err(|err| format!("failed to reap managed compute driver: {err}"))
+/// A driver process taken out of its handle while it is stopped.
+///
+/// If the stop is cancelled or fails early, dropping this kills and reaps the
+/// process, as dropping the handle would have, so the process always has an
+/// owner.
+struct Stopping(Option<DriverChild>);
+
+impl Stopping {
+    fn child(&mut self) -> &mut DriverChild {
+        self.0
+            .as_mut()
+            .expect("a stopping driver holds its process")
+    }
+
+    /// The process has exited and been reaped.
+    fn disarm(mut self) {
+        self.0.take();
+    }
+}
+
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        match self.0.take() {
+            Some(DriverChild::Std(mut process)) => {
+                // Unlike a tokio child, a std child is not killed on drop.
+                let _ = process.kill();
+                let _ = process.wait();
             }
+            Some(DriverChild::Tokio(mut process)) => {
+                // Tokio reaps the killed process in the background.
+                let _ = process.start_kill();
+            }
+            None => {}
         }
     }
 }
 
 impl Drop for ManagedDriverProcess {
     fn drop(&mut self) {
-        if let Ok(mut child) = self.child.lock() {
-            let _ = child.take();
+        if let Ok(mut child) = self.child.lock()
+            && let Some(DriverChild::Std(mut process)) = child.take()
+        {
+            // Unlike a tokio child, a std child is not killed on drop.
+            let _ = process.kill();
+            let _ = process.wait();
         }
         let _ = std::fs::remove_file(&self.socket_path);
+        if self.owns_socket_dir
+            && let Some(dir) = self.socket_path.parent()
+        {
+            let _ = std::fs::remove_dir(dir);
+        }
     }
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn managed_driver_reports_unexpected_exit_but_not_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let spawn = |script: &str| {
+        tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    };
+
+    let exits = ManagedDriverProcess::new(spawn("exit 3"), dir.path().join("a.sock"));
+    let mut state = exits.poll_exit();
+    for _ in 0..100 {
+        if state != DriverProcessState::Running {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        state = exits.poll_exit();
+    }
+    assert!(matches!(&state, DriverProcessState::Exited(text) if text.contains('3')));
+
+    let stopped = ManagedDriverProcess::new(spawn("sleep 60"), dir.path().join("b.sock"));
+    assert_eq!(stopped.poll_exit(), DriverProcessState::Running);
+    stopped.shutdown().await.unwrap();
+    assert_eq!(stopped.poll_exit(), DriverProcessState::Released);
+}
+
+#[cfg(all(test, unix))]
+fn process_exists(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn a_cancelled_stop_still_stops_the_driver() {
+    let dir = tempfile::tempdir().unwrap();
+    let child = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let process = ManagedDriverProcess::from_std(child, dir.path().join("a.sock"))
+        .with_graceful_stop(GracefulStop::new(|| async {
+            std::future::pending::<bool>().await
+        }));
+
+    // Cancel the stop while it waits for a driver that never answers.
+    let stopped = tokio::time::timeout(Duration::from_millis(100), process.shutdown()).await;
+    assert!(stopped.is_err(), "the stop should still have been waiting");
+
+    // The cancelled stop owned the process, and it killed and reaped it.
+    assert!(!process_exists(pid), "the driver was left running");
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn an_exited_driver_is_not_asked_or_signalled_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let child = std::process::Command::new("sh")
+        .arg("-c")
+        .arg("exit 3")
+        .spawn()
+        .unwrap();
+    let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hook = Arc::clone(&asked);
+    let process = ManagedDriverProcess::from_std(child, dir.path().join("a.sock"))
+        .with_graceful_stop(GracefulStop::new(move || {
+            let hook = Arc::clone(&hook);
+            async move {
+                hook.store(true, std::sync::atomic::Ordering::SeqCst);
+                true
+            }
+        }));
+    // A poll reaps the exited process, as the exit watcher does.
+    for _ in 0..100 {
+        if matches!(process.poll_exit(), DriverProcessState::Exited(_)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(matches!(process.poll_exit(), DriverProcessState::Exited(_)));
+
+    process.shutdown().await.unwrap();
+
+    assert!(
+        !asked.load(std::sync::atomic::Ordering::SeqCst),
+        "an exited driver was asked to stop"
+    );
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn a_driver_that_is_asked_to_stop_is_not_signalled() {
+    let dir = tempfile::tempdir().unwrap();
+    let release = dir.path().join("release");
+    let signalled = dir.path().join("signalled");
+    let child = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "trap 'touch {}' TERM; while [ ! -e {} ]; do sleep 0.05; done",
+            signalled.display(),
+            release.display()
+        ))
+        .spawn()
+        .unwrap();
+    let ask = release.clone();
+    let process = ManagedDriverProcess::from_std(child, dir.path().join("a.sock"))
+        .with_graceful_stop(GracefulStop::new(move || {
+            let ask = ask.clone();
+            async move {
+                std::fs::write(ask, "").unwrap();
+                true
+            }
+        }));
+    assert_eq!(process.poll_exit(), DriverProcessState::Running);
+
+    process.shutdown().await.unwrap();
+
+    assert_eq!(process.poll_exit(), DriverProcessState::Released);
+    assert!(
+        !signalled.exists(),
+        "the driver was signalled after it was asked to stop"
+    );
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn a_std_driver_is_stopped_on_shutdown_and_when_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let spawn = || {
+        std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap()
+    };
+
+    let stopped = ManagedDriverProcess::from_std(spawn(), dir.path().join("a.sock"));
+    assert_eq!(stopped.poll_exit(), DriverProcessState::Running);
+    stopped.shutdown().await.unwrap();
+    assert_eq!(stopped.poll_exit(), DriverProcessState::Released);
+
+    let child = spawn();
+    let pid = child.id();
+    let launch_dir = dir.path().join("launch-b");
+    std::fs::create_dir(&launch_dir).unwrap();
+    drop(ManagedDriverProcess::from_std(
+        child,
+        launch_dir.join("driver.sock"),
+    ));
+    assert!(
+        !launch_dir.exists(),
+        "the launch directory goes with the handle"
+    );
+    let alive = std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success();
+    assert!(!alive, "dropping the handle must stop the process");
 }
 
 #[cfg(all(test, unix))]
@@ -964,6 +1388,8 @@ pub struct ComputeRuntime {
     /// coordinates one for the in-process driver.
     supervisor_host: Option<openshell_supervisor_control::SupervisorHostController>,
     service_route_index: Arc<OnceLock<Arc<crate::service_routing::ServiceRouteIndex>>>,
+    #[cfg(test)]
+    sandbox_update_conflict_hook: Arc<sandbox_update_conflict_hook::SandboxUpdateConflictHook>,
 }
 
 impl fmt::Debug for ComputeRuntime {
@@ -1081,6 +1507,10 @@ impl ComputeRuntime {
             supervisor_otlp_tls: Arc::new(OnceLock::new()),
             supervisor_host: None,
             service_route_index: Arc::new(OnceLock::new()),
+            #[cfg(test)]
+            sandbox_update_conflict_hook: Arc::new(
+                sandbox_update_conflict_hook::SandboxUpdateConflictHook::default(),
+            ),
         })
     }
 
@@ -5656,14 +6086,74 @@ impl ComputeRuntime {
         Ok(())
     }
 
-    async fn apply_sandbox_update(&self, mut incoming: DriverSandbox) -> Result<(), String> {
+    async fn apply_sandbox_update(&self, incoming: DriverSandbox) -> Result<(), String> {
+        // Each attempt re-reads the store and forces the revalidation path,
+        // which re-queries the driver, so a retry cannot apply a stale snapshot
+        // over a Starting, Ready, or Stopped transition: for those phases the
+        // path either applies the live driver snapshot or retains the current
+        // state. When the driver re-read fails or reports nothing and the fresh
+        // record's phase is outside those three (Provisioning, Error, Deleting,
+        // Unknown), the original event snapshot proceeds to
+        // `apply_sandbox_update_locked` exactly as on a first attempt.
+        for attempt in 1..=WATCH_UPDATE_CAS_RETRY_LIMIT {
+            match self.apply_sandbox_update_once(&incoming, attempt > 1).await {
+                Ok(()) => return Ok(()),
+                Err(SandboxUpdateError::Conflict {
+                    current_resource_version,
+                }) if attempt < WATCH_UPDATE_CAS_RETRY_LIMIT => {
+                    info!(
+                        sandbox_id = %incoming.id,
+                        attempt,
+                        current_resource_version = current_resource_version.map_or_else(
+                            || "unknown".to_string(),
+                            |version| version.to_string()
+                        ),
+                        "Sandbox update lost a concurrent write; retrying"
+                    );
+                    // Never sleep here: watch events are processed sequentially,
+                    // and this must not delay other sandboxes. Immediate retry is
+                    // enough because each attempt re-reads the record, so a
+                    // competing write that already committed is absorbed by the
+                    // next attempt; a write still in flight is exactly the case
+                    // the exhaustion fallback defers to reconciliation for.
+                    tokio::task::yield_now().await;
+                }
+                Err(SandboxUpdateError::Conflict {
+                    current_resource_version,
+                }) => {
+                    warn!(
+                        sandbox_id = %incoming.id,
+                        attempt,
+                        current_resource_version = current_resource_version.map_or_else(
+                            || "unknown".to_string(),
+                            |version| version.to_string()
+                        ),
+                        "Sandbox update still conflicts after retries; leaving it to reconciliation"
+                    );
+                    return Ok(());
+                }
+                Err(SandboxUpdateError::Other(message)) => return Err(message),
+            }
+        }
+        Ok(())
+    }
+
+    async fn apply_sandbox_update_once(
+        &self,
+        incoming: &DriverSandbox,
+        revalidate: bool,
+    ) -> Result<(), SandboxUpdateError> {
         let guard = self.lock_sandbox_local(&incoming.id).await;
         let mut existing = self
             .store
             .get(Sandbox::object_type(), &incoming.id)
             .await
-            .map_err(|e| e.to_string())?;
-        let existing_sandbox = existing.as_ref().map(decode_sandbox_record).transpose()?;
+            .map_err(|e| SandboxUpdateError::Other(e.to_string()))?;
+        let existing_sandbox = existing
+            .as_ref()
+            .map(decode_sandbox_record)
+            .transpose()
+            .map_err(SandboxUpdateError::Other)?;
         let existing_phase = existing_sandbox
             .as_ref()
             .map_or(SandboxPhase::Unknown, |sandbox| {
@@ -5671,11 +6161,15 @@ impl ComputeRuntime {
             });
 
         let ready_container_exit = existing_phase == SandboxPhase::Ready
-            && (driver_snapshot_confirms_stopped(&incoming)
-                || driver_snapshot_reports_runtime_restart(&incoming));
+            && (driver_snapshot_confirms_stopped(incoming)
+                || driver_snapshot_reports_runtime_restart(incoming));
         let stopped_bootstrap =
-            existing_phase == SandboxPhase::Stopped && driver_snapshot_confirms_starting(&incoming);
-        if existing_phase != SandboxPhase::Starting && !ready_container_exit && !stopped_bootstrap {
+            existing_phase == SandboxPhase::Stopped && driver_snapshot_confirms_starting(incoming);
+        if !revalidate
+            && existing_phase != SandboxPhase::Starting
+            && !ready_container_exit
+            && !stopped_bootstrap
+        {
             // Boxed so this update's future stays small for its callers.
             return Box::pin(self.apply_sandbox_update_locked(incoming, existing)).await;
         }
@@ -5690,32 +6184,53 @@ impl ComputeRuntime {
         // revalidated so it cannot undo the completed stop.
         // Release this sandbox's local mutation lock, wait for that lifecycle
         // operation, and then reread both the driver and store before applying
-        // an authoritative observation. Taking the per-sandbox gate only for
-        // these ambiguous snapshots avoids delaying unrelated watch events behind
-        // slow lifecycle operations.
+        // an authoritative observation. A first-attempt ambiguous snapshot
+        // waits on the per-sandbox gate as before. A retry only tries the gate
+        // without blocking: the sequential watch loop must never stall behind a
+        // lifecycle operation that holds the gate across a slow driver RPC, so
+        // a busy gate defers the stale retry to reconciliation instead.
         let existing_name = existing_sandbox.as_ref().map_or_else(
             || incoming.name.clone(),
             |sandbox| sandbox.object_name().to_string(),
         );
         drop(guard);
-        let _lifecycle_guard = self.lifecycle_gates.lock_for(&incoming.id).await;
+        let _lifecycle_guard = if revalidate {
+            let Some(guard) = self.lifecycle_gates.try_lock_for(&incoming.id) else {
+                warn!(
+                    sandbox_id = %incoming.id,
+                    "Sandbox update retry deferred to reconciliation: lifecycle gate is busy"
+                );
+                return Ok(());
+            };
+            guard
+        } else {
+            self.lifecycle_gates.lock_for(&incoming.id).await
+        };
         let observed = self.get_driver_sandbox(&incoming.id, &existing_name).await;
         let _guard = self.lock_sandbox_local(&incoming.id).await;
         existing = self
             .store
             .get(Sandbox::object_type(), &incoming.id)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| SandboxUpdateError::Other(e.to_string()))?;
         let current_phase = existing
             .as_ref()
             .map(decode_sandbox_record)
-            .transpose()?
+            .transpose()
+            .map_err(SandboxUpdateError::Other)?
             .map_or(SandboxPhase::Unknown, |sandbox| {
                 SandboxPhase::try_from(sandbox.phase()).unwrap_or(SandboxPhase::Unknown)
             });
 
-        match observed {
-            Ok(Some(live)) if live.id == incoming.id && live.status.is_some() => incoming = live,
+        // Only an authoritative live read replaces the event snapshot; every
+        // other outcome keeps it, so a retry re-enters with the original
+        // snapshot and revalidates it against the fresh record.
+        let replacement;
+        let incoming = match observed {
+            Ok(Some(live)) if live.id == incoming.id && live.status.is_some() => {
+                replacement = live;
+                &replacement
+            }
             Ok(Some(_) | None) | Err(_)
                 if matches!(
                     current_phase,
@@ -5728,17 +6243,17 @@ impl ComputeRuntime {
                 );
                 return Ok(());
             }
-            Ok(Some(_) | None) | Err(_) => {}
-        }
+            Ok(Some(_) | None) | Err(_) => incoming,
+        };
 
         Box::pin(self.apply_sandbox_update_locked(incoming, existing)).await
     }
 
     async fn apply_sandbox_update_locked(
         &self,
-        incoming: DriverSandbox,
+        incoming: &DriverSandbox,
         existing_record: Option<ObjectRecord>,
-    ) -> Result<(), String> {
+    ) -> Result<(), SandboxUpdateError> {
         let Some(existing_record) = existing_record else {
             // The gateway store is authoritative. API creation persists the
             // complete row before asking the driver to create its resource, so
@@ -5750,7 +6265,8 @@ impl ComputeRuntime {
             );
             return Ok(());
         };
-        let existing = decode_sandbox_record(&existing_record)?;
+        let existing =
+            decode_sandbox_record(&existing_record).map_err(SandboxUpdateError::Other)?;
 
         if SandboxPhase::try_from(existing.phase()).unwrap_or(SandboxPhase::Unknown)
             == SandboxPhase::Deleting
@@ -5766,39 +6282,44 @@ impl ComputeRuntime {
             .await
     }
 
-    // Subsequent driver snapshot for an existing sandbox: apply a single-attempt CAS update.
-    // On conflict the next watch event will naturally retry.
+    // Subsequent driver snapshot for an existing sandbox: apply a CAS update.
+    // The watch-path caller (`apply_sandbox_update`) retries a conflict a
+    // bounded number of times, re-reading and revalidating the snapshot each
+    // pass; after that reconciliation owns the sandbox. The reconciliation
+    // sweep callers report the conflict through `SandboxUpdateError` without
+    // retrying.
     async fn update_sandbox_record(
         &self,
-        incoming: DriverSandbox,
+        incoming: &DriverSandbox,
         expected_resource_version: u64,
         existing_phase: SandboxPhase,
-    ) -> Result<(), String> {
-        let session_connected = self.supervisor_session_ready(&incoming.id).await?;
+    ) -> Result<(), SandboxUpdateError> {
+        let session_connected = self
+            .supervisor_session_ready(&incoming.id)
+            .await
+            .map_err(SandboxUpdateError::Other)?;
+        #[cfg(test)]
+        self.sandbox_update_conflict_hook
+            .maybe_inject(&self.store, incoming)
+            .await?;
         let sandbox = self
             .store
-            .update_message_cas::<Sandbox, _>(
-                &incoming.id,
-                expected_resource_version,
-                |sandbox| {
-                    apply_driver_snapshot(
-                        sandbox,
-                        &incoming,
-                        session_connected,
-                        self.driver_info.driver_reports_runtime_readiness,
-                    );
-                },
-            )
+            .update_message_cas::<Sandbox, _>(&incoming.id, expected_resource_version, |sandbox| {
+                apply_driver_snapshot(
+                    sandbox,
+                    incoming,
+                    session_connected,
+                    self.driver_info.driver_reports_runtime_readiness,
+                );
+            })
             .await
             .map_err(|e| match e {
                 crate::persistence::PersistenceError::Conflict {
                     current_resource_version,
-                } => format!(
-                    "concurrent modification detected during sandbox reconciliation (current resource_version: {})",
-                    current_resource_version
-                        .map_or_else(|| "unknown".to_string(), |v| v.to_string())
-                ),
-                other => other.to_string(),
+                } => SandboxUpdateError::Conflict {
+                    current_resource_version,
+                },
+                other => SandboxUpdateError::Other(other.to_string()),
             })?;
 
         self.sandbox_index.update_from_sandbox(&sandbox);
@@ -5806,7 +6327,11 @@ impl ComputeRuntime {
         if existing_phase != SandboxPhase::Stopped
             && sandbox.phase() == SandboxPhase::Stopped as i32
         {
-            self.cleanup_stopped_sandbox_sessions(&sandbox).await?;
+            // The CAS already applied the snapshot; retrying this cleanup would
+            // re-apply it, so a failure here must not be treated as a conflict.
+            self.cleanup_stopped_sandbox_sessions(&sandbox)
+                .await
+                .map_err(SandboxUpdateError::Other)?;
         }
         Ok(())
     }
@@ -6762,8 +7287,9 @@ impl ComputeRuntime {
             return Ok(());
         }
 
-        self.apply_sandbox_update_locked(current, Some(existing))
+        self.apply_sandbox_update_locked(&current, Some(existing))
             .await
+            .map_err(|error| error.to_string())
     }
 
     async fn prune_missing_sandbox(
@@ -6828,8 +7354,9 @@ impl ComputeRuntime {
 
         if let Some(current) = current {
             return self
-                .apply_sandbox_update_locked(current, Some(current_record))
-                .await;
+                .apply_sandbox_update_locked(&current, Some(current_record))
+                .await
+                .map_err(|error| error.to_string());
         }
 
         let sandbox = decode_sandbox_record(&current_record)?;
@@ -8871,6 +9398,200 @@ pub fn new_test_runtime_with_driver(
         supervisor_otlp_tls: Arc::new(OnceLock::new()),
         supervisor_host: None,
         service_route_index: Arc::new(OnceLock::new()),
+        #[cfg(test)]
+        sandbox_update_conflict_hook: Arc::new(
+            sandbox_update_conflict_hook::SandboxUpdateConflictHook::default(),
+        ),
+    }
+}
+
+/// Test-only failure injection at the sandbox snapshot-update CAS point.
+///
+/// Mirrors the `fail_next_store` credential hook. It injects at the shared
+/// snapshot-update CAS reached through `apply_sandbox_update_locked`, so both
+/// the watch loop (`apply_sandbox_update`) and the reconciliation sweep
+/// (`reconcile_snapshot_sandbox` and `prune_missing_sandbox`) fire it. The
+/// version the CAS pins is captured inside that chain, so no outside write can
+/// land between that read and the CAS.
+#[cfg(test)]
+mod sandbox_update_conflict_hook {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use openshell_core::{ObjectId, ObjectLabels, ObjectName, ObjectWorkspace};
+    use prost::Message;
+
+    use super::{
+        DriverSandbox, Sandbox, SandboxPhase, SandboxUpdateError, Store, WriteCondition,
+        sandbox_resource_version,
+    };
+    use crate::persistence::ObjectType;
+
+    #[derive(Debug, Default)]
+    pub(super) struct SandboxUpdateConflictHook {
+        armed: AtomicBool,
+        /// Fires left before the hook disarms; zero fires on every attempt while armed.
+        remaining: AtomicUsize,
+        fired: AtomicUsize,
+        state: Mutex<HookState>,
+    }
+
+    /// Settings the arming methods replace together under one lock.
+    #[derive(Debug, Default)]
+    struct HookState {
+        /// When set, only snapshots for this sandbox fire the hook.
+        target: Option<String>,
+        mode: WatchUpdateConflictMode,
+        /// Phase written by a bumping hook, so a competing write can win a race
+        /// that the retry must revalidate against.
+        phase: Option<SandboxPhase>,
+    }
+
+    #[derive(Debug, Default, Clone, Copy)]
+    enum WatchUpdateConflictMode {
+        #[default]
+        Bump,
+        NonConflict,
+    }
+
+    impl SandboxUpdateConflictHook {
+        /// Fire `remaining` times, then disarm; zero keeps firing on every attempt.
+        pub(super) fn arm(&self, remaining: usize) {
+            self.arm_bump(None, remaining);
+        }
+
+        /// Arm the hook for one sandbox only, so another sandbox can still apply.
+        pub(super) fn arm_for(&self, sandbox_id: &str, remaining: usize) {
+            self.arm_bump(Some(sandbox_id.to_string()), remaining);
+        }
+
+        /// Fail the next CAS with a non-conflict error, which must not be retried.
+        pub(super) fn arm_non_conflict(&self) {
+            self.arm_state(None, WatchUpdateConflictMode::NonConflict, 1);
+        }
+
+        fn arm_bump(&self, target: Option<String>, remaining: usize) {
+            self.arm_state(target, WatchUpdateConflictMode::Bump, remaining);
+        }
+
+        fn arm_state(
+            &self,
+            target: Option<String>,
+            mode: WatchUpdateConflictMode,
+            remaining: usize,
+        ) {
+            self.armed.store(true, Ordering::SeqCst);
+            self.remaining.store(remaining, Ordering::SeqCst);
+            self.fired.store(0, Ordering::SeqCst);
+            let mut state = self
+                .state
+                .lock()
+                .expect("watch update hook state lock poisoned");
+            state.target = target;
+            state.mode = mode;
+            state.phase = None;
+        }
+
+        pub(super) fn set_conflicting_phase(&self, phase: SandboxPhase) {
+            self.state
+                .lock()
+                .expect("watch update hook state lock poisoned")
+                .phase = Some(phase);
+        }
+
+        pub(super) fn fired(&self) -> usize {
+            self.fired.load(Ordering::SeqCst)
+        }
+
+        /// Fire once if armed: perform a genuine competing write, or fail with a
+        /// synthetic non-conflict error.
+        pub(super) async fn maybe_inject(
+            &self,
+            store: &Store,
+            incoming: &DriverSandbox,
+        ) -> Result<(), SandboxUpdateError> {
+            if !self.armed.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            let (target, mode, conflicting_phase) = {
+                let state = self
+                    .state
+                    .lock()
+                    .expect("watch update hook state lock poisoned");
+                (state.target.clone(), state.mode, state.phase)
+            };
+            if let Some(target) = target.as_deref()
+                && target != incoming.id
+            {
+                return Ok(());
+            }
+
+            let remaining = self.remaining.load(Ordering::SeqCst);
+            self.fired.fetch_add(1, Ordering::SeqCst);
+            if remaining == 0 {
+                // Stay armed and fire on every attempt.
+            } else if remaining == 1 {
+                self.armed.store(false, Ordering::SeqCst);
+                self.remaining.store(0, Ordering::SeqCst);
+            } else {
+                self.remaining.store(remaining - 1, Ordering::SeqCst);
+            }
+
+            match mode {
+                WatchUpdateConflictMode::Bump => {
+                    self.apply_competing_write(store, incoming, conflicting_phase)
+                        .await?;
+                    Ok(())
+                }
+                WatchUpdateConflictMode::NonConflict => Err(SandboxUpdateError::Other(
+                    "injected non-conflict sandbox update failure".to_string(),
+                )),
+            }
+        }
+
+        /// Write the sandbox row the way another replica would, bumping its
+        /// resource version so the caller's CAS loses a genuine race.
+        async fn apply_competing_write(
+            &self,
+            store: &Store,
+            incoming: &DriverSandbox,
+            conflicting_phase: Option<SandboxPhase>,
+        ) -> Result<(), SandboxUpdateError> {
+            let Some(mut current) = store
+                .get_message::<Sandbox>(&incoming.id)
+                .await
+                .map_err(|error| SandboxUpdateError::Other(error.to_string()))?
+            else {
+                return Ok(());
+            };
+            let expected_version = sandbox_resource_version(&current);
+            if let Some(phase) = conflicting_phase {
+                current.set_phase(phase as i32);
+            }
+            let labels = current.object_labels();
+            let labels_json = if labels.as_ref().is_none_or(HashMap::is_empty) {
+                None
+            } else {
+                Some(
+                    serde_json::to_string(&labels)
+                        .map_err(|error| SandboxUpdateError::Other(error.to_string()))?,
+                )
+            };
+            store
+                .put_if(
+                    Sandbox::object_type(),
+                    current.object_id(),
+                    current.object_name(),
+                    current.object_workspace(),
+                    &current.encode_to_vec(),
+                    labels_json.as_deref(),
+                    WriteCondition::MatchResourceVersion(expected_version),
+                )
+                .await
+                .map_err(|error| SandboxUpdateError::Other(error.to_string()))?;
+            Ok(())
+        }
     }
 }
 
@@ -9643,6 +10364,7 @@ mod tests {
         get_started: Notify,
         get_release: Semaphore,
         get_blocked: AtomicBool,
+        get_calls: AtomicUsize,
         get_outcome: TestMutex<ControlledGetOutcome>,
     }
 
@@ -9694,6 +10416,7 @@ mod tests {
                 get_started: Notify::new(),
                 get_release: Semaphore::new(0),
                 get_blocked: AtomicBool::new(false),
+                get_calls: AtomicUsize::new(0),
                 get_outcome: TestMutex::new(ControlledGetOutcome::Missing),
             })
         }
@@ -9822,6 +10545,10 @@ mod tests {
             self.start_calls.load(Ordering::SeqCst)
         }
 
+        fn get_calls(&self) -> usize {
+            self.get_calls.load(Ordering::SeqCst)
+        }
+
         fn start_requests(&self) -> Vec<(String, String)> {
             self.start_requests
                 .lock()
@@ -9906,6 +10633,7 @@ mod tests {
             &self,
             _request: Request<GetSandboxRequest>,
         ) -> Result<tonic::Response<GetSandboxResponse>, Status> {
+            self.get_calls.fetch_add(1, Ordering::SeqCst);
             self.get_started.notify_one();
             if self.get_blocked.load(Ordering::SeqCst) {
                 self.get_release
@@ -10215,6 +10943,9 @@ mod tests {
             supervisor_otlp_tls: Arc::new(OnceLock::new()),
             supervisor_host: None,
             service_route_index: Arc::new(OnceLock::new()),
+            sandbox_update_conflict_hook: Arc::new(
+                sandbox_update_conflict_hook::SandboxUpdateConflictHook::default(),
+            ),
         }
     }
 

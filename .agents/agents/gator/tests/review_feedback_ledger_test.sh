@@ -399,6 +399,23 @@ jq -e '
   (.threads | length) > 0
 ' "$tmp/no-patch-ledger.json" >/dev/null
 
+jq '
+  .review_pages = [] |
+  .thread_pages[0].data.repository.pullRequest.reviewThreads.nodes = [] |
+  .issue_comment_pages = [[{
+    id: 9900,
+    body: "> **gator-agent**\n\n## Blocked\n\nHead SHA: `2222222222222222222222222222222222222222`\nReview mode: `initial; reviewer deferred for process blockers`\nBlocked reason: `test_dispatch_required`",
+    created_at: "2026-07-28T20:00:00Z"
+  }]]
+' "$tmp/raw-ledger-input.json" > "$tmp/process-input.json"
+"$LEDGER" --input "$tmp/process-input.json" > "$tmp/process-ledger.json"
+jq -e '
+  (.dispositions | length) == 1 and
+  .dispositions[0].is_code_review == false and
+  .review_rounds == 0 and .last_reviewed_sha == null and
+  .review_scope.mode == "initial"
+' "$tmp/process-ledger.json" >/dev/null
+
 rg -q 'COPY bin/review-feedback-ledger /usr/local/bin/review-feedback-ledger' \
   "$GATOR_DIR/Dockerfile"
 rg -q 'COPY bin/resolve-gator-review-threads /usr/local/bin/resolve-gator-review-threads' \
@@ -407,7 +424,7 @@ rg -q 'COPY bin/validate-review-findings /usr/local/bin/validate-review-findings
   "$GATOR_DIR/Dockerfile"
 ruby -ryaml -e '
   manifest = YAML.load_file(ARGV.fetch(0))
-   abort unless manifest.fetch("payload_version") == 15
+   abort unless manifest.fetch("payload_version") == 16
   resource = manifest.fetch("resources").find {
     |entry| entry.fetch("id") == "gator-review-findings-schema"
   }
@@ -422,6 +439,10 @@ rg -q 'review-feedback-ledger ai-openshell openshell <pr-number>' \
 rg -q 'Every prior Gator finding is a durable review disposition' \
     "$GATOR_DIR/skills/gator-gate/SKILL.md"
 rg -q 'review feedback ledger' "$GATOR_DIR/prompts/gator.md"
+rg -Fq 'gh pr checks <pr-number> --required' "$GATOR_DIR/skills/gator-gate/SKILL.md"
+rg -Fq 'Non-required' "$GATOR_DIR/skills/gator-gate/SKILL.md"
+rg -Fq 'checks, including advisory compatibility review, never block review' \
+    "$GATOR_DIR/skills/gator-gate/SKILL.md"
 # Keep security routing consistent across the gate, top-level prompt, and
 # independent reviewer; PR-owned regressions must remain actionable reviews.
 rg -Fq 'PR in that PR' "$GATOR_DIR/skills/gator-gate/SKILL.md"

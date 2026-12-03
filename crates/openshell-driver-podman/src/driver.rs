@@ -437,12 +437,19 @@ fn podman_gpu_selection_error(err: CdiGpuSelectionError) -> ComputeDriverError {
 /// Return the first responsive local Podman API socket.
 #[must_use]
 pub fn detect_socket() -> Option<PathBuf> {
-    crate::socket_discovery::detect_socket()
+    openshell_container_runtime::podman_socket::detect_socket()
 }
 
 #[must_use]
 pub fn is_available() -> bool {
     detect_socket().is_some()
+}
+
+/// Check that Podman is reachable with `config`: resolve the socket, honouring
+/// `socket_path` and `OPENSHELL_PODMAN_SOCKET`, and ping it. Creates nothing.
+pub async fn check_backend(config: &PodmanComputeConfig) -> Result<(), PodmanApiError> {
+    let socket_path = resolve_socket_path(config.socket_path.clone(), detect_socket)?;
+    PodmanClient::new(socket_path).ping().await
 }
 
 /// Resolve the socket to connect to: explicit configuration wins, otherwise

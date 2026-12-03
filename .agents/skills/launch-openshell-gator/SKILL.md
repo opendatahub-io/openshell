@@ -243,7 +243,7 @@ refuses PRs changing `.github/`, which need manual inspection and approval.
 Do not reuse an old launch assignment's `/ok to test` authorization as permission
 to approve workflow runs. Request explicit workflow-approval authorization.
 
-When payload 15 is published, replace still-active older watchers after checking
+When payload 16 is published, replace still-active older watchers after checking
 their current state. Baked skills cannot update in place. Keep private-advisory
 watchers scoped to their private repository and review-only authorization.
 
@@ -390,7 +390,7 @@ Symptoms: Dockerfile step failure, missing package, incompatible Codex CLI, regi
 Actions:
 
 - Confirm the build context is `.agents/agents/gator/` or the intended temporary `--from` context.
-- Confirm Docker or the selected gateway runtime can pull `nvcr.io/nvidia/base/ubuntu:noble-20251013`.
+- Confirm Docker or the selected gateway runtime can pull `docker.io/library/ubuntu:24.04`.
 - For Codex CLI version experiments, adjust a temporary Docker context first.
 - Do not commit Dockerfile version changes unless the repo should permanently use that version.
 
@@ -419,6 +419,7 @@ The wrapper intentionally blocks duplicate same-head-SHA gator dispositions. A r
 - The earlier attempt failed before posting.
 - The prior marked disposition was only a reviewer infrastructure failure.
 - The prior marked disposition was only a draft blocker and the PR is now ready for review.
+- A process-only report explicitly deferred review, all process blockers cleared, and no code review exists for that head. The gate and wrapper permit the first `PR Review Status`, not repeated process reports.
 - A state-specific TTL nudge is due after 48 business hours. The nudge may request
   the pending human action, but it must not repeat the review disposition or
   trigger another reviewer run.
