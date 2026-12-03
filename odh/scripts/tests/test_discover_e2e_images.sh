@@ -615,7 +615,7 @@ test_images_exported_across_phases() {
 	deployments="$(grep '^deploy|deploy ' "${WORK_DIR}/calls")"
 	expected="|${GATEWAY_IMAGE}|$(rhoai_sb)|$(rhoai_sv)"
 	[[ "$(printf '%s\n' "${deployments}" | grep -Fc "${expected}")" == 2 ]]
-	[[ -f "${OPENSHELL_E2E_RESULTS_DIR}/e2e-odh-tier2-xunit.xml" ]]
+	[[ -f "${OPENSHELL_E2E_RESULTS_DIR}/agent-ops_xunit.xml" ]]
 }
 run_test "Images are resolved once and exported to both phases" test_images_exported_across_phases
 

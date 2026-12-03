@@ -288,7 +288,7 @@ for phase_line in ${phase_lines}; do
 		[[ "${runner}" != nextest ]] || rm -f "${report_path%.xml}.html"
 	done
 done
-merged_report="${results_dir}/e2e-odh-${TIER}-xunit.xml"
+merged_report="${results_dir}/agent-ops_xunit.xml"
 html_report="${results_dir}/e2e-odh-${TIER}.html"
 rm -f "${merged_report}" "${html_report}"
 
@@ -577,21 +577,11 @@ for phase_line in ${phase_lines}; do
 	if [[ "${teardown_failed}" == 1 ]]; then break; fi
 done
 
-report_available=0
-for report_path in "${report_files[@]}"; do
-	if [[ -f "${report_path}" ]]; then
-		report_available=1
-		break
-	fi
-done
-
-if [[ "${report_available}" == 1 ]]; then
-	run_child "${PYTHON_BIN}" "${MERGE_SCRIPT}" "${TIER}" "${report_files[@]}" || {
-		merge_status=$?
-		echo "ERROR: failed to merge ODH phase reports" >&2
-		[[ "${status}" != 0 ]] || status="${merge_status}"
-	}
-fi
+run_child "${PYTHON_BIN}" "${MERGE_SCRIPT}" "${TIER}" "${report_files[@]}" || {
+	merge_status=$?
+	echo "ERROR: failed to merge ODH phase reports" >&2
+	[[ "${status}" != 0 ]] || status="${merge_status}"
+}
 if [[ -f "${merged_report}" ]]; then
 	if command -v xsltproc >/dev/null 2>&1; then
 		xsltproc --stringparam title "e2e-odh-${TIER}" "${ROOT}/scripts/junit-to-html.xsl" "${merged_report}" > "${html_report}" || echo "WARNING: failed to render HTML report" >&2

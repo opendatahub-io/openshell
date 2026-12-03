@@ -110,10 +110,61 @@ OPENSHELL_E2E_RESULTS_DIR="${WORKDIR}" "${PYTHON_BIN}" "${MERGER}" tier2 "${WORK
 	echo "FAIL: merger rejected a report the stripper accepts because time is nonnumeric" >&2
 	exit 1
 }
-grep -q 'time="0.000000"' "${WORKDIR}/e2e-odh-tier2-xunit.xml" || {
+grep -q 'time="0.000000"' "${WORKDIR}/agent-ops_xunit.xml" || {
 	echo "FAIL: merger did not normalize a nonnumeric testcase time" >&2
 	exit 1
 }
 echo "ok: merger tolerates nonnumeric testcase times"
+
+cat > "${WORKDIR}/rust.xml" <<'XML'
+<testsuites>
+  <testsuite name="nextest-a"><testcase classname="rust.a" name="passes" time="1.0"/></testsuite>
+  <testsuite name="nextest-b"><testcase classname="rust.b" name="fails" time="0.5"><failure message="failed"/></testcase></testsuite>
+</testsuites>
+XML
+cat > "${WORKDIR}/pytest.xml" <<'XML'
+<testsuites>
+  <testsuite name="pytest"><testcase classname="python" name="errors" time="0.25"><error message="error"/></testcase></testsuite>
+</testsuites>
+XML
+OPENSHELL_E2E_RESULTS_DIR="${WORKDIR}" "${PYTHON_BIN}" "${MERGER}" tier2 \
+	"${WORKDIR}/rust.xml" "${WORKDIR}/pytest.xml" > /dev/null
+"${PYTHON_BIN}" - "${WORKDIR}/agent-ops_xunit.xml" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+root = ET.parse(sys.argv[1]).getroot()
+assert root.tag == "testsuites"
+suites = root.findall("testsuite")
+assert len(suites) == 1
+suite = suites[0]
+assert suite.get("name") == "agent-ops"
+for element in (root, suite):
+    assert (element.get("tests"), element.get("failures"), element.get("errors")) == (
+        "3", "1", "1"
+    )
+assert [(case.get("classname"), case.get("name")) for case in suite.findall("testcase")] == [
+    ("rust.a", "passes"),
+    ("rust.b", "fails"),
+    ("python", "errors"),
+]
+PY
+echo "ok: merged report has one agent-ops suite with Rust and Python results"
+
+OPENSHELL_E2E_RESULTS_DIR="${WORKDIR}" "${PYTHON_BIN}" "${MERGER}" tier2 \
+	"${WORKDIR}/rust.xml" "${WORKDIR}/missing-python.xml" > /dev/null 2>&1
+"${PYTHON_BIN}" - "${WORKDIR}/agent-ops_xunit.xml" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+suite = ET.parse(sys.argv[1]).getroot().find("testsuite")
+assert suite is not None
+assert (suite.get("tests"), suite.get("failures")) == ("3", "2")
+assert [case.get("name") for case in suite.findall("testcase")] == [
+    "passes", "fails", "missing-python"
+]
+assert suite.findall("testcase")[-1].find("failure") is not None
+PY
+echo "ok: missing phase report is recorded beside completed testcases"
 
 echo "strip-skipped-testcases checks passed"
