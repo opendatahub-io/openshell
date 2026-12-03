@@ -36,7 +36,27 @@ To move an OpenShell  installation to newer releases, see [Upgrade an installati
   Namespace object, the Agent Sandbox CRD, the ClusterVersion, StorageClasses,
   and Nodes, create and patch ClusterRoles and ClusterRoleBindings, and list
   ConfigMaps in all namespaces.
-- When the target namespace already exists, preflight also reads its ConfigMaps and Secrets. The installer also reads the cluster ingress domain unless you set both hosts explicitly in the config. Preflight checks the write permissions with `kubectl auth can-i` and fails on a denied read.
+- For managed-MLflow agent tracing on RHOAI 3.7, the installer also needs to
+  read the configured MLflow Service and Endpoints in
+  `redhat-ods-applications`, and to port-forward to that Service while it
+  provisions the experiment through the MLflow API. This requires
+  `get` and `list` access to Pods and `create` on the
+  `pods/portforward` subresource
+  in `redhat-ods-applications`, plus `create` on the `serviceaccounts/token`
+  subresource in the tenant namespace. The installer uses a temporary
+  tenant-local identity with `get` and `create` permission for MLflow
+  experiments, then removes its Role, RoleBinding, and ServiceAccount. It also
+  needs `get` and `delete` on tenant Roles, RoleBindings, and ServiceAccounts
+  for ownership checks and cleanup. When tracing is disabled, or bootstrap
+  fails, cleanup also needs `get` and `delete` on the trace headers Secret and
+  service-CA ConfigMap. A separate tenant-local writer identity has only
+  `update` permission for MLflow experiments. Preflight checks these optional
+  telemetry permissions and warns if any are missing; installation continues.
+- When the target namespace already exists, preflight also reads its ConfigMaps
+  and Secrets. The installer also reads the cluster ingress domain unless you
+  set both hosts explicitly in the config. Preflight checks core installer
+  permissions with `kubectl auth can-i` and stops if a required permission is
+  denied.
 
 The installer does not install the Agent Sandbox Operator, provision a database,
 or deploy an identity provider.
@@ -122,6 +142,74 @@ oc -n openshift-config-managed get configmap default-ingress-cert \
 
 For an issuer with a publicly trusted certificate, remove `ca_file` from the
 config instead.
+
+### Configure agent traces with managed MLflow
+
+On RHOAI 3.7, the installer attempts to configure the direct OpenShell relay by
+default and enables it when its MLflow, authorization, and TLS prerequisites
+are available. The endpoint, tenant workspace, and experiment name come from
+installer settings or their documented defaults; the installer does not
+dynamically discover or select an MLflow Service or workspace. To reach that
+configured target, it reads the named Service and its ready Endpoints, then
+queries MLflow for the configured experiment so reruns can reuse it. The
+default endpoint is
+`https://mlflow.redhat-ods-applications.svc:8443/mlflow`. The installer creates
+or reuses the stable `openshell-agent-traces` experiment in the workspace named
+after the OpenShell namespace. To override the supported endpoint or experiment,
+merge this JSON fragment into the existing `gateway` settings in `config.json`:
+
+```json
+{
+  "gateway": {
+    "telemetry": {
+      "agent": {
+        "endpoint": "https://mlflow.redhat-ods-applications.svc:8443/mlflow",
+        "experiment_name": "openshell-agent-traces"
+      }
+    }
+  }
+}
+```
+
+The workspace defaults to `namespace`; if set explicitly, it must match that
+value. The endpoint must be HTTPS and target a Service in
+`redhat-ods-applications`; the installer supplies the OpenShift service CA and
+mounts both it and the header Secret only in the gateway. Do not add
+`gatewayConfig`, header values, CA paths, or volume mounts to the user config.
+When `enabled` is omitted, the installer attempts to configure the
+relay automatically. Set `gateway.telemetry.agent.enabled` to `false` to opt
+out. If a prerequisite checked during an install or upgrade is unavailable,
+such as the configured MLflow Service, its ready Endpoints, the service CA, or
+the experiment lookup/create API, the installer applies Helm values without
+the relay, which disables an existing relay as well, and prints a warning. This
+does not verify that MLflow accepts trace writes from the writer identity; use
+the canary end-to-end check to verify actual trace delivery. The installer then
+attempts to remove installer-owned trace resources. A denied read or delete is
+reported and can leave the affected resource in place while the relay remains
+disabled. After the prerequisite is available, a successful rerun restores the
+relay. This installer flow uses direct relay-to-MLflow. A collector may be
+deployed and configured separately for explicit retry, filtering, or routing
+needs; the installer does not configure one or use it as an automatic
+fallback.
+
+The installer stores the normalized endpoint, workspace, experiment name, and
+numeric ID in its state ConfigMap. On each rerun or Helm chart upgrade, it
+resolves the stable experiment name against the configured target: an existing
+experiment is reused without another create request, and its current numeric ID
+is stored. If the backend recreated the experiment under the same name, the
+installer updates the stored ID and relay headers. If the endpoint changes, it
+resolves the experiment against the new target. For a canary check, run the
+installer once, record `.data.mlflow-experiment-id` from the
+`openshell-installer` ConfigMap, rerun the installer with the upgraded chart,
+and confirm the ID stays the same when the experiment still exists. The
+automated installer test exercises this first-install/upgrade sequence and
+verifies that MLflow receives no second experiment-create request. A rerun
+restarts the gateway when either the writer token or the injected service-CA
+bundle changes, so it reloads both subPath-mounted files.
+
+Content capture is separate from relay setup. The qualified workload image
+should keep it disabled by default; enabling it can expose prompts, responses,
+and tool payloads in MLflow.
 
 ### Set up PostgreSQL for development
 
@@ -218,6 +306,19 @@ Install:
 ```shell
 ./deploy/rhoai/install.py --config "$CONFIG_DIR/config.json"
 ```
+
+The trace-writer token is requested for at most 24 hours. Rotate it before the
+reported expiry, or rerun the installer, which refreshes it when it is within
+five minutes of expiry:
+
+```shell
+./deploy/rhoai/install.py --config "$CONFIG_DIR/config.json" \
+  --rotate-agent-trace-token
+```
+
+Rotation updates the protected headers Secret and restarts the gateway. Active
+sandbox supervisors can retain the previous token; restart or recreate those
+sandboxes before that token expires. This command does not delete sandboxes.
 
 Pass `--context CONTEXT` to target a kubeconfig context other than the current
 one, or `--namespace NAME` to override the configured namespace. The installer
