@@ -34,8 +34,6 @@ def merge(paths: list[Path], results_dir: Path) -> Path:
             suites = [root]
         elif root.tag == "testsuites":
             suites = [child for child in root if child.tag == "testsuite"]
-            if not suites:
-                raise ValueError(f"JUnit report has no testsuite elements: {path}")
         else:
             raise ValueError(f"unsupported JUnit root {root.tag!r}: {path}")
         report_cases = [

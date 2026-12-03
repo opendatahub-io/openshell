@@ -18,7 +18,7 @@ gateway E2E. Each logical tier runs image provenance once in the shared phase.
 The entrypoint preserves
 cleanup on failures and signals, continues after a test-phase failure, and
 merges the ordered JUnit files into `agent-ops_xunit.xml` with one `agent-ops`
-suite for Jenkins discovery, plus `e2e-odh-<tier>.html`. A missing phase report
+suite for Jenkins discovery, plus `e2e-odh-<tier>.html`. A missing or empty phase report
 becomes a failure testcase, including when deployment fails before tests start.
 Phase reports remain available as
 `e2e-odh-<tier>-<phase>.xml`. The no-deploy option is supported only for

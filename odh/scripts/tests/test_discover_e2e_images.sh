@@ -656,8 +656,13 @@ run_test "Deployment disabled rejects multiple gateway modes" test_no_deploy_rej
 test_discovery_failure_prevents_deployment() {
 	setup; setup_rhoai_csv
 	configure_error "$1" Forbidden 99
+	mkdir -p "${OPENSHELL_E2E_RESULTS_DIR}"
+	printf '<testsuites/>\n' > "${OPENSHELL_E2E_RESULTS_DIR}/agent-ops_xunit.xml"
+	printf 'stale HTML\n' > "${OPENSHELL_E2E_RESULTS_DIR}/e2e-odh-smoke.html"
 	run_script 1 "${ENTRYPOINT}" smoke
 	grep -Fq 'image discovery failed' "${WORK_DIR}/stderr"
+	[[ ! -e "${OPENSHELL_E2E_RESULTS_DIR}/agent-ops_xunit.xml" ]]
+	[[ ! -e "${OPENSHELL_E2E_RESULTS_DIR}/e2e-odh-smoke.html" ]]
 	assert_count 0 '^deploy|'
 	assert_count 0 '^phase|'
 	assert_count 0 '^openshell|'

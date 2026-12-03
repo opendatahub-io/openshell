@@ -6,6 +6,12 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+results_dir="${OPENSHELL_E2E_RESULTS_DIR:-${ROOT}/results}"
+mkdir -p "${results_dir}"
+results_dir="$(cd "${results_dir}" && pwd)"
+export OPENSHELL_E2E_RESULTS_DIR="${results_dir}"
+merged_report="${results_dir}/agent-ops_xunit.xml"
+rm -f "${merged_report}"
 source "${SCRIPT_DIR}/python-e2e-common.sh"
 export OPENSHELL_BIN="${OPENSHELL_BIN:-${ROOT}/target/debug/openshell}"
 
@@ -194,6 +200,10 @@ if [[ -z "${TIER}" || $# -ne 1 ]]; then
 	exit 2
 fi
 
+html_report="${results_dir}/e2e-odh-${TIER}.html"
+if [[ "${TIER}" =~ ^[[:alnum:]_-]+$ ]]; then
+	rm -f "${html_report}"
+fi
 plan_json="$("${PYTHON_BIN}" "${PLAN_RESOLVER}" "${TIER}" "${TIERS_FILE}")"
 phase_lines="$(printf '%s' "${plan_json}" | "${PYTHON_BIN}" -c 'import json,sys; print(chr(10).join(p["name"]+"|"+p["mode"]+"|"+",".join(p["runners"]) for p in json.load(sys.stdin)["phases"]))')"
 phase_count=0
@@ -260,10 +270,6 @@ active_mode=""
 child_pid=""
 kata_runtime_class="${KATA_CONTAINERS_RUNTIME_CLASS:-}"
 kata_label_restore=""
-results_dir="${OPENSHELL_E2E_RESULTS_DIR:-${ROOT}/results}"
-mkdir -p "${results_dir}"
-results_dir="$(cd "${results_dir}" && pwd)"
-export OPENSHELL_E2E_RESULTS_DIR="${results_dir}"
 report_files=()
 runner_report_path() {
 	local phase="$1" runner="$2"
@@ -288,10 +294,6 @@ for phase_line in ${phase_lines}; do
 		[[ "${runner}" != nextest ]] || rm -f "${report_path%.xml}.html"
 	done
 done
-merged_report="${results_dir}/agent-ops_xunit.xml"
-html_report="${results_dir}/e2e-odh-${TIER}.html"
-rm -f "${merged_report}" "${html_report}"
-
 managed_namespace_selector='openshell.ai/managed-by=openshell,openshell.ai/gateway-id=openshell'
 snapshot_managed_namespaces() {
 	local snapshot_file="$1"

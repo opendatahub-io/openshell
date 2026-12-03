@@ -151,6 +151,27 @@ assert [(case.get("classname"), case.get("name")) for case in suite.findall("tes
 PY
 echo "ok: merged report has one agent-ops suite with Rust and Python results"
 
+cat > "${WORKDIR}/empty.xml" <<'XML'
+<testsuites/>
+XML
+OPENSHELL_E2E_RESULTS_DIR="${WORKDIR}" "${PYTHON_BIN}" "${MERGER}" tier2 \
+	"${WORKDIR}/rust.xml" "${WORKDIR}/empty.xml" > /dev/null
+"${PYTHON_BIN}" - "${WORKDIR}/agent-ops_xunit.xml" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+suite = ET.parse(sys.argv[1]).getroot().find("testsuite")
+assert suite is not None
+assert (suite.get("tests"), suite.get("failures")) == ("3", "2")
+assert [case.get("name") for case in suite.findall("testcase")] == [
+    "passes", "fails", "empty"
+]
+failure = suite.findall("testcase")[-1].find("failure")
+assert failure is not None
+assert failure.get("message") == "JUnit report contained no testcases"
+PY
+echo "ok: empty phase report is recorded beside completed testcases"
+
 OPENSHELL_E2E_RESULTS_DIR="${WORKDIR}" "${PYTHON_BIN}" "${MERGER}" tier2 \
 	"${WORKDIR}/rust.xml" "${WORKDIR}/missing-python.xml" > /dev/null 2>&1
 "${PYTHON_BIN}" - "${WORKDIR}/agent-ops_xunit.xml" <<'PY'
