@@ -91,8 +91,6 @@ duplicating logic across tier files. Two rules keep this rebase-safe:
 | Tier 1 | High-priority tests, excluding Smoke | 15 min or less |
 | Tier 2 | Medium/low priority positive tests | No limit |
 | Tier 3 | Negative and destructive tests | No limit |
-| ODH | All ODH tests | No limit |
-| Full | Every feature-enabled upstream and ODH test, except listed exclusions | No limit |
 
 `tiers.toml` keeps the familiar top-level tier tables. Shared is the default,
 so each tier lists only its shared tests. A nested `[tier.managed]` table adds
@@ -116,20 +114,16 @@ Tier 1 checks the process-supervisor SELinux label and its ODH-specific tests.
 Its former upstream lifecycle selections have moved to testkit conformance:
 [#5431](https://github.com/NVIDIA/OpenShell/pull/5431) moved the environment
 coverage, and [#5442](https://github.com/NVIDIA/OpenShell/pull/5442) moved the
-CLI exec, attached-create, attach, and SSH-supervision coverage. Full still runs
-the remaining legacy lifecycle test,
-`on_failure_policy_replaces_runtime_and_preserves_workspace`.
+CLI exec, attached-create, attach, and SSH-supervision coverage.
 Tier 2 runs ODH Tier 2 and image provenance in shared mode, then runs
-`workspace_namespace_managed` against a separate
-managed-mode deployment. The `odh` and `full` tiers use the same shared then
-managed split. Each managed phase also selects `tier2::managed_identity::`.
+`workspace_namespace_managed` against a separate managed-mode deployment. Its
+managed phase also selects `tier2::managed_identity::`.
 The legacy runner no longer runs workspace lifecycle coverage; it moved to the
 testkit conformance suite.
-The shared phases exclude that prefix through `excluded_odh_filters`, so the
+The shared phase excludes that prefix through `excluded_odh_filters`, so the
 managed-only scenarios do not appear as passes without running isolation checks.
-These validated prefix exclusions apply after all test selections are combined,
-including Full's `all_binaries` selection.
-Image provenance runs once in each tier's shared phase. Smoke
+The validated prefix exclusions apply after all test selections are combined.
+Image provenance runs once in each nextest-backed tier's shared phase. Smoke
 and Tier 1/3 use only shared mode. Add Rust scenarios by creating a `.rs` file
 under the tier's directory and declaring it with a `mod` line in that tier's
 `mod.rs`; add its selector to the corresponding tier table or mode extension.
@@ -146,8 +140,7 @@ alongside the unchanged upstream `.config/nextest.toml`. The tool config supplie
 ODH defaults; repository configuration takes precedence.
 The nextest `e2e-odh` profile runs the serial sandbox lifecycle tests and
 `tier1::selinux` tests in one group with `max-threads = 1`, preserving
-serialization across nextest's separate test processes. Tier 1 and Full
-include the previously quarantined sandbox lifecycle tests.
+serialization across nextest's separate test processes.
 The upstream managed-workspace tests currently hard-code gateway identity
 assumptions, so the entrypoint temporarily defaults the gateway namespace and
 Helm release to `openshell`. The
@@ -161,8 +154,6 @@ against the same cluster during this workaround.
 `tiers.toml`'s root `[global_test_exclusions]` table keeps exact known upstream
 failures out of every tier and gateway phase; remove an entry when its underlying
 test failure is fixed.
-Full runs every other feature-enabled binary in shared mode and excludes the
-managed-only binary there.
 Excluded tests do not appear as passes or skips in the JUnit report.
 
 `tier2::network_policy` creates a probe Pod and applies the workload boundary
@@ -246,8 +237,6 @@ context you happen to have active elsewhere. This means:
 
 | Command | What runs |
 |---|---|
-| `mise run e2e:odh` | All ODH-specific scenarios plus the managed-workspace binary, including image provenance |
-| `mise run e2e:odh:full` | All upstream e2e + e2e-kubernetes + ODH tests (see caveat below), including image provenance |
 | `mise run e2e:odh:smoke` | Smoke tier: mapped upstream tests + ODH `smoke::` (includes image provenance) |
 | `mise run e2e:odh:tier1` | Tier 1: mapped upstream tests + ODH `tier1::` + image provenance |
 | `mise run e2e:odh:tier2` | Tier 2: mapped upstream tests + ODH `tier2::` + supported Python gateway E2E + image provenance |
@@ -317,7 +306,7 @@ gateway; this option works only for single-phase tiers.
 
 ### Managed-workspace SCC identity qualification
 
-The managed phase of Tier 2, ODH, and Full qualifies namespace identity
+The managed phase of Tier 2 qualifies namespace identity
 isolation on OpenShift. The Kubernetes driver creates managed namespaces
 without copying gateway SCC annotations and waits for OpenShift to allocate
 each namespace's own `openshift.io/sa.scc.uid-range`,
@@ -373,15 +362,14 @@ lowercase SHA-256 image reference (for example,
 `registry.example.com/team/python@sha256:<64-hex-digits>`). Tag-only overrides
 are rejected, and the fixture Pods do not mount a service-account token.
 
-### Why `e2e:odh` / `e2e:odh:full` run more than you might expect
+### How tier phases run
 
 `e2e-odh` activates the upstream `e2e-kubernetes`, `e2e`, and managed-workspace
 features. The shared entrypoint reads the same tier plan locally and in the
-image, deploying and running one phase at a time. `e2e:odh` runs all ODH
-scenarios; `e2e:odh:full` runs all feature-enabled binaries except the
-managed-only binary in its shared phase, followed by that binary in managed
-mode. Phase JUnit files are named `e2e-odh-<tier>-<phase>.xml`; the entrypoint
-merges them into `e2e-odh-<tier>-xunit.xml` for Jenkins discovery and
+image, deploying and running one phase at a time. Tier 2 runs its shared phase,
+then its managed-workspace phase. Phase JUnit files are named
+`e2e-odh-<tier>-<phase>.xml`; the entrypoint merges them into
+`e2e-odh-<tier>-xunit.xml` for Jenkins discovery and
 `e2e-odh-<tier>.html` in `results/`.
 
 ### Image provenance runs in every nextest-backed tier
@@ -491,7 +479,7 @@ locally with:
 
 The local build tags the image as `odh-openshell-e2e`.
 
-The image accepts `smoke`, `tier1`, `tier2`, `tier3`, `odh`, `full`, or `python`
+The image accepts `smoke`, `tier1`, `tier2`, `tier3`, or `python`
 as its first argument; `smoke` is the default. The Shift-Left job mounts
 cluster credentials and a writable report directory, then passes environment
 variables through `--env-file`:
