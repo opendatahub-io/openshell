@@ -86,10 +86,10 @@ a rule and the README disagree, fix the drift rather than guessing.
   full upstream Python gateway-E2E suite, not an individual test lane. It
   must continue to use the same tier-plan resolver and shared entrypoint as
   every other ODH task.
-- Keep the standard tier entry points
-  (`e2e:odh:smoke|tier1|tier2|tier3`, `e2e:odh`, and `e2e:odh:full`)
-  stable. The OpenShift AI Shift-Left pipeline consumes those tiers as
-  quality gates; the image entrypoint handles deployment around them.
+- Keep the four standard tier entry points
+  (`e2e:odh:smoke|tier1|tier2|tier3`) stable. The OpenShift AI Shift-Left
+  pipeline consumes those tiers as quality gates; the image entrypoint handles
+  deployment around them.
 - Route local tasks and the image through
   `odh/scripts/e2e-odh-entrypoint.sh`. Extend gateway modes with validated data
   in `tiers.toml`; never add executable shell fragments to the plan. Only

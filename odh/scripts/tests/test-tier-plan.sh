@@ -70,14 +70,25 @@ while IFS= read -r tier; do
 		exit 1
 	}
 done < <("${PYTHON_BIN}" -c '
-import tomllib
-with open("'"${TIERS_FILE}"'", "rb") as stream:
+import sys, tomllib
+with open(sys.argv[1], "rb") as stream:
     raw = tomllib.load(stream)
 for key in raw:
     if key not in {"modes", "global_test_exclusions"}:
         print(key)
-')
+' "${TIERS_FILE}")
 echo "ok: all tiers resolve"
+
+echo ">> only the four quality-gate tiers and standalone python lane are available"
+"${PYTHON_BIN}" -c '
+import sys, tomllib
+with open(sys.argv[1], "rb") as stream:
+    raw = tomllib.load(stream)
+tiers = set(raw) - {"modes", "global_test_exclusions"}
+assert tiers == {"smoke", "tier1", "tier2", "tier3", "python"}, tiers
+' "${TIERS_FILE}"
+expect_error "removed ODH-wide tier" odh
+expect_error "removed full tier" full
 
 echo ">> every tier filter references binaries enabled by the ODH feature"
 "${PYTHON_BIN}" - "${ROOT}" <<'PY'

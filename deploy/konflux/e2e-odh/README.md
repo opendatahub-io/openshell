@@ -12,9 +12,9 @@ phase's gateway mode through the shared Quay deployment script, runs the
 phase's configured runners (the precompiled nextest selection and, when
 selected, the Python gateway E2E), and tears down that deployment before moving
 to the next phase. Local `mise run e2e:odh*` tasks use the same plan,
-entrypoint, and deployment path. Tier 2, `odh`, and `full` run shared mode
-followed by managed-workspace mode; Tier 2's shared phase also runs the Python
-gateway E2E. Each logical tier runs image provenance once in the shared phase.
+entrypoint, and deployment path. Tier 2 runs shared mode followed by
+managed-workspace mode; its shared phase also runs the Python
+gateway E2E. Each nextest-backed tier runs image provenance once in the shared phase.
 The entrypoint preserves
 cleanup on failures and signals, continues after a test-phase failure, and
 merges the ordered JUnit files into `agent-ops_xunit.xml` with one `agent-ops`
