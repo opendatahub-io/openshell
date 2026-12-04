@@ -26,7 +26,6 @@ PODMAN_CI_TESTS=(
   edge_tunnel_e2e
   podman_gateway_start
   provider_github_app
-  sandbox_compat_signals_sched
 )
 
 if [ -n "${E2E_TEST}" ] && [ -n "${E2E_TEST_SET}" ]; then

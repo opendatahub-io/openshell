@@ -158,15 +158,15 @@ let
   # Feature environments, <base>-<feature>, one per base the feature supports.
   # A suite that needs a feature's setup runs in that environment, so the setup
   # lands in a cached layer and other suites don't carry it. Each feature is a
-  # file, features/<feature>.nix, that takes the base lists and returns the
-  # bases it supports and its setup.
+  # file, features/<feature>.nix, that takes the base lists and the musl
+  # target and returns the bases it supports and its setup.
   featureFiles = pkgs.lib.filterAttrs (
     file: type: type == "regular" && pkgs.lib.hasSuffix ".nix" file
   ) (builtins.readDir ./features);
   features = pkgs.lib.mapAttrs' (
     file: _:
     pkgs.lib.nameValuePair (pkgs.lib.removeSuffix ".nix" file) (
-      import (./features + "/${file}") { inherit dockerBases podmanBases; }
+      import (./features + "/${file}") { inherit dockerBases podmanBases muslTarget; }
     )
   ) featureFiles;
   featureEnvironments = pkgs.lib.concatMap (

@@ -31,6 +31,7 @@ mod process;
 mod provider_credentials;
 mod providers;
 mod settings;
+mod signals_scheduling;
 mod smoke;
 mod ssh;
 mod templates;

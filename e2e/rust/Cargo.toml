@@ -161,11 +161,6 @@ path = "tests/user_namespaces.rs"
 required-features = ["e2e-kubernetes"]
 
 [[test]]
-name = "supervisor_middleware_http_hooks"
-path = "tests/supervisor_middleware_http_hooks.rs"
-required-features = ["e2e-docker"]
-
-[[test]]
 name = "workspace_namespace_managed"
 path = "tests/workspace_namespace_managed.rs"
 required-features = ["e2e-kubernetes-workspace-managed"]
@@ -214,7 +209,6 @@ tower = "0.5"
 url = "2"
 
 [dev-dependencies]
-flate2 = "1"
 serial_test = "3"
 
 [lints.rust]
