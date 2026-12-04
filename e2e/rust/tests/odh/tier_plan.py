@@ -107,16 +107,11 @@ def load_plan(tier: str, plan_path: Path = PLAN_FILE) -> dict:
             report_paths.add(report_path)
         binaries = phase.get("upstream_tests", [])
         exclusions = phase.get("upstream_test_exclusions", {})
-        excluded_binaries = phase.get("excluded_binaries", [])
-        if not isinstance(excluded_binaries, list) or any(not isinstance(b, str) or not _BINARY.fullmatch(b) for b in excluded_binaries):
-            raise ValueError(f"invalid excluded binary in phase {name!r}")
-        if excluded_binaries and not phase.get("all_binaries"):
-            raise ValueError(f"phase {name!r} may exclude binaries only when selecting all binaries")
         if not isinstance(binaries, list) or any(not isinstance(b, str) or not _BINARY.fullmatch(b) for b in binaries):
             raise ValueError(f"invalid upstream test binary in phase {name!r}")
         if not isinstance(exclusions, dict) or any(not isinstance(binary, str) or not _BINARY.fullmatch(binary) for binary in exclusions):
             raise ValueError(f"invalid excluded test binary in phase {name!r}")
-        if not phase.get("all_binaries") and set(exclusions) - set(binaries):
+        if set(exclusions) - set(binaries):
             raise ValueError(f"exclusions reference unselected binaries in phase {name!r}")
         for tests in exclusions.values():
             if not isinstance(tests, list) or any(not isinstance(t, str) or not _FILTER.fullmatch(t) for t in tests):
@@ -130,37 +125,24 @@ def load_plan(tier: str, plan_path: Path = PLAN_FILE) -> dict:
             for prefix in excluded_odh_filters
         ):
             raise ValueError(f"invalid excluded ODH test filter in phase {name!r}")
-        for flag in ("all_binaries", "all_odh_tests", "include_image_provenance"):
-            if flag in phase and not isinstance(phase[flag], bool):
-                raise ValueError(f"phase {name!r} {flag} must be a boolean")
+        if "include_image_provenance" in phase and not isinstance(phase["include_image_provenance"], bool):
+            raise ValueError(f"phase {name!r} include_image_provenance must be a boolean")
         has_nextest_selection = (
             binaries
             or exclusions
-            or excluded_binaries
             or odh_filter
             or excluded_odh_filters
-            or any(
-                phase.get(flag, False)
-                for flag in (
-                    "all_binaries",
-                    "all_odh_tests",
-                    "odh_only",
-                    "include_image_provenance",
-                )
-            )
+            or phase.get("include_image_provenance", False)
         )
         if "nextest" not in runners and has_nextest_selection:
             raise ValueError(
                 f"phase {name!r} declares a nextest selection but runners omit nextest"
             )
-        if "nextest" in runners and not binaries and not odh_filter and not phase.get("all_binaries") and not phase.get("all_odh_tests") and not phase.get("odh_only") and not phase.get("include_image_provenance"):
+        if "nextest" in runners and not binaries and not odh_filter and not phase.get("include_image_provenance"):
             raise ValueError(f"phase {name!r} selects no tests")
-        if "odh_only" in phase and not isinstance(phase["odh_only"], bool):
-            raise ValueError(f"phase {name!r} odh_only must be a boolean")
         resolved.append({**phase, "name": name, "mode": mode_name, "runners": runners, "upstream_tests": binaries,
                          "upstream_test_exclusions": exclusions, "odh_filter": odh_filter,
                          "global_test_exclusions": global_exclusions,
-                         "all_odh_tests": phase.get("all_odh_tests", phase.get("odh_only", False)),
                          "include_image_provenance": phase.get("include_image_provenance", mode_name == "shared")})
     return {"tier": tier, "phases": resolved, "modes": modes}
 
@@ -191,22 +173,14 @@ def nextest_filter(phase: dict) -> str:
     odh_filter = phase["odh_filter"]
     if odh_filter:
         terms.append(f"(binary(=odh) & test(~{odh_filter}))")
-    elif phase.get("all_odh_tests"):
-        terms.append("binary(=odh)")
-    if phase.get("all_binaries"):
-        exclusions = phase.get("upstream_test_exclusions", {})
-        excluded = " | ".join([*(f"binary(={binary})" for binary in phase.get("excluded_binaries", [])),
-                                *(f"(binary(={binary}) & test(={test}))" for binary, tests in exclusions.items() for test in tests)])
-        terms.append(f"(all() - ({excluded}))" if excluded else "all()")
-    else:
-        for binary in phase["upstream_tests"]:
-            selection = f"binary(={binary})"
-            for test in phase["upstream_test_exclusions"].get(binary, []):
-                selection = f"({selection} - test(={test}))"
-            terms.append(selection)
+    for binary in phase["upstream_tests"]:
+        selection = f"binary(={binary})"
+        for test in phase["upstream_test_exclusions"].get(binary, []):
+            selection = f"({selection} - test(={test}))"
+        terms.append(selection)
     provenance = "smoke::image_provenance::"
     covered = bool(odh_filter) and provenance.startswith(odh_filter)
-    if phase.get("include_image_provenance") and not phase.get("all_binaries") and not phase.get("all_odh_tests") and not covered:
+    if phase.get("include_image_provenance") and not covered:
         terms.append(f"(binary(=odh) & test(~{provenance}))")
     if not terms:
         raise ValueError(f"phase {phase['name']!r} selects no tests")
