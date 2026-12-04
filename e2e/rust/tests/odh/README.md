@@ -260,7 +260,7 @@ context you happen to have active elsewhere. This means:
 `e2e:odh:python` reuses the public ODH entrypoint: it deploys the shared
 OpenShift gateway, imports the example provider profiles, runs upstream
 `e2e/python`, and tears the deployment down. It writes the phase-scoped report
-`e2e-odh-python-shared-python.xml` and merged `e2e-odh-python-xunit.xml` plus HTML
+`e2e-odh-python-shared-python.xml` and merged `agent-ops_xunit.xml` plus HTML
 companion in `results/`. `odh/python-gates.toml` contains the exact tests that cannot run
 on the current OpenShift lane (host-only fixtures, unrestricted egress, the
 missing Python workload image, and the pending upstream deletion-timeout
@@ -381,8 +381,8 @@ image, deploying and running one phase at a time. `e2e:odh` runs all ODH
 scenarios; `e2e:odh:full` runs all feature-enabled binaries except the
 managed-only binary in its shared phase, followed by that binary in managed
 mode. Phase JUnit files are named `e2e-odh-<tier>-<phase>.xml`; the entrypoint
-merges them into `e2e-odh-<tier>-xunit.xml` for Jenkins discovery and
-`e2e-odh-<tier>.html` in `results/`.
+merges them into `agent-ops_xunit.xml` with one `agent-ops` suite for
+Jenkins discovery and `e2e-odh-<tier>.html` in `results/`.
 
 ### Image provenance runs in every nextest-backed tier
 
@@ -650,10 +650,10 @@ use distinct values across parallel invocations. The entrypoint exports
 `OPENSHELL_E2E_RUN_ID` and the derived names so future Python test modes can
 reuse the same invocation identity. The image writes
 phase reports named `e2e-odh-<tier>-<phase>.xml`, then merges them into
-`e2e-odh-<tier>-xunit.xml` and `e2e-odh-<tier>.html` in `results/`.
-Missing phase reports are skipped, so reports from completed phases remain
-available after a later deployment or preflight failure; the task still exits
-with the failure status.
+`agent-ops_xunit.xml` and `e2e-odh-<tier>.html` in `results/`.
+Missing phase reports become failure testcases, so Jenkins can show deployment
+and preflight failures alongside results from completed phases. The task still
+exits with the failure status.
 
 Konflux automation creates the Tekton YAML files for the e2e image.
 
