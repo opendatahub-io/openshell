@@ -781,7 +781,7 @@ jobs:
       e2e-task: e2e:kubernetes:tracing
 
   kubernetes-ha-e2e:
-    needs: [pr_metadata, build-binaries-linux, build-conformance, build-images]
+    needs: [pr_metadata, build-binaries-linux, build-images]
     if: needs.pr_metadata.outputs.should_run == 'true' && needs.pr_metadata.outputs.run_kubernetes_ha_e2e == 'true'
     permissions:
       actions: read
@@ -790,9 +790,10 @@ jobs:
     uses: ./.github/workflows/e2e-kubernetes-test.yml
     with:
       checkout-ref: ${{ needs.pr_metadata.outputs.sha }}
-      prebuilt-conformance: true
       image-tag: ${{ needs.pr_metadata.outputs.sha }}
       job-name: Kubernetes HA E2E (Rust smoke)
+      # The ubuntu-k3s/k3s-ha suite row runs conformance on an HA gateway.
+      conformance: false
       extra-helm-values: deploy/helm/openshell/ci/values-high-availability.yaml
       external-postgres-secret: openshell-ha-pg
       test-name: kubernetes_ha_rebalancing

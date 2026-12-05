@@ -330,6 +330,13 @@ and `nextest.log` to the results directory. Branch E2E builds
 the runner builds the suite or uses `--bundle` or `--program`. The default
 is one. CI rows can opt in with `test_threads`.
 
+The runner terminates a test after two minutes, or after 15 minutes for
+`--program`. `--test-timeout <secs>` sets the limit (below the run's 45-minute
+limit) for a built or `--bundle` run, and CI rows set it with
+`test_timeout_secs`. The limit applies to every test in the row, so a
+row runs at its slowest test's limit: put slow tests in rows of their own.
+Keep it above the test's own step timeouts, so those report first.
+
 `openshell-test-runner build --family <family> --out <dir>` builds a family's
 test bundle for the guest without booting a VM, and `run --bundle <dir>` runs
 it instead of building one. `--package` then selects the tests to run from the

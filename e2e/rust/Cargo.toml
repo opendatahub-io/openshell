@@ -48,7 +48,6 @@ e2e-kubernetes-shared-supervisor-ha = ["e2e-kubernetes", "e2e-host-gateway"]
 e2e-kubernetes-shared-supervisor-scaling = ["e2e-kubernetes", "e2e-host-gateway"]
 e2e-podman = ["e2e", "e2e-host-gateway", "e2e-local-container-driver"]
 e2e-podman-gpu = ["e2e-podman", "e2e-gpu"]
-e2e-oidc-pkce = []
 e2e-vm = ["e2e", "e2e-host-gateway"]
 # opendatahub-io fork: downstream-only ODH/RHOAI e2e tests (see
 # e2e/rust/tests/odh/ and TESTING-odh.md). Inherits e2e-kubernetes so
@@ -59,11 +58,6 @@ e2e-odh = ["e2e-kubernetes", "e2e-kubernetes-workspace-managed"]
 name = "policy_activation"
 path = "tests/policy_activation.rs"
 required-features = ["e2e-docker"]
-
-[[test]]
-name = "oidc_pkce"
-path = "tests/oidc_pkce.rs"
-required-features = ["e2e-oidc-pkce"]
 
 [[test]]
 name = "vm_overlay"

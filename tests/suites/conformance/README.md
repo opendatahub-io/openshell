@@ -33,6 +33,8 @@ target (`harness = false`), so `openshell-conformance run`,
 | `settings` | Sandbox-scoped settings |
 | `workspaces` | Workspace create, get, list and delete; a template is scoped to its workspace; a workspace holding a resource goes Terminating, rejects creates and deletes once empty |
 | `process` | Core dumps are disabled for sandbox processes |
+| `signals-scheduling` | Scheduling, priority, resource-limit and signal calls succeed on the workload's own thread group and fail with `EPERM` on any other process |
+| `policy-dns-ipv6` | The supervisor reads its routing tables and reports the policy DNS IPv6 egress decision; `auto` turns it on only on an IPv6-only network |
 | `filesystem-policy` | Landlock: a hard requirement accepts added device paths; a replaced policy path rejects the next launch |
 | `policy-validation` | Create refuses a root workload user, `..` in a filesystem path, a writable `/`, and endpoints pinned to different addresses; an MCP endpoint without a version is stored and served with the default |
 | `policy-enforcement` | Landlock allows and refuses reads, writes and cross-directory renames per the policy; connections no rule allows fail with `EPERM` or `EACCES` |
