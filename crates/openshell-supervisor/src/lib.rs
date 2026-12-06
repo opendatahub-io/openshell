@@ -7145,7 +7145,7 @@ network_policies:
             tunnel
                 .evaluate_request(&ctx, &request)
                 .expect("public scope")
-                .0
+                .allowed
         );
         request
             .query_params
@@ -7154,7 +7154,7 @@ network_policies:
             !tunnel
                 .evaluate_request(&ctx, &request)
                 .expect("private scope")
-                .0
+                .allowed
         );
         input.binary_path = "/usr/bin/unlisted".into();
         assert!(matches!(

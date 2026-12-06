@@ -10,8 +10,8 @@ use openshell_policy_runtime_interface::{
 };
 use openshell_supervisor_middleware::{ChainEntry, ChainRunner, MiddlewareRegistry};
 
-use crate::l7::L7RequestInfo;
 use crate::l7::websocket::WebSocketAssemblyBudget;
+use crate::l7::{L7Decision, L7RequestInfo};
 use crate::network_middleware::ActiveMiddleware;
 use crate::opa::{OpaEngine, RegoTunnelEvaluator};
 use crate::policy_types::{
@@ -153,7 +153,7 @@ impl RequestPolicy for RegoTunnelEvaluator {
         &self,
         ctx: &L7PolicyContext,
         request: &L7RequestInfo,
-    ) -> Result<(bool, String)> {
+    ) -> Result<L7Decision> {
         self.evaluate_request(ctx, request)
     }
     fn admitted_token_grant_owners(

@@ -1489,7 +1489,7 @@ fn jsonrpc_batch_requires_one_owner_to_admit_every_member() {
         assert!(
             evaluate_l7_request(&engine, &ctx, &info)
                 .expect("batch admission")
-                .0
+                .allowed
         );
         let owners =
             admitted_token_grant_owners(&engine, &ctx, &info).expect("batch owner admission");

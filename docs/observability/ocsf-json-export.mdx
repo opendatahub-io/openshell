@@ -383,6 +383,14 @@ collection. To count policy outcomes, group by `metadata.correlation_uid` and
 select the actual policy or firewall control record. Do not count every HTTP
 Activity or `decision` record as another request.
 
+A request policy decision lists every policy that decided the request, sorted,
+in `unmapped.matched_policies`, and names that policy in `firewall_rule.name`
+when there is exactly one. When no allow or deny rule decided the request, such
+as a request no rule allows, the list is empty and `firewall_rule.name` is `-`.
+When several policies decided it, `firewall_rule.name` is also `-`. Records from
+other request controls, such as middleware and credential binding, name the
+policy that allowed the connection and omit `unmapped.matched_policies`.
+
 Errors that end an inspected request retain that request's ID. A policy reload
 records the active request before closing it; an idle connection has no request
 ID. The `101` upgrade handoff record shares the HTTP handshake ID. Later

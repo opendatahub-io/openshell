@@ -12,8 +12,8 @@ use miette::Result;
 use openshell_core::proto::SandboxPolicy;
 use openshell_supervisor_middleware::{ChainEntry, ChainRunner, MiddlewareRegistry};
 
-use crate::l7::L7RequestInfo;
 use crate::l7::websocket::WebSocketAssemblyBudget;
+use crate::l7::{L7Decision, L7RequestInfo};
 use crate::network_middleware::ActiveMiddleware;
 use crate::policy_types::{
     EgressAuthorization, EndpointConfig, NetworkInput, PolicyDnsEligibilitySnapshot,
@@ -89,7 +89,7 @@ pub trait RequestPolicy: Send + Sync {
         &self,
         ctx: &L7PolicyContext,
         request: &L7RequestInfo,
-    ) -> Result<(bool, String)>;
+    ) -> Result<L7Decision>;
     fn admitted_token_grant_owners(
         &self,
         ctx: &L7PolicyContext,
@@ -299,7 +299,7 @@ impl TunnelPolicyEngine {
         &self,
         ctx: &L7PolicyContext,
         request: &L7RequestInfo,
-    ) -> Result<(bool, String)> {
+    ) -> Result<L7Decision> {
         self.generation_guard.ensure_current()?;
         self.evaluator.evaluate_request(ctx, request)
     }

@@ -6547,7 +6547,7 @@ async fn handle_forward_proxy_inner(
             crate::l7::relay::l7_request_hard_deny_reason(l7_config.config.protocol, &request_info);
         let force_deny = hard_deny_reason.is_some();
         let mut evaluation_error = None;
-        let (allowed, reason) = hard_deny_reason.map_or_else(
+        let l7_decision = hard_deny_reason.map_or_else(
             || {
                 let evaluation = correlation.run_stage_sync(
                     RequestStage::PolicyEvaluate,
@@ -6568,11 +6568,16 @@ async fn handle_forward_proxy_inner(
                         l7_config.config.enforcement,
                         &e.to_string(),
                     ));
-                    (false, format!("L7 evaluation error: {e}"))
+                    crate::l7::L7Decision::deny(format!("L7 evaluation error: {e}"), Vec::new())
                 })
             },
-            |reason| (false, reason),
+            |reason| crate::l7::L7Decision::deny(reason, Vec::new()),
         );
+        let crate::l7::L7Decision {
+            allowed,
+            ref reason,
+            ..
+        } = l7_decision;
 
         let decision_str = match (allowed, l7_config.config.enforcement) {
             (_, _) if force_deny => "deny",
@@ -6621,11 +6626,11 @@ async fn handle_forward_proxy_inner(
                         &endpoint,
                         jsonrpc_info,
                         tunnel_engine.captured_generation(),
-                        &reason,
+                        reason,
                     )
                 },
             );
-            let event = HttpActivityBuilder::new(openshell_ocsf::ctx::ctx())
+            let builder = HttpActivityBuilder::new(openshell_ocsf::ctx::ctx())
                 .activity(ActivityId::Other)
                 .action(action_id)
                 .disposition(disposition_id)
@@ -6637,9 +6642,9 @@ async fn handle_forward_proxy_inner(
                 .dst_endpoint(Endpoint::from_domain(&host_lc, port))
                 .src_endpoint(Endpoint::from_ip(workload_addr.ip(), workload_addr.port()))
                 .actor_process(actor.clone())
-                .firewall_rule(policy_str, engine_type)
-                .message(log_message)
-                .build();
+                .message(log_message);
+            let event =
+                crate::l7::with_request_decision(builder, &l7_decision, engine_type).build();
             emit_forward_l7_decision(event, evaluation_error, &connect_span, request_correlation);
         }
 
@@ -6656,7 +6661,7 @@ async fn handle_forward_proxy_inner(
                 port,
                 &binary_str,
                 &decision,
-                &reason,
+                reason,
                 "forward-l7-deny",
             );
             respond(
@@ -7891,6 +7896,7 @@ fn is_benign_relay_error(err: &miette::Report) -> bool {
 mod tests {
     mod destination_policy;
     mod ipv4_mapped;
+    mod request_attribution;
     mod request_trace;
 
     #[test]
