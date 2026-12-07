@@ -616,8 +616,23 @@ run_test "Deployment disabled skips all discovery and deployment" test_no_deploy
 test_discovery_failure_prevents_deployment() {
 	setup; setup_rhoai_csv
 	configure_error "$1" Forbidden 99
+	mkdir -p "${OPENSHELL_E2E_RESULTS_DIR}"
+	printf '<testsuites/>\n' > "${OPENSHELL_E2E_RESULTS_DIR}/agent-ops_xunit.xml"
+	printf 'stale HTML\n' > "${OPENSHELL_E2E_RESULTS_DIR}/e2e-odh-smoke.html"
 	run_script 1 "${ENTRYPOINT}" smoke
 	grep -Fq 'image discovery failed' "${WORK_DIR}/stderr"
+	"${TEST_PYTHON}" - "${OPENSHELL_E2E_RESULTS_DIR}/agent-ops_xunit.xml" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+root = ET.parse(sys.argv[1]).getroot()
+suite = root.find("testsuite")
+assert root.tag == "testsuites" and suite is not None
+assert suite.get("name") == "agent-ops"
+assert suite.get("tests") == suite.get("failures") == "1"
+assert suite.find("testcase/failure") is not None
+PY
+	[[ ! -e "${OPENSHELL_E2E_RESULTS_DIR}/e2e-odh-smoke.html" ]]
 	assert_count 0 '^deploy|'
 	assert_count 0 '^phase|'
 	assert_count 0 '^openshell|'

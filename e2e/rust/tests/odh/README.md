@@ -213,8 +213,8 @@ SELinux-specific proxy fixture.
 `e2e-odh` activates the upstream `e2e-kubernetes` and `e2e` features.
 `run-odh-test-tier.sh` selects tests with one nextest filter per tier.
 `e2e:odh` selects the `odh` binary; `e2e:odh:full` selects every test binary
-enabled by those features. Both produce JUnit XML (`e2e-odh-<tier>-xunit.xml`)
-and HTML (`e2e-odh-<tier>.html`) in `results/`.
+enabled by those features. Both produce JUnit XML (`agent-ops_xunit.xml` with
+one `agent-ops` suite) and HTML (`e2e-odh-<tier>.html`) in `results/`.
 
 ### Every `e2e:odh*` task runs the image provenance check
 
@@ -339,10 +339,13 @@ Override `QUAY_NAMESPACE`, `GATEWAY_IMAGE`, `SUPERVISOR_IMAGE`, or
 test image, which has no Git branch metadata, set `IMAGE_TAG` when using
 bare repositories. `NAMESPACE`, `RELEASE`, `ROUTE_HOST`, and `GATEWAY_NAME`
 control the deployment. The image writes
-`e2e-odh-<tier>-xunit.xml` and `e2e-odh-<tier>.html` to `results/` so Jenkins'
-`**/*unit*.xml` pattern collects them. Set `OPENSHELL_E2E_REPORT_NAME` to
-choose another basename (`<name>-xunit.xml` and `<name>.html`). The JUnit
-report is produced by one nextest invocation per tier.
+`agent-ops_xunit.xml` and `e2e-odh-<tier>.html` to `results/`. The XML contains
+one `<testsuite name="agent-ops">` with every nextest testcase so Jenkins
+`testReport/junit` can publish the agent-ops component. A missing nextest
+report becomes a failure testcase in that suite. Set `OPENSHELL_E2E_REPORT_NAME`
+to choose the HTML basename (`<name>.html`); the Jenkins XML name is fixed.
+The JUnit report is produced by one nextest invocation per tier, then flattened
+into the agent-ops suite.
 
 ### Runtime image selection
 

@@ -10,7 +10,7 @@ by sandbox lifecycle tests, and Git for repository workloads.
 At runtime, the image entrypoint discovers digest-pinned runtime images from
 the installed RHOAI/ODH operator CSV, then uses the Quay deployment script to
 create a gateway on the target OpenShift cluster, runs one selected test
-tier, writes JUnit (`e2e-odh-<tier>-xunit.xml`) and HTML
+tier, writes JUnit (`agent-ops_xunit.xml` with one `agent-ops` suite) and HTML
 (`e2e-odh-<tier>.html`) reports to a mounted results directory, and tears
 down the deployment. Discovery uses a bash-only `discover_e2e_images`
 function compatible with Bash 3.2 and later. It fetches the selected CSV's

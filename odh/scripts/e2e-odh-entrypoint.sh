@@ -12,7 +12,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 DEPLOY_SCRIPT="${OPENSHELL_E2E_DEPLOY_SCRIPT:-${SCRIPT_DIR}/openshell-deploy-from-quay.sh}"
 TEST_SCRIPT="${OPENSHELL_E2E_PHASE_RUNNER:-${ROOT}/e2e/rust/tests/odh/run-odh-test-tier.sh}"
+MERGE_SCRIPT="${OPENSHELL_E2E_REPORT_MERGER:-${SCRIPT_DIR}/merge-e2e-odh-reports.py}"
+PYTHON_BIN="${PYTHON_BIN:-python3}"
 TIER="${1:-smoke}"
+results_dir=""
+merged_report=""
 
 # Retry transient discovery failures at most three times, with 1s/2s backoff.
 # Keep stderr separate so warnings cannot become part of the projected CSV data.
@@ -196,14 +200,12 @@ case "${TIER}" in
 	*) echo "ERROR: unknown test tier: ${TIER}" >&2; exit 2 ;;
 esac
 
-if [[ -z "${KUBECONFIG:-}" ]]; then
-	KUBECONFIG="${ROOT}/.kube/config"
-	export KUBECONFIG
-fi
-if [[ ! -f "${KUBECONFIG}" ]]; then
-	echo "ERROR: kubeconfig not found at ${KUBECONFIG}" >&2
-	exit 1
-fi
+results_dir="${OPENSHELL_E2E_RESULTS_DIR:-${ROOT}/results}"
+mkdir -p "${results_dir}"
+results_dir="$(cd "${results_dir}" && pwd)"
+export OPENSHELL_E2E_RESULTS_DIR="${results_dir}"
+merged_report="${results_dir}/agent-ops_xunit.xml"
+rm -f "${merged_report}" "${results_dir}/e2e-odh-${TIER}.html"
 
 cleanup_enabled=0
 child_pid=""
@@ -211,7 +213,15 @@ deploy_state_dir=""
 cleanup() {
 	local status=$?
 	local cleanup_status=0
+	local merge_status=0
 	trap - EXIT
+	if [[ -n "${merged_report}" && ! -f "${merged_report}" ]]; then
+		"${PYTHON_BIN}" "${MERGE_SCRIPT}" "${TIER}" "${results_dir}/e2e-odh.xml" || {
+			merge_status=$?
+			echo "ERROR: failed to merge ODH JUnit report" >&2
+			[[ "${status}" != 0 ]] || status="${merge_status}"
+		}
+	fi
 	if [[ "${cleanup_enabled}" == 1 && -f "${deploy_state_dir}/namespace" ]]; then
 		teardown_args=(teardown --yes)
 		if [[ ! -f "${deploy_state_dir}/gateway" ]]; then
@@ -250,6 +260,15 @@ trap cleanup EXIT
 # Bash background jobs inherit SIGINT ignored; use TERM to stop the child.
 trap 'stop_child TERM 130' INT
 trap 'stop_child TERM 143' TERM
+
+if [[ -z "${KUBECONFIG:-}" ]]; then
+	KUBECONFIG="${ROOT}/.kube/config"
+	export KUBECONFIG
+fi
+if [[ ! -f "${KUBECONFIG}" ]]; then
+	echo "ERROR: kubeconfig not found at ${KUBECONFIG}" >&2
+	exit 1
+fi
 
 if [[ "${OPENSHELL_E2E_DEPLOY_GATEWAY:-1}" != 0 ]]; then
 	# Resolve once before deploy. Explicit per-image overrides take

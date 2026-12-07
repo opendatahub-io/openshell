@@ -88,11 +88,16 @@ if [[ ! "${name}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
 	exit 2
 fi
 
-mkdir -p "${ROOT}/results"
+results_dir="${OPENSHELL_E2E_RESULTS_DIR:-${ROOT}/results}"
+mkdir -p "${results_dir}" "${ROOT}/results"
+results_dir="$(cd "${results_dir}" && pwd)"
+export OPENSHELL_E2E_RESULTS_DIR="${results_dir}"
+MERGE_SCRIPT="${OPENSHELL_E2E_REPORT_MERGER:-${ROOT}/odh/scripts/merge-e2e-odh-reports.py}"
+# nextest's e2e-odh profile always writes this path (see .config/nextest.toml).
 junit_xml="${ROOT}/results/e2e-odh.xml"
-report="${ROOT}/results/${name}-xunit.xml"
-html_report="${ROOT}/results/${name}.html"
-rm -f "${junit_xml}" "${report}" "${html_report}"
+merged_report="${results_dir}/agent-ops_xunit.xml"
+html_report="${results_dir}/${name}.html"
+rm -f "${junit_xml}" "${merged_report}" "${html_report}"
 
 nextest_args=(
 	--profile e2e-odh
@@ -133,14 +138,19 @@ wait "${nextest_pid}" || status=$?
 nextest_pid=""
 trap - INT TERM
 
-if [[ -f "${junit_xml}" ]]; then
-	if [[ "${report}" != "${junit_xml}" ]]; then
-		mv -f "${junit_xml}" "${report}"
-	fi
-	echo "JUnit report: ${report}"
+# Flatten nextest suites into results/agent-ops_xunit.xml for Jenkins.
+# A missing nextest report becomes a failure testcase so testReport still
+# publishes an agent-ops suite.
+"${PYTHON_BIN}" "${MERGE_SCRIPT}" "${TIER}" "${junit_xml}" || {
+	merge_status=$?
+	echo "ERROR: failed to merge ODH JUnit report" >&2
+	[[ "${status}" != 0 ]] || status="${merge_status}"
+}
+if [[ -f "${merged_report}" ]]; then
+	echo "JUnit report: ${merged_report}"
 	if command -v xsltproc >/dev/null 2>&1; then
 		xsltproc --stringparam title "${name}" \
-			"${ROOT}/scripts/junit-to-html.xsl" "${report}" \
+			"${ROOT}/scripts/junit-to-html.xsl" "${merged_report}" \
 			> "${html_report}" \
 			|| echo "WARNING: failed to render HTML report" >&2
 	else

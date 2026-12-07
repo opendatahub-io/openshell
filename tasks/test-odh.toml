@@ -12,7 +12,7 @@
 
 ["test:odh-infra"]
 description = "Test ODH e2e image discovery and deployment contracts without a cluster"
-run = 'uv run --no-project "${OPENSHELL_E2E_TEST_BASH:-bash}" odh/scripts/tests/test_discover_e2e_images.sh'
+run = 'uv run --no-project "${OPENSHELL_E2E_TEST_BASH:-bash}" odh/scripts/tests/test_discover_e2e_images.sh && uv run --no-project "${OPENSHELL_E2E_TEST_BASH:-bash}" odh/scripts/tests/test-merge-e2e-odh-reports.sh'
 run_windows = "echo Skipping test:odh-infra: Unix ODH deployment scripts do not apply on Windows."
 
 ["e2e:odh"]
