@@ -17,8 +17,10 @@ followed by managed-workspace mode; Tier 2's shared phase also runs the Python
 gateway E2E. Each logical tier runs image provenance once in the shared phase.
 The entrypoint preserves
 cleanup on failures and signals, continues after a test-phase failure, and
-merges the ordered JUnit files into one `e2e-odh-<tier>-xunit.xml` for Jenkins
-discovery plus `e2e-odh-<tier>.html`. Phase reports remain available as
+merges the ordered JUnit files into `agent-ops_xunit.xml` with one `agent-ops`
+suite for Jenkins discovery, plus `e2e-odh-<tier>.html`. A missing or empty phase report
+becomes a failure testcase, including when deployment fails before tests start.
+Phase reports remain available as
 `e2e-odh-<tier>-<phase>.xml`. The no-deploy option is supported only for
 single-phase tiers. Extracted client mTLS material is stored in a mode `0700`
 directory with mode `0600` files. The runtime image owns its home and workspace
