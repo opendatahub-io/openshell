@@ -25,7 +25,7 @@
 # `&& \` continuations only.
 
 # Both stages use the same base and OpenClaw version; bump them only here.
-ARG NODEJS_IMAGE=registry.access.redhat.com/ubi9/nodejs-24-minimal:9.9-1795226960@sha256:b28ac707c01bc8c9a1cbaacc26b8f1589ae1d16fe4927e502928cbb36f7271e0
+ARG NODEJS_IMAGE=registry.access.redhat.com/ubi9/nodejs-24-minimal:9.9-1796319432@sha256:bccd34f59371b649f448b37313c05491a564154ec87e40ba59734d930f4b7f25
 ARG OPENCLAW_VERSION=2026.9.5
 
 # ---------------------------------------------------------------------------
