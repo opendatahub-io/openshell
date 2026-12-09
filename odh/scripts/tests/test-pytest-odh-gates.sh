@@ -36,7 +36,7 @@ run_gates() {
 	local gates_path="$1" strict="$2"
 	(
 		cd "${WORKDIR}/case"
-		PYTHONPATH="${PLUGIN_DIR}:${ROOT}/python" \
+		PYTHONPATH="${PLUGIN_DIR}" \
 		OPENSHELL_ODH_PYTHON_GATES="${gates_path}" \
 		OPENSHELL_ODH_PYTHON_GATES_STRICT="${strict}" \
 		"${PYTHON_BIN}" -m pytest -p pytest_odh_gates -q test_dummy.py 2>&1

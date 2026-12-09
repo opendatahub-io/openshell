@@ -11,6 +11,10 @@ grpcio>=1.60
 grpcio-tools>=1.60
 mypy-protobuf>=5.1
 httpx>=0.27
+# The Python SDK moved to ai-openshell/sdk-python and is published to PyPI;
+# e2e/python imports it from this environment instead of the removed in-tree
+# python/ directory. Bump the floor when syncing past a gateway API change.
+openshell>=0.1.11
 protobuf>=4.25
 pytest>=9.0.3
 pytest-asyncio>=0.23

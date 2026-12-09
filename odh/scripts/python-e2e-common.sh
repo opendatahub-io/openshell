@@ -30,6 +30,6 @@ resolve_python_test_bin() {
 
 prepare_python_e2e_environment() {
 	local root="$1" script_dir="$2"
-	export PYTHONPATH="${root}/python:${script_dir}${PYTHONPATH:+:${PYTHONPATH}}"
+	export PYTHONPATH="${script_dir}${PYTHONPATH:+:${PYTHONPATH}}"
 	export OPENSHELL_ODH_PYTHON_GATES="${root}/odh/python-gates.toml"
 }

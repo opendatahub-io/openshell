@@ -20,6 +20,17 @@ description = "Build the OpenShell CLI for ODH e2e tests"
 run = "if [ -z \"${OPENSHELL_BIN:-}\" ]; then cargo build -p openshell-cli; fi"
 hide = true
 
+["odh:python-dev"]
+description = "Prepare the project environment for the ODH Python E2E lane"
+# Upstream removed the in-tree Python SDK and its python:dev task; the
+# published SDK and the locked e2e dependencies now come from
+# odh/requirements.txt (compiled from odh/requirements.in). uv pip install
+# does not honor UV_PROJECT_ENVIRONMENT, so pass the interpreter explicitly
+# to keep the provisioning and the runner on the same environment.
+run = "uv sync --group dev && uv pip install --python \"${UV_PROJECT_ENVIRONMENT:-.venv}/bin/python\" -r odh/requirements.txt"
+run_windows = "echo Skipping odh:python-dev: the Unix ODH Python environment does not apply on Windows."
+hide = true
+
 ["e2e:odh"]
 description = "Run ODH scenarios and managed-workspace tests in their gateway modes"
 depends = ["build:openshell-cli"]
@@ -27,7 +38,7 @@ run = "odh/scripts/e2e-odh-entrypoint.sh odh"
 
 ["e2e:odh:python"]
 description = "Run supported upstream Python gateway E2E against an OpenShift deployment"
-depends = ["build:openshell-cli", "python:dev"]
+depends = ["build:openshell-cli", "odh:python-dev"]
 run = "odh/scripts/e2e-odh-entrypoint.sh python"
 
 ["e2e:odh:full"]
@@ -49,7 +60,7 @@ run = "odh/scripts/e2e-odh-entrypoint.sh tier1"
 description = "Run Tier 2: upstream + ODH, medium/low priority positive tests"
 # tier2's shared phase also runs the Python gateway suite, which needs the
 # project environment a fresh checkout does not have yet.
-depends = ["build:openshell-cli", "python:dev"]
+depends = ["build:openshell-cli", "odh:python-dev"]
 run = "odh/scripts/e2e-odh-entrypoint.sh tier2"
 
 ["e2e:odh:tier3"]
@@ -59,7 +70,7 @@ run = "odh/scripts/e2e-odh-entrypoint.sh tier3"
 
 ["test:odh-python-gates"]
 description = "Test the ODH Python E2E gates tooling without a cluster"
-depends = ["python:dev"]
+depends = ["odh:python-dev"]
 run = """
 odh/scripts/tests/test-pytest-odh-gates.sh
 odh/scripts/tests/test-strip-skipped-testcases.sh
@@ -75,7 +86,7 @@ run_windows = "echo Skipping test:odh-python-gates: the Unix ODH scripts do not 
 
 ["test:odh-python-quality"]
 description = "Check formatting, lint, and types for downstream ODH Python tooling"
-depends = ["python:dev"]
+depends = ["odh:python-dev"]
 run = [
   "uv run ruff format --check deploy/konflux/e2e-odh/*.py odh/scripts/*.py",
   "uv run ruff check deploy/konflux/e2e-odh/*.py odh/scripts/*.py",

@@ -9,6 +9,10 @@ exists in the dev environment but not in the image surfaces only as an
 import error during collection inside the image. This check compares the
 pytest-* entries of both files — names and version constraints — so the
 drift fails locally instead.
+
+The root dev group is upstream's tooling-only set since the Python SDK
+moved out of core, so the e2e image legitimately carries extra pytest
+runners; only allowlisted plugins may differ between the two files.
 """
 
 from __future__ import annotations
@@ -23,10 +27,20 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.version import InvalidVersion, Version
 
 ROOT = Path(__file__).resolve().parents[2]
+# The e2e image's marker environment: UBI9 linux at Python 3.11. Explicit
+# platform keys keep marker evaluation off the host running the check; the
+# micro version mirrors the python3.11 RPM locked in
+# deploy/konflux/e2e-odh/rpms.lock.yaml.
 IMAGE_MARKER_ENVIRONMENT = {
     "python_version": "3.11",
-    "python_full_version": "3.11.0",
+    "python_full_version": "3.11.13",
+    "os_name": "posix",
+    "sys_platform": "linux",
+    "platform_system": "Linux",
 }
+# The e2e image is built for both linux architectures; a requirement whose
+# markers exclude one of them would fail only inside that image.
+IMAGE_ARCHITECTURES = ("x86_64", "aarch64")
 
 
 def normalize_name(name: str) -> str:
@@ -34,13 +48,31 @@ def normalize_name(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-# pytest plugins deliberately absent from the e2e image, each with the
-# reason the exclusion is intentional. Keys use the same canonical form as
+def image_marker_environment(platform_machine: str) -> dict[str, str]:
+    """Return the marker environment of one e2e image architecture."""
+    return {**IMAGE_MARKER_ENVIRONMENT, "platform_machine": platform_machine}
+
+
+# pytest plugins that intentionally differ between the root dev group and
+# the e2e image, each with the reason. Keys use the same canonical form as
 # parsed requirements so alternate valid spellings do not create false drift.
 ALLOWED_MISSING: dict[str, str] = {
     normalize_name("pytest-cov"): "coverage is not collected in the e2e image",
+    normalize_name("pytest-asyncio"): (
+        "the e2e image runs async gateway suites the tooling-only dev group does not"
+    ),
+    normalize_name("pytest-xdist"): (
+        "the e2e image parallelizes suites the tooling-only dev group does not"
+    ),
 }
 PluginMap: TypeAlias = dict[str, list[Requirement]]
+
+# pytest plugins the Python e2e runner hard-requires regardless of the
+# dev-group mirror: run-python-e2e.sh passes -n ${E2E_PARALLEL} in run mode,
+# so a runner missing pytest-xdist fails only inside the image, after the
+# gateway deployment. These must stay in odh/requirements.in even though the
+# allowlist above exempts them from the dev-group membership mirror.
+REQUIRED_IMAGE_PLUGINS = {normalize_name("pytest-xdist")}
 
 
 def parse_pytest_requirement(raw: str, source: str) -> tuple[str, Requirement] | None:
@@ -123,12 +155,12 @@ def locked_version(requirement: Requirement) -> Version | None:
 
 
 def compiled_requirement_satisfies(
-    required: Requirement, compiled: Requirement
+    required: Requirement,
+    compiled: Requirement,
+    environment: dict[str, str],
 ) -> bool:
     """Return whether the locked package can satisfy the image requirement."""
-    if compiled.marker is not None and not compiled.marker.evaluate(
-        IMAGE_MARKER_ENVIRONMENT
-    ):
+    if compiled.marker is not None and not compiled.marker.evaluate(environment):
         return False
     if required.url is not None:
         return compiled.url == required.url
@@ -158,6 +190,40 @@ def main(argv: list[str]) -> int:
     image = image_pytest_plugins(root)
     compiled = compiled_image_pytest_plugins(root)
     errors: list[str] = []
+    image_arch_environments = [
+        image_marker_environment(machine) for machine in IMAGE_ARCHITECTURES
+    ]
+    for name in sorted(REQUIRED_IMAGE_PLUGINS):
+        if name not in image:
+            errors.append(
+                f"{name} is required by the Python e2e runner but missing from"
+                " odh/requirements.in"
+            )
+            continue
+        for machine in IMAGE_ARCHITECTURES:
+            environment = image_marker_environment(machine)
+            active = [
+                requirement
+                for requirement in image[name]
+                if requirement.marker is None
+                or requirement.marker.evaluate(environment)
+            ]
+            if not active:
+                errors.append(
+                    f"{name}: odh/requirements.in has no requirement active on"
+                    f" the {machine} e2e image"
+                )
+            elif not all(
+                any(
+                    compiled_requirement_satisfies(requirement, candidate, environment)
+                    for candidate in compiled.get(name, [])
+                )
+                for requirement in active
+            ):
+                errors.append(
+                    f"{name}: compiled odh/requirements.txt has no pin that"
+                    f" satisfies odh/requirements.in on the {machine} e2e image"
+                )
     for name, requirements in dev.items():
         if name not in image:
             if name in ALLOWED_MISSING:
@@ -171,25 +237,33 @@ def main(argv: list[str]) -> int:
                 f"{name}: dev group requires {', '.join(map(str, requirements))},"
                 f" odh/requirements.in requires {', '.join(map(str, image[name]))}"
             )
+    for name in image:
+        if name not in dev and name not in ALLOWED_MISSING:
+            errors.append(f"{name} is in odh/requirements.in but not in the dev group")
+        # Verify every image plugin against the compiled lock, including the
+        # allowlisted image-only runners: a stale or dropped pin must fail
+        # here, not as an import error during collection inside the image.
         if name not in compiled:
             errors.append(
                 f"{name} is required by odh/requirements.in but absent from"
                 " compiled odh/requirements.txt"
             )
         else:
-            for requirement in image.get(name, requirements):
+            # A universal lock may split a pin per architecture, so accept a
+            # pin that satisfies the requirement on any image architecture —
+            # never against the host running the check. Per-architecture
+            # enforcement for the runner-required plugins happens above.
+            for requirement in image[name]:
                 if not any(
-                    compiled_requirement_satisfies(requirement, candidate)
+                    compiled_requirement_satisfies(requirement, candidate, environment)
                     for candidate in compiled[name]
+                    for environment in image_arch_environments
                 ):
                     errors.append(
                         f"{name}: compiled odh/requirements.txt has"
                         f" {', '.join(map(str, compiled[name]))}, which does not satisfy"
                         f" odh/requirements.in {requirement}"
                     )
-    for name in image:
-        if name not in dev:
-            errors.append(f"{name} is in odh/requirements.in but not in the dev group")
     for name in compiled:
         if name not in image:
             errors.append(
