@@ -16,7 +16,6 @@ on:
       - "odh/requirements.txt"
       - "odh/scripts/**"
       - "proto/**"
-      - "python/**"
       - "pyproject.toml"
       - "tasks/python.toml"
       - "tasks/test-odh.toml"

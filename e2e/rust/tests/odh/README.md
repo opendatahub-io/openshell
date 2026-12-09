@@ -272,9 +272,9 @@ report success. The Python tests also run as part of the tier2 shared phase,
 riding the same gateway deployment.
 
 The public `mise` tasks that include the Python runner (`e2e:odh:python` and
-`e2e:odh:tier2`) provision `python:dev` first. If invoking
+`e2e:odh:tier2`) provision `odh:python-dev` first. If invoking
 `odh/scripts/e2e-odh-entrypoint.sh` directly for one of those plan-backed
-tiers, prepare that environment yourself with `mise run python:dev`; this is
+tiers, prepare that environment yourself with `mise run odh:python-dev`; this is
 intentional so the entrypoint fails before deploying when the test interpreter
 is unavailable.
 

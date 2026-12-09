@@ -54,12 +54,10 @@ COPY .config/ .config/
 COPY crates/ crates/
 COPY proto/ proto/
 COPY tests/policy-conformance/ tests/policy-conformance/
-COPY python/ python/
 COPY providers/ providers/
 COPY examples/ examples/
 COPY e2e/ e2e/
 COPY scripts/ scripts/
-COPY tasks/ tasks/
 COPY odh/ odh/
 COPY deploy/helm/openshell/ deploy/helm/openshell/
 COPY deploy/helm/openshell-workspace/ deploy/helm/openshell-workspace/
@@ -82,7 +80,6 @@ COPY odh/requirements.txt /tmp/requirements.txt
 RUN uv venv --python python3.11 /opt/odh-e2e-venv && \
     uv pip install --python /opt/odh-e2e-venv/bin/python --no-index --require-hashes \
         --find-links /cachi2/output/deps/pip -r /tmp/requirements.txt
-RUN PATH=/opt/odh-e2e-venv/bin:$PATH /opt/odh-e2e-venv/bin/python tasks/scripts/generate_python_proto.py
 
 FROM registry.access.redhat.com/ubi9/ubi:9.9-1796198050@sha256:7e9e550cff08de263c70e4808b5d93d3cc9efd371e23e5ef2700919896696609
 
@@ -126,7 +123,6 @@ COPY --chown=1001:1001 .cargo/ .cargo/
 COPY --chown=1001:1001 .config/ .config/
 COPY --chown=1001:1001 crates/ crates/
 COPY --chown=1001:1001 proto/ proto/
-COPY --from=builder --chown=1001:1001 /home/odh/openshell-e2e-odh/python/ python/
 COPY --chown=1001:1001 sdk/conformance/ sdk/conformance/
 COPY --chown=1001:1001 providers/ providers/
 COPY --chown=1001:1001 examples/ examples/
@@ -156,8 +152,7 @@ ENV HOME=/home/odh \
     OPENSHELL_E2E_NEXTEST_ARCHIVE=/opt/openshell/e2e-odh.tar.zst \
     OPENSHELL_E2E_DEPLOY_GATEWAY=1 \
     PYTHON_BIN=python3.11 \
-    UV_PROJECT_ENVIRONMENT=/opt/odh-e2e-venv \
-    PYTHONPATH=/home/odh/openshell-e2e-odh/python
+    UV_PROJECT_ENVIRONMENT=/opt/odh-e2e-venv
 
 LABEL com.redhat.component="odh-openshell-e2e-container" \
       description="ODH Shift-Left e2e tests for OpenShell" \

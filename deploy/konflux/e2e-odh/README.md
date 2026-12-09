@@ -50,10 +50,12 @@ match `^[a-z0-9._/-]+@sha256:[0-9a-f]{64}$`. Per-image environment overrides
 take precedence. See [runtime image selection](../../../e2e/rust/tests/odh/README.md#runtime-image-selection)
 for selection rules, permissions, and fallback behavior.
 
-The image also carries a fully prefetched Python 3.11 test environment and
-generated protobuf bindings. The `python` entrypoint mode uses that environment
-to run the supported upstream Python gateway E2E on OpenShift without runtime
-dependency downloads.
+The image also carries a fully prefetched Python 3.11 test environment. The
+`python` entrypoint mode uses that environment to run the supported upstream
+Python gateway E2E on OpenShift without runtime dependency downloads. The
+Python SDK itself comes from the locked `odh/requirements.txt` (the published
+`openshell` package from ai-openshell/sdk-python) and ships with generated
+protobuf bindings.
 
 Konflux onboarding must use the `linux-m2xlarge/*` builders and retain the
 three Hermeto prefetch inputs: Cargo at `.` and `e2e/rust`, plus the locked

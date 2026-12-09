@@ -39,11 +39,16 @@ mkdir -p "${BIN_DIR}"
 printf '#!/usr/bin/env bash\nexit 0\n' > "${BIN_DIR}/oc"
 chmod +x "${BIN_DIR}/oc"
 
-PYTHON_TEST_BIN="${PYTHON_BIN:-${ROOT}/.venv/bin/python}"
-if [[ ! -x "${PYTHON_TEST_BIN}" ]]; then
-	PYTHON_TEST_BIN="$(command -v python3)"
+# Resolve the interpreter the way the runner does (OPENSHELL_E2E_PYTHON,
+# then UV_PROJECT_ENVIRONMENT, then the project .venv), so a provisioned
+# environment is exercised here instead of silently skipping to system
+# python3, which cannot import the SDK.
+source "${SCRIPT_DIR}/../python-e2e-common.sh"
+if ! PYTHON_TEST_BIN="$(resolve_python_test_bin "${ROOT}")"; then
+	echo "SKIP: no Python E2E test interpreter available" >&2
+	exit 0
 fi
-if ! PYTHONPATH="${ROOT}/python:${ROOT}/odh/scripts" "${PYTHON_TEST_BIN}" -c 'import pytest, tomllib, openshell, pytest_odh_gates' >/dev/null 2>&1; then
+if ! PYTHONPATH="${ROOT}/odh/scripts" "${PYTHON_TEST_BIN}" -c 'import pytest, tomllib, openshell, pytest_odh_gates' >/dev/null 2>&1; then
 	echo "SKIP: no Python E2E test interpreter available (PYTHON_BIN=${PYTHON_TEST_BIN})" >&2
 	exit 0
 fi
