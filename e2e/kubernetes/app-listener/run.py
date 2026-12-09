@@ -173,6 +173,7 @@ def main():
                 "gateway": {"image": {"repository": args.registry + "/gateway"}},
                 "supervisor": {
                     "image": {"repository": args.registry + "/supervisor"},
+                    "metrics": {"enabled": args.topology == "shared"},
                     "replicas": 2,
                     "recoveryTimeoutSeconds": 60,
                 },
@@ -260,9 +261,9 @@ def main():
                 "--network-policy",
             ]
             if args.topology == "shared":
-                command += ["--takeover", args.takeover]
+                command += ["--takeover", args.takeover, "--metrics-port", "9090"]
             else:
-                command += ["--expire-gateway", "statefulset/listener-e2e"]
+                command += ["--outage-gateway", "statefulset/listener-e2e"]
             with (evidence / "enabled.log").open("w") as output:
                 result = subprocess.run(
                     command,

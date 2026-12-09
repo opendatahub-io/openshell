@@ -24,6 +24,7 @@ mod config_runtime;
 mod denial_aggregator;
 mod endpoint_status;
 mod mechanistic_mapper;
+pub mod metrics;
 mod otlp_relay;
 mod policy_runtime;
 mod process_activity;
@@ -1730,6 +1731,7 @@ pub async fn run_sandbox_instance(
                 return;
             }
             if let Err(e) = Box::pin(run_policy_poll_loop(poll_ctx)).await {
+                tracing::error!(error = %e, "Configuration task stopped");
                 ocsf_emit!(
                     AppLifecycleBuilder::new(ocsf_ctx())
                         .activity(ActivityId::Fail)

@@ -684,7 +684,7 @@ pub struct MetricsTlsConfig {
     pub require_client_auth: bool,
 }
 
-/// Workspace secret settings. Both default to off.
+/// Workspace secret settings. All default to off.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceSecretsConfig {
     /// Operator activation for creating workspace secrets and referencing them
@@ -694,6 +694,10 @@ pub struct WorkspaceSecretsConfig {
     /// Allow `RevealSecret` to return values to mTLS operators. Enable only
     /// for a control-plane service that needs it.
     pub reveal_enabled: bool,
+    /// Allow `SetSecretRefreshUse` to change a secret's allowed token
+    /// endpoints for mTLS operators. Approving an endpoint can disclose the
+    /// value to it, so treat this like reveal.
+    pub endpoint_updates_enabled: bool,
 }
 
 /// OIDC (`OpenID` Connect) configuration for JWT-based authentication.
@@ -810,6 +814,8 @@ pub struct GatewayAuthConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DiscoveryLimits {
+    /// Maximum accounted object-index bytes per cached workspace.
+    pub max_workspace_cache_bytes: usize,
     pub max_watches: usize,
     pub max_watches_per_principal: usize,
 }
@@ -817,6 +823,7 @@ pub struct DiscoveryLimits {
 impl Default for DiscoveryLimits {
     fn default() -> Self {
         Self {
+            max_workspace_cache_bytes: 64 * 1024 * 1024,
             max_watches: 128,
             max_watches_per_principal: 64,
         }

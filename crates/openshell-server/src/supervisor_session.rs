@@ -35,7 +35,7 @@ use crate::config_delivery::MAX_SUPERVISOR_CONFIG_MESSAGE_BYTES;
 use crate::config_delivery::session::{self as config_session, ConfigSessionState};
 use crate::gateway_metrics::{
     self, GaugeSlot, PeerRpc, RelayCapacity, RelayKind, RelayRejection, RelayRoute,
-    RoutedRequestTimer,
+    RoutedRequestTimer, ServiceDiscoveryReportFailure,
 };
 use crate::grpc::provider_readiness::ProviderReadinessEvidence;
 use crate::persistence::{ObjectId, ObjectWorkspace};
@@ -45,6 +45,7 @@ use crate::supervisor_owner::{
 
 const HEARTBEAT_INTERVAL_SECS: u32 = 15;
 const OWNER_RENEW_TIMEOUT: Duration = Duration::from_secs(5);
+const INSTALLATION_ACCEPTANCE_TIMEOUT: Duration = Duration::from_secs(2);
 const RELAY_PENDING_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a stopping replica waits for a redirected supervisor to publish its
 /// replacement session before marking the sandbox not ready.
@@ -1204,6 +1205,7 @@ pub fn spawn_relay_reaper(state: Arc<ServerState>, interval: Duration) {
 
 fn owner_error_to_status(err: OwnerError) -> Status {
     match err {
+        OwnerError::InvalidInstanceId => Status::invalid_argument(err.to_string()),
         OwnerError::AlreadyOwned => {
             Status::unavailable("supervisor session owned by another gateway replica")
         }
@@ -2239,6 +2241,7 @@ struct ConfigPushSetup {
 /// publication cannot strand the record; the lifetime guard moves into the
 /// session task or drops with early cleanup.
 struct SessionSetup {
+    workspace: String,
     advertises_services: bool,
     state: Arc<ServerState>,
     sandbox_id: String,
@@ -2258,6 +2261,7 @@ struct SessionSetup {
 
 async fn accept_supervisor_session(setup: SessionSetup) -> Result<(), Status> {
     let SessionSetup {
+        workspace,
         advertises_services,
         state,
         sandbox_id,
@@ -2333,6 +2337,10 @@ async fn accept_supervisor_session(setup: SessionSetup) -> Result<(), Status> {
         )
         .await
         .map_err(owner_error_to_status)?;
+    if owner_guard.sandbox_fence_changed {
+        state.sandbox_watch_bus.notify(&sandbox_id);
+    }
+    crate::config_delivery::discovery_changed(&state, Some(&workspace));
     match state.supervisor_sessions.register_term(
         sandbox_id.clone(),
         session_id.clone(),
@@ -2538,7 +2546,15 @@ async fn accept_supervisor_session(setup: SessionSetup) -> Result<(), Status> {
         drop(inbound);
         // Every removal path ends this task, including supersede and disconnect.
         crate::config_delivery::unregister_session(&state, &sandbox_id, &session_id);
-        finish_supervisor_session(&state, &sandbox_id, &session_id, exit, &owner_guard).await;
+        finish_supervisor_session(
+            &state,
+            &workspace,
+            &sandbox_id,
+            &session_id,
+            exit,
+            &owner_guard,
+        )
+        .await;
     });
 
     Ok(())
@@ -2665,8 +2681,8 @@ pub async fn handle_connect_supervisor(
     > = Box::pin(tokio_stream::StreamExt::map(ReceiverStream::new(rx), Ok));
 
     let setup = SessionSetup {
-        advertises_services: state.config.supervisor_app_listener.enabled
-            && hello.supports_service_advertisements,
+        workspace: sandbox.object_workspace().to_string(),
+        advertises_services: hello.supports_service_advertisements,
         state: Arc::clone(state),
         sandbox_id,
         instance_id: hello.instance_id,
@@ -2689,6 +2705,24 @@ pub async fn handle_connect_supervisor(
     Ok(Response::new(stream))
 }
 
+async fn application_workspace(state: &ServerState, sandbox_id: &str) -> Option<String> {
+    if !state.config.supervisor_app_listener.enabled {
+        return None;
+    }
+    // Notifications are hints; the recovery scan covers a missed lookup. Read the
+    // small installation record instead of the sandbox's complete configuration.
+    state
+        .store
+        .get(
+            crate::grpc::service_advertisement::OBJECT_TYPE,
+            &format!("service-installation:{sandbox_id}"),
+        )
+        .await
+        .ok()
+        .flatten()
+        .map(|record| record.workspace)
+}
+
 pub async fn handle_report_main_process_exit(
     state: &Arc<ServerState>,
     request: Request<ReportMainProcessExitRequest>,
@@ -2704,11 +2738,15 @@ pub async fn handle_report_main_process_exit(
     if let Some(principal) = principal.as_ref() {
         crate::auth::guard::ensure_sandbox_principal_scope(principal, &report.sandbox_id)?;
     }
+    let workspace = application_workspace(state, &report.sandbox_id).await;
     state
         .compute
         .report_main_process_exit(&report.sandbox_id, &report.instance_id, report.exit_code)
         .await
         .map_err(Status::failed_precondition)?;
+    if let Some(workspace) = workspace {
+        crate::config_delivery::discovery_changed(state, Some(&workspace));
+    }
     Ok(Response::new(ReportMainProcessExitResponse {}))
 }
 
@@ -2727,6 +2765,7 @@ pub async fn handle_finalize_main_process_exit(
     if let Some(principal) = principal.as_ref() {
         crate::auth::guard::ensure_sandbox_principal_scope(principal, &report.sandbox_id)?;
     }
+    let workspace = application_workspace(state, &report.sandbox_id).await;
     state
         .compute
         .finalize_main_process_exit(&report.sandbox_id, &report.instance_id)
@@ -2743,6 +2782,9 @@ pub async fn handle_finalize_main_process_exit(
         .cleanup_finalized_ephemeral_sandbox(&report.sandbox_id, &report.instance_id)
         .await
         .map_err(Status::internal)?;
+    if let Some(workspace) = workspace {
+        crate::config_delivery::discovery_changed(state, Some(&workspace));
+    }
     if !session_finalized {
         return Err(Status::failed_precondition(
             "supervisor session is not connected",
@@ -2801,6 +2843,7 @@ enum SessionLoopExit {
 /// Remove an ended session, release its ownership, and update the sandbox.
 async fn finish_supervisor_session(
     state: &Arc<ServerState>,
+    workspace: &str,
     sandbox_id: &str,
     session_id: &str,
     exit: SessionLoopExit,
@@ -2836,6 +2879,7 @@ async fn finish_supervisor_session(
     if let Err(err) = owner_index.release_if_current(owner_guard).await {
         warn!(sandbox_id, session_id, error = %err, "supervisor session: failed to release owner record");
     }
+    crate::config_delivery::discovery_changed(state, Some(workspace));
     let Some(terminal_finalized) = terminal_finalized else {
         info!(
             sandbox_id,
@@ -2944,6 +2988,29 @@ pub(crate) struct AcceptedSession {
     pub(crate) advertises_services: bool,
 }
 
+async fn accept_service_advertisement(
+    sandbox_id: &str,
+    sequence: u64,
+    acceptance: impl Future<Output = Result<(), Status>>,
+) -> bool {
+    let failure = match tokio::time::timeout(INSTALLATION_ACCEPTANCE_TIMEOUT, acceptance).await {
+        Ok(Ok(())) => return true,
+        Ok(Err(error)) => {
+            debug!(sandbox_id, sequence, %error, "service installation report rejected");
+            ServiceDiscoveryReportFailure::Rejected
+        }
+        Err(_) => {
+            debug!(
+                sandbox_id,
+                sequence, "service installation acceptance timed out; supervisor will retry"
+            );
+            ServiceDiscoveryReportFailure::AcceptanceTimeout
+        }
+    };
+    gateway_metrics::record_service_discovery_report_failure(failure);
+    false
+}
+
 async fn run_session_loop(
     session: &AcceptedSession,
     inbound: &mut (impl tokio_stream::Stream<Item = Result<SupervisorMessage, Status>> + Unpin),
@@ -2966,9 +3033,7 @@ async fn run_session_loop(
     let bootstrap_timeout = tokio::time::sleep(Duration::from_mins(2));
     tokio::pin!(bootstrap_timeout);
     let mut bootstrap_complete = !session.pushes_config;
-    let mut app_timer = tokio::time::interval(crate::grpc::service_advertisement::REPORT_INTERVAL);
-    app_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut app_lease = crate::grpc::service_advertisement::LeaseWindow::default();
+    let mut last_installation: Option<openshell_core::proto::SupervisorServiceAdvertisement> = None;
 
     loop {
         tokio::select! {
@@ -3004,9 +3069,27 @@ async fn run_session_loop(
                             bootstrap_complete = true;
                         }
                         if let Some(supervisor_message::Payload::ServiceAdvertisement(report)) = &msg.payload {
-                            if let Some(lease) = app_lease.claim(report.lease_sequence)
-                                && !matches!(tokio::time::timeout(Duration::from_secs(2), crate::grpc::service_advertisement::accept_lease(state, owner_guard, report, lease)).await, Ok(Ok(()))) {
-                                debug!(sandbox_id, "service installation report rejected or unavailable");
+                            if !session.advertises_services {
+                                continue;
+                            }
+                            let accepted = if last_installation.as_ref() == Some(report) {
+                                true
+                            } else {
+                                let accepted = accept_service_advertisement(
+                                    sandbox_id,
+                                    report.lease_sequence,
+                                    crate::grpc::service_advertisement::accept(state, owner_guard, report),
+                                ).await;
+                                if accepted {
+                                    last_installation = Some(report.clone());
+                                }
+                                accepted
+                            };
+                            if accepted {
+                                let ack = GatewayMessage { payload: Some(gateway_message::Payload::ServiceAdvertisementAck(
+                                    openshell_core::proto::ServiceAdvertisementAck { sequence: report.lease_sequence }
+                                )) };
+                                if tx.try_send(ack).is_err() { break; }
                             }
                             continue;
                         }
@@ -3039,14 +3122,6 @@ async fn run_session_loop(
                         break;
                     }
                 }
-            }
-            _ = app_timer.tick(), if session.advertises_services => {
-                let Ok(Ok(Some(authority))) = tokio::time::timeout(Duration::from_secs(2),
-                    crate::grpc::service_advertisement::prepare_lease(state, owner_guard)).await
-                    else { continue; };
-                let Some(lease) = app_lease.issue(authority) else { break; };
-                let message = GatewayMessage { payload: Some(gateway_message::Payload::ServiceRouteLease(lease)) };
-                if tx.try_send(message).is_err() { break; }
             }
             _ = heartbeat_timer.tick() => {
                 let hb = GatewayMessage {
@@ -3192,6 +3267,23 @@ mod tests {
     use http_body_util::{BodyExt, Empty, StreamBody};
     use std::convert::Infallible;
 
+    #[tokio::test(start_paused = true)]
+    async fn service_advertisement_failures_are_counted_at_the_gateway() {
+        let metrics = MetricsCapture::install();
+        let rejection =
+            std::future::ready(Err(Status::failed_precondition("configuration replaced")));
+        assert!(!accept_service_advertisement("sandbox", 1, rejection).await);
+        assert!(!accept_service_advertisement("sandbox", 1, std::future::pending()).await);
+        assert!(accept_service_advertisement("sandbox", 1, std::future::ready(Ok(()))).await);
+
+        for reason in ["rejected", "acceptance_timeout"] {
+            let series = format!(
+                "openshell_server_service_discovery_report_failures_total{{reason=\"{reason}\"}}"
+            );
+            assert_eq!(metrics.value(&series), Some(1));
+        }
+    }
+
     async fn state_with_sandbox(sandbox_id: &str) -> Arc<ServerState> {
         let state = crate::grpc::test_support::test_server_state().await;
         state
@@ -3234,6 +3326,45 @@ mod tests {
                 .supervisor_sessions
                 .is_current_session("sb-legacy", &accepted.session_id)
         );
+    }
+
+    #[tokio::test]
+    async fn negotiated_installation_reports_reach_a_disabled_listener() {
+        use openshell_core::proto::{SandboxServiceRoute, SupervisorServiceAdvertisement};
+
+        let state = state_with_sandbox("sb-app-disabled").await;
+        assert!(!state.config.supervisor_app_listener.enabled);
+        let mut harness = crate::grpc::test_support::connect_supervisor_stream(
+            &state,
+            "sb-app-disabled",
+            StreamFeatures::AdvertiseServices,
+        )
+        .await
+        .expect("supervisor can connect when the app listener is disabled");
+        assert!(matches!(
+            first_gateway_message(&mut harness).await.payload,
+            Some(gateway_message::Payload::SessionAccepted(_))
+        ));
+
+        for (lease_sequence, routes) in [(1, vec![SandboxServiceRoute::default()]), (2, vec![])] {
+            harness
+                .outbound
+                .send(SupervisorMessage {
+                    payload: Some(supervisor_message::Payload::ServiceAdvertisement(
+                        SupervisorServiceAdvertisement {
+                            lease_sequence,
+                            routes,
+                            ..Default::default()
+                        },
+                    )),
+                })
+                .await
+                .unwrap();
+        }
+        assert!(matches!(
+            first_gateway_message(&mut harness).await.payload,
+            Some(gateway_message::Payload::ServiceAdvertisementAck(ack)) if ack.sequence == 2
+        ));
     }
 
     #[tokio::test]
@@ -3414,6 +3545,7 @@ mod tests {
             SHUTDOWN_HANDOFF_GRACE / 5,
             finish_supervisor_session(
                 &state,
+                "default",
                 "sb-unredirected",
                 "session-unredirected",
                 SessionLoopExit::GatewayShutdown { redirected: false },
@@ -3439,6 +3571,7 @@ mod tests {
         let finish = tokio::spawn(async move {
             finish_supervisor_session(
                 &finish_state,
+                "default",
                 "sb-redirected",
                 "session-redirected",
                 SessionLoopExit::GatewayShutdown { redirected: true },
@@ -3511,6 +3644,7 @@ mod tests {
             SHUTDOWN_HANDOFF_GRACE / 5,
             finish_supervisor_session(
                 &state,
+                "default",
                 "sb-not-ready",
                 "session-not-ready",
                 SessionLoopExit::GatewayShutdown { redirected: true },
@@ -5888,6 +6022,174 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn installation_reports_are_acked_at_the_session_boundary_and_duplicates_skip_acceptance()
+    {
+        use crate::compute::MutationScope;
+        use crate::grpc::service_advertisement::{OBJECT_TYPE, test_support::installed_fixture};
+        use tokio_stream::wrappers::ReceiverStream;
+
+        let (state, mut owner, report) = installed_fixture().await;
+        let (tx, mut replies) = mpsc::channel(8);
+        let (input, messages) = mpsc::channel(8);
+        let (shutdown, shutdown_rx) = oneshot::channel();
+        state.supervisor_sessions.register_with_mode(
+            owner.sandbox_id.clone(),
+            owner.session_id.clone(),
+            tx.clone(),
+            make_shutdown(),
+            SessionMode::Poll,
+        );
+        let session = AcceptedSession {
+            state: Arc::clone(&state),
+            sandbox_id: owner.sandbox_id.clone(),
+            session_id: owner.session_id.clone(),
+            instance_id: owner.supervisor_instance_id.clone(),
+            tx,
+            supports_session_redirect: false,
+            pushes_config: false,
+            advertises_services: true,
+        };
+        let task = tokio::spawn(async move {
+            run_session_loop(
+                &session,
+                &mut ReceiverStream::new(messages),
+                shutdown_rx,
+                &mut owner,
+            )
+            .await
+        });
+        let message = |report| {
+            Ok(SupervisorMessage {
+                payload: Some(supervisor_message::Payload::ServiceAdvertisement(report)),
+            })
+        };
+        input.send(message(report.clone())).await.unwrap();
+        assert_installation_ack(&mut replies, report.lease_sequence).await;
+        let first = state
+            .store
+            .get(OBJECT_TYPE, "service-installation:sandbox")
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Acceptance must take this guard. An ACK while it is held proves the
+        // session recognizes a retransmission without redoing admission work.
+        let guard = state
+            .compute
+            .mutation_guard(MutationScope::sandbox("default", "sandbox"))
+            .await
+            .unwrap();
+        input.send(message(report.clone())).await.unwrap();
+        assert_installation_ack(&mut replies, report.lease_sequence).await;
+        assert_eq!(
+            state
+                .store
+                .get(OBJECT_TYPE, &first.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .resource_version,
+            first.resource_version
+        );
+        drop(guard);
+
+        let mut next = report;
+        next.lease_sequence += 1;
+        next.routes.clear();
+        input.send(message(next.clone())).await.unwrap();
+        assert_installation_ack(&mut replies, next.lease_sequence).await;
+        let updated = state
+            .store
+            .get(OBJECT_TYPE, &first.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.resource_version, first.resource_version + 1);
+        let installed: crate::grpc::service_advertisement::Installation =
+            serde_json::from_slice(&updated.payload).unwrap();
+        assert!(installed.routes.is_empty());
+        shutdown.send(()).unwrap();
+        task.await.unwrap();
+    }
+
+    async fn assert_installation_ack(replies: &mut mpsc::Receiver<GatewayMessage>, sequence: u64) {
+        let reply = tokio::time::timeout(Duration::from_secs(1), replies.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(reply.payload, Some(gateway_message::Payload::ServiceAdvertisementAck(ack)) if ack.sequence == sequence)
+        );
+    }
+
+    #[tokio::test]
+    async fn installation_reports_require_capability_and_only_accepted_reports_receive_an_ack() {
+        use crate::grpc::service_advertisement::{OBJECT_TYPE, test_support::installed_fixture};
+        let rejected =
+            "openshell_server_service_discovery_report_failures_total{reason=\"rejected\"}";
+        for (enabled, advertises_services) in [(false, false), (false, true), (true, true)] {
+            let (mut state, mut owner, mut report) = installed_fixture().await;
+            if !enabled {
+                Arc::get_mut(&mut state)
+                    .unwrap()
+                    .config
+                    .supervisor_app_listener
+                    .enabled = false;
+            }
+            if enabled {
+                report.service_domain = "wrong.example.com".into();
+            }
+            let (tx, mut replies) = mpsc::channel(8);
+            state.supervisor_sessions.register_with_mode(
+                owner.sandbox_id.clone(),
+                owner.session_id.clone(),
+                tx.clone(),
+                make_shutdown(),
+                SessionMode::Poll,
+            );
+            let session = AcceptedSession {
+                state: Arc::clone(&state),
+                sandbox_id: owner.sandbox_id.clone(),
+                session_id: owner.session_id.clone(),
+                instance_id: owner.supervisor_instance_id.clone(),
+                tx,
+                supports_session_redirect: false,
+                pushes_config: false,
+                advertises_services,
+            };
+            let mut withdrawal = report.clone();
+            withdrawal.lease_sequence += 1;
+            withdrawal.routes.clear();
+            let withdrawal_sequence = withdrawal.lease_sequence;
+            let mut reports = vec![report];
+            if !enabled {
+                reports.push(withdrawal);
+            }
+            let mut inbound = futures::stream::iter(reports.into_iter().map(|report| {
+                Ok(SupervisorMessage {
+                    payload: Some(supervisor_message::Payload::ServiceAdvertisement(report)),
+                })
+            }));
+            let (_shutdown, shutdown_rx) = oneshot::channel();
+            let metrics = MetricsCapture::install();
+            run_session_loop(&session, &mut inbound, shutdown_rx, &mut owner).await;
+            if !enabled && advertises_services {
+                assert_installation_ack(&mut replies, withdrawal_sequence).await;
+            }
+            assert!(replies.try_recv().is_err());
+            assert_eq!(metrics.value(rejected), advertises_services.then_some(1));
+            assert!(
+                state
+                    .store
+                    .get(OBJECT_TYPE, "service-installation:sandbox")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_session_replaced_by_a_later_term_acts_on_none_of_its_messages() {
         use futures::StreamExt as _;
 
@@ -6054,7 +6356,15 @@ mod tests {
         .expect("the next renewal finds the record taken");
         assert_eq!(exit, SessionLoopExit::Other);
         drop(session);
-        finish_supervisor_session(&state, "sb-moved", "session-replaced", exit, &owner_guard).await;
+        finish_supervisor_session(
+            &state,
+            "default",
+            "sb-moved",
+            "session-replaced",
+            exit,
+            &owner_guard,
+        )
+        .await;
 
         assert!(!state.supervisor_sessions.has_session("sb-moved"));
         let owner = owners.read("sb-moved").await.unwrap().unwrap();

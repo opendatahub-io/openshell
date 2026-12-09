@@ -9,6 +9,7 @@ mod legacy_time_wire;
 pub mod lock_order;
 mod mutation_admission;
 pub mod mutation_lock;
+pub mod object_view;
 mod postgres;
 #[cfg(test)]
 mod refresh_lock_tests;
@@ -82,6 +83,8 @@ pub enum PersistenceError {
     /// was never sent.
     #[error("database unavailable: {0}")]
     Unavailable(String),
+    #[error("object view cache budget exceeded")]
+    ViewCapacity,
 }
 
 impl PersistenceError {
@@ -205,9 +208,15 @@ pub struct MessagePage<T> {
 
 const FULL_SCAN_PAGE_SIZE: u32 = 1000;
 
-/// One conditional write of a [`Store::write_atomically`] group.
+/// One operation of a [`Store::write_atomically`] group.
 #[derive(Debug, Clone)]
 pub enum AtomicWrite {
+    /// Require the object at `expected_version` without changing it.
+    CheckVersion {
+        object_type: String,
+        id: String,
+        expected_version: u64,
+    },
     /// Insert a new object at resource version 1; the group fails when it
     /// exists (or its name is taken).
     Create {
@@ -235,7 +244,10 @@ pub enum AtomicWrite {
 impl AtomicWrite {
     fn key(&self) -> (&str, &str) {
         match self {
-            Self::Create {
+            Self::CheckVersion {
+                object_type, id, ..
+            }
+            | Self::Create {
                 object_type, id, ..
             }
             | Self::Update {
@@ -347,7 +359,7 @@ pub fn generate_name() -> String {
 /// Extracted to avoid repeating the identical decode-and-hydrate block across
 /// `get_message`, `get_message_by_name`, `list_messages`, and
 /// `list_messages_with_selector`.
-fn decode_record<T: Message + Default + SetResourceVersion + ObjectType>(
+pub fn decode_record<T: Message + Default + SetResourceVersion + ObjectType>(
     record: ObjectRecord,
 ) -> PersistenceResult<T> {
     let payload = legacy_time_wire::migrate(T::object_type(), &record.payload)?;
@@ -727,10 +739,10 @@ impl Store {
 
     /// Apply conditional writes to several objects all together or not at
     /// all, in one transaction on one connection. A create whose object or
-    /// name exists fails the group with `UniqueViolation`; an update or delete
-    /// whose object is absent or at another version fails it with `Conflict`
-    /// (with no current version). Returns each write's result in input order,
-    /// `None` for deletes.
+    /// name exists fails the group with `UniqueViolation`. A version check,
+    /// update, or delete whose object is absent or at another version fails
+    /// it with `Conflict` (with no current version). Returns each operation's
+    /// result in input order, `None` for checks and deletes.
     #[tracing::instrument(
         name = "store",
         level = "debug",

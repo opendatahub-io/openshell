@@ -13,7 +13,7 @@ workflow families:
 
 | Testing responsibility | Current CI implementation |
 |---|---|
-| Static, build, unit, component, and SDK checks | `Branch Checks` across Linux x86_64, Linux ARM64, and macOS ARM64, with additional language-specific jobs |
+| Static, build, unit, component, and SDK checks | `Branch Checks` across Linux x86_64 and Linux ARM64, with macOS ARM64 Rust checks in the merge queue and on manual runs |
 | Runtime and cross-component validation | Label-selected `Branch E2E Checks` for Docker, Podman, Kubernetes, VM, GPU, MCP, Python, and managed or standalone drivers |
 | Nix and `tmachine` validation | Release Dev builds exact-revision artifacts and test archives, then runs CLI conformance in disposable Ubuntu/Docker and Fedora/Podman guests |
 | Windows compatibility | Opt-in Windows MSVC x64 and ARM64 jobs; main and manual runs also build release binaries |
@@ -531,6 +531,9 @@ resolve to the same qualified candidate. A retry rebuilds, then publishes only w
 is missing: it keeps published Quay version tags, Helm charts, GitHub Release assets,
 and npm versions. Automatic snap publishing is disabled pending migration to
 the upcoming packages repository under `ai-openshell`.
+`sign-oci-artifacts` signs only the images and charts its own run built. If it fails, rerun the failed
+jobs of the run that published them within five days, while its image archives last, or release the next version.
+Do not rerun all jobs of a run that has published an image or chart: the rebuild can never sign what is published.
 
 Stable image builds save multi-platform OCI archives as workflow artifacts without
 pushing them. Publication copies those archives, including their attestations,
@@ -687,10 +690,7 @@ and reads the changed files through the API, so a pull request cannot edit its
 own rules.
 
 `.github/frozen-paths.toml` is the one place that lists frozen paths, each freeze
-with its own failure message. It also holds the `python-sdk` freeze, which the
-`Python SDK Freeze` job in `Branch Checks` enforces through the same script
-(`--group python-sdk`); that job has no label bypass. Edit the file as moves
-are decided.
+with its own failure message. Edit the file as moves are decided.
 
 To bypass the check for a porting or removal pull request, a maintainer applies
 the `tmp:migrate` label; the check re-runs and passes. Run it
@@ -773,11 +773,13 @@ its own stable result status.
 
 Merge-group runs use the `merge_group` event. The event is distinct from `pull_request` and `push`, and GitHub will not report required checks for queued PRs unless the workflows include it. In this repository:
 
-- `Branch Checks` runs the standard non-E2E gates on the merge-group SHA.
+- `Branch Checks` runs the standard non-E2E gates on the merge-group SHA, including macOS Rust checks. The `OpenShell / Branch Checks` status follows the workflow conclusion, so a macOS failure blocks the merge.
 - `Branch E2E Checks` does not run for merge groups. E2E suites remain opt-in on PRs. `Required CI Gates` publishes successful not-applicable statuses for both E2E contexts on merge-group events and subsequent merge-group workflow completions.
 - `Helm Lint` runs for merge groups without the PR diff optimization, because the merge-group branch is the final integration state.
 - `Trivy Changes` compares the merge-group configuration with its base and rejects new High or Critical findings.
 - `Required CI Gates` posts the same `OpenShell / ...` statuses to the merge-group SHA.
+
+For macOS-specific changes, manually dispatch `Branch Checks` on the PR branch for feedback before queueing.
 
 Maintainers should add ready PRs to the queue rather than pressing a direct merge button. GitHub removes a PR from the queue if the merge-group checks fail or time out.
 
@@ -785,9 +787,9 @@ Maintainers should add ready PRs to the queue rather than pressing a direct merg
 
 | File | Role |
 |---|---|
-| `.github/workflows/branch-checks.yml` | Required non-E2E checks. Triggers on `pull_request` and on `merge_group` for queued merges. Rust lint and tests run once with the development configuration (`--features experimental`). |
+| `.github/workflows/branch-checks.yml` | Required non-E2E checks. Rust build modes, lint, and tests run in parallel on Linux and share one Apple silicon macOS job on `merge_group` and `workflow_dispatch`. Rust workspace lint and tests use `--features experimental`. |
 | `.github/workflows/branch-e2e.yml` | Standard, Kubernetes HA, Kubernetes credential-driver, and continuity E2E. PRs use the `test:e2e`, `test:e2e-kubernetes`, and `test:e2e:continuity` labels; merge groups do not run E2E. Jobs load the images this run builds from workflow artifacts, so fork PRs need no registry write access. |
-| `.github/workflows/build-binaries-{linux,macos}.yml`, `build-vm-driver-{linux,macos}.yml` | Shared per-platform binary matrices used by branch and release workflows. Each platform is its own workflow, so a consumer depends only on the platforms it needs. The VM driver remains separate because its build consumes the runtime binaries. Its build steps stay inline rather than in a local action because release builds check out the release tag, which may predate the action. `experimental: true` selects `--features experimental` for the gateway and supervisor; Release Dev and branch E2E enable it, while prerelease and stable builds use the default of `false`. |
+| `.github/workflows/build-binaries-{linux,macos}.yml`, `build-vm-driver-{linux,macos}.yml` | Per-platform binary builds. Branch E2E uses the Linux workflows; release workflows use both platforms. The VM driver remains separate because its build consumes the runtime binaries. Its build steps stay inline rather than in a local action because release builds check out the release tag, which may predate the action. `experimental: true` selects `--features experimental` for the gateway and supervisor; Release Dev and branch E2E enable it, while prerelease and stable builds use the default of `false`. |
 | `.github/workflows/build-images.yml` | Builds multi-platform images and uploads them as OCI archives plus per-platform Docker archives for E2E. Release callers also push them; Branch E2E Checks does not. |
 | `.github/actions/load-e2e-images` | Downloads the per-platform Docker archives and loads them into Docker, Podman, or kind, so E2E jobs never pull OpenShell images from a registry. |
 | `.github/workflows/package-release-binaries.yml` | Packages raw build artifacts into release tarballs without rebuilding them. |
@@ -795,13 +797,13 @@ Maintainers should add ready PRs to the queue rather than pressing a direct merg
 | `.github/actions/setup-e2e-*` | Shared artifact, Podman, KVM, and kind setup used by the runtime lanes. |
 | `.github/workflows/helm-lint.yml` | Helm chart validation. PRs skip lint jobs unless Helm inputs changed; merge groups always validate Helm because they represent the final integration state. |
 | `.github/actions/setup-nix/action.yml` | Installs Nix and configures the OpenShell Cachix cache, using read-only cache access when no authentication token is available. |
-| `.github/actions/setup-rust/action.yml` | Restores the Rust target and registry cache. Other branches can restore only their own caches and `main`'s, so per-binary release build caches are saved only on `main`. |
+| `.github/actions/setup-rust/action.yml` | Restores the Rust target and registry cache. Other branches can restore only their own caches and `main`'s, and every branch shares the repository's 10 GB cache quota, so it saves only when a caller sets `save-cache` and the job runs on `main`. `rust-cache.yml` is the only caller that sets it. Release binary builds are not cached: their per-binary caches exceeded the quota and were evicted before the next build. |
 | `.github/workflows/rust-cache.yml` | Builds the Branch Checks test targets on each push to `main` to save the `rust-checks` cache that PRs and merge groups restore. Skips the build when the cache already matches. Also saves the mise cache that E2E jobs restore, so those jobs download mise and its tools from GitHub only when a PR changes them. |
 | `.github/workflows/required-ci-gates.yml` | Posts required PR-head and merge-group statuses for gated CI workflows, including for fork PRs. This is what branch protection and merge queue should require. |
 | `.github/workflows/review-readiness.yml` | Labels newly opened accepted-work PRs using the shared read-only acceptance library, including drafts; routes matching reviewers when a PR is ready and classified. |
 | `.github/workflows/workflow-security.yml` | Runs informational Actionlint and High-severity Zizmor reports on GitHub-hosted runners. |
 | `.github/workflows/dependency-review.yml` | Reports dependency changes when GitHub Dependency Graph is available; otherwise publishes a neutral warning. |
-| `.github/workflows/codeql.yml` | Runs nightly informational CodeQL analysis on `main` for Rust and the Python SDK and retains SARIF artifacts. |
+| `.github/workflows/codeql.yml` | Runs nightly informational CodeQL analysis on `main` for Rust, Python and JavaScript/TypeScript and retains SARIF artifacts. |
 | `.github/workflows/codex-security.yml` | Advisory scan during prerelease qualification; scans the stable-to-candidate diff and publishes train-scoped SARIF on `main`. |
 | `.github/workflows/codex-compatibility.yml` | Reviews branch and cumulative tagged-release compatibility with Codex and retains advisory findings, PR acknowledgements, and coverage; it does not gate merging or publication. |
 | `.github/workflows/trivy-changes.yml` | Blocks pull requests and merge groups that introduce new High or Critical Helm or Dockerfile misconfigurations. |
