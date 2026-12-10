@@ -29,7 +29,6 @@ jobs:
       run_integration: ${{ steps.labels.outputs.run_core_e2e }}
       run_core_e2e: ${{ steps.labels.outputs.run_core_e2e }}
       run_kubernetes_ha_e2e: ${{ steps.labels.outputs.run_kubernetes_ha_e2e }}
-      run_continuity_e2e: ${{ steps.labels.outputs.run_continuity_e2e }}
       run_any_e2e: ${{ steps.labels.outputs.run_any_e2e }}
     steps:
       - id: labels
@@ -52,19 +51,16 @@ jobs:
               fi
               run_core_e2e="$(jq -r 'index("test:e2e") != null' <<< "$LABELS_JSON")"
               run_kubernetes_ha_e2e="$(jq -r 'index("test:e2e-kubernetes") != null' <<< "$LABELS_JSON")"
-              run_continuity_e2e="$(jq -r 'index("test:e2e:continuity") != null' <<< "$LABELS_JSON")"
               ;;
             *)
               sha="$DISPATCH_SHA"
               run_core_e2e=true
               run_kubernetes_ha_e2e=false
-              run_continuity_e2e=true
               ;;
           esac
           if [ "$should_run" = false ]; then
             run_core_e2e=false
             run_kubernetes_ha_e2e=false
-            run_continuity_e2e=false
           fi
           if [ "$run_core_e2e" = "true" ] || [ "$run_kubernetes_ha_e2e" = "true" ]; then
             run_any_e2e=true
@@ -77,7 +73,6 @@ jobs:
             echo "sha=$sha"
             echo "run_core_e2e=$run_core_e2e"
             echo "run_kubernetes_ha_e2e=$run_kubernetes_ha_e2e"
-            echo "run_continuity_e2e=$run_continuity_e2e"
             echo "run_any_e2e=$run_any_e2e"
           } >> "$GITHUB_OUTPUT"
 
@@ -409,25 +404,6 @@ jobs:
     with:
       family: drivers
       prebuilt: true
-      source-sha: ${{ needs.prepare-integration.outputs.source_sha }}
-      integration-inputs-artifact-id: ${{ needs.prepare-integration.outputs.integration_inputs_artifact_id }}
-    secrets:
-      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
-
-  # Run the continuity suites (tests/suites/continuity) on tmachine: state
-  # seeded before a disruption, such as a gateway restart or an upgrade from the
-  # latest release, must survive it. The label adds to test:e2e, whose builds it
-  # reuses.
-  continuity-integration:
-    needs: [pr_metadata, prepare-integration]
-    if: needs.pr_metadata.outputs.run_integration == 'true' && needs.pr_metadata.outputs.run_continuity_e2e == 'true'
-    permissions:
-      actions: read
-      contents: read
-      packages: read
-    uses: ./.github/workflows/e2e-suites.yml
-    with:
-      family: continuity
       source-sha: ${{ needs.prepare-integration.outputs.source_sha }}
       integration-inputs-artifact-id: ${{ needs.prepare-integration.outputs.integration_inputs_artifact_id }}
     secrets:

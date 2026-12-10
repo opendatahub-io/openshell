@@ -15,137 +15,8 @@ let
   toolchainEnv = pkgs.lib.foldl' (env: toolchain: env // toolchain.env) { } (
     builtins.attrValues toolchains
   );
-
-  mkTestArchive =
-    {
-      name,
-      workspacePath,
-      manifestPath,
-      package,
-      target,
-      output,
-      features ? null,
-      filter ? "kind(test)",
-    }:
-    pkgs.writeShellApplication {
-      name = "build-${name}-test-archive";
-      runtimeInputs = [
-        pkgs.cargo-nextest
-        pkgs.coreutils
-        pkgs.findutils
-        pkgs.git
-        pkgs.gnutar
-        rustToolchain
-      ];
-      runtimeEnv = toolchainEnv;
-      text = ''
-        root=$(git rev-parse --show-toplevel)
-        manifest_path="$root/${manifestPath}"
-        workspace_root="$root/${workspacePath}"
-        output="$root/${output}"
-        bundle_dir=$(mktemp -d -p /tmp openshell-test-bundle.XXXXXX)
-        cleanup() {
-          status=$?
-          trap - EXIT
-          rm -rf -- "$bundle_dir"
-          exit "$status"
-        }
-        trap cleanup EXIT
-
-        mkdir -p "$(dirname "$output")"
-        cd "$root"
-        cargo nextest archive \
-          --manifest-path "$manifest_path" \
-          --target ${target} \
-          -p ${package} \
-          ${pkgs.lib.optionalString (features != null) "--features ${pkgs.lib.escapeShellArg features}"} \
-          -E ${pkgs.lib.escapeShellArg filter} \
-          --archive-file "$bundle_dir/tests.tar.zst"
-
-        cd "$workspace_root"
-        bundle_files=()
-        while IFS= read -r -d "" manifest; do
-          relative_path="''${manifest#./}"
-          install -D -m 0644 "$relative_path" "$bundle_dir/$relative_path"
-          bundle_files+=("$relative_path")
-        done < <(
-          find . \
-            \( -path ./.git -o -path ./.worktrees -o -path ./target \) -prune -o \
-            -type f -name Cargo.toml -print0
-        )
-
-        tar -C "$bundle_dir" -cf "$output" "''${bundle_files[@]}" tests.tar.zst
-        echo "Created nextest test bundle: $output"
-      '';
-    };
-
-  # Follow-up: binaries that do not yet run in the rootless tmachine guest. Each
-  # entry says what it needs. Entries marked "wrapper lane" still run in the
-  # wrapper-based Podman lane (`mise run e2e:podman:ci`), so they are covered
-  # there until tmachine provides what they need.
-  podmanE2eFollowUpBinaries = [ ];
-  podmanE2eArchiveFilter =
-    let
-      excludedBinaries = map (binary: "binary(=${binary})") podmanE2eFollowUpBinaries;
-    in
-    if excludedBinaries == [ ] then
-      "kind(test)"
-    else
-      "kind(test) and not (${pkgs.lib.concatStringsSep " or " excludedBinaries})";
-
-  podmanE2eCiTests = pkgs.writeShellApplication {
-    name = "generate-podman-e2e-ci-tests";
-    runtimeInputs = [
-      pkgs.cargo-nextest
-      pkgs.git
-      pkgs.jq
-      rustToolchain
-    ];
-    runtimeEnv = toolchainEnv;
-    text = ''
-      root=$(git rev-parse --show-toplevel)
-      cd "$root"
-
-      cargo nextest list \
-        --manifest-path e2e/rust/Cargo.toml \
-        --target ${muslToolchain.target} \
-        -p openshell-e2e \
-        --features e2e-podman \
-        --list-type binaries-only \
-        --message-format json \
-        | jq -r --argjson excluded ${pkgs.lib.escapeShellArg (builtins.toJSON podmanE2eFollowUpBinaries)} '
-          [
-            .["rust-binaries"]
-            | to_entries[]
-            | select(.value.kind == "test")
-            | .value["binary-name"]
-            | select(. as $name | $excluded | index($name) | not)
-          ]
-          | sort
-          | "PODMAN_CI_TESTS=(\n"
-            + (map("  " + @sh) | join("\n"))
-            + "\n)"
-        '
-    '';
-  };
-
-  podmanE2eArchive = mkTestArchive {
-    name = "podman-e2e";
-    workspacePath = "e2e/rust";
-    manifestPath = "e2e/rust/Cargo.toml";
-    package = "openshell-e2e";
-    target = muslToolchain.target;
-    output = "artifacts/test-archives/${muslToolchain.target}/openshell-podman-e2e-tests.tar";
-    features = "e2e-podman";
-    filter = podmanE2eArchiveFilter;
-  };
 in
 rec {
-  inherit
-    podmanE2eArchive
-    podmanE2eCiTests
-    ;
-
   binaries = pkgs.writeShellApplication {
     name = "build-artifacts-binaries";
     runtimeInputs = [
@@ -206,15 +77,12 @@ rec {
   testArchives = pkgs.writeShellApplication {
     name = "build-artifacts-test-archives";
     runtimeInputs = [
-      podmanE2eArchive
       pkgs.coreutils
       pkgs.git
       rustToolchain
     ];
     runtimeEnv = toolchainEnv;
     text = ''
-      build-podman-e2e-test-archive
-
       root=$(git rev-parse --show-toplevel)
       cd "$root"
       cargo build --locked --target ${muslToolchain.target} \
@@ -314,118 +182,6 @@ rec {
     '';
   };
 
-  deb = pkgs.writeShellApplication {
-    name = "build-artifacts-deb";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.dpkg
-      pkgs.git
-      pkgs.gzip
-    ];
-    text = ''
-      root=$(git rev-parse --show-toplevel)
-      cd "$root"
-
-      package_version="''${OPENSHELL_DEB_VERSION:-0.0.0-local}"
-      OPENSHELL_CLI_BINARY="$root/artifacts/binaries/${muslToolchain.target}/openshell" \
-        OPENSHELL_GATEWAY_BINARY="$root/artifacts/binaries/${gnuToolchain.target}/openshell-gateway" \
-        OPENSHELL_PROVER_BINARY="$root/artifacts/binaries/${muslToolchain.target}/openshell-prover" \
-        OPENSHELL_DEB_VERSION="$package_version" \
-        OPENSHELL_DEB_ARCH=${dockerArch} \
-        OPENSHELL_OUTPUT_DIR="$root/artifacts/packages" \
-        tasks/scripts/package-deb.sh
-      install -m 0644 "artifacts/packages/openshell_''${package_version}_${dockerArch}.deb" \
-        artifacts/packages/openshell.deb
-    '';
-  };
-
-  # Build the CLI and gateway RPMs the way .github/workflows/build-rpm.yml does:
-  # `packit build locally` with openshell.spec in the same Fedora image, packaging
-  # the binaries staged by build-artifacts-binaries. The container runs on the
-  # host's Linux architecture, so the RPMs match the tmachine guest.
-  rpm = pkgs.writeShellApplication {
-    name = "build-artifacts-rpm";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.docker-client
-      pkgs.git
-      pkgs.python3
-    ];
-    text = ''
-      root=$(git rev-parse --show-toplevel)
-      cd "$root"
-
-      # Keep in sync with the container image in .github/workflows/build-rpm.yml.
-      image=docker.io/library/fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80
-      output_dir="$root/artifacts/packages/rpm"
-      # Default to the development version that branch E2E CI computes.
-      rpm_version="''${OPENSHELL_RPM_VERSION:-$(python3 tasks/scripts/release.py get-version --dev --rpm-version)}"
-      rpm_release="''${OPENSHELL_RPM_RELEASE:-$(python3 tasks/scripts/release.py get-version --dev --rpm-release)}"
-
-      for binary in \
-        artifacts/binaries/${muslToolchain.target}/openshell \
-        artifacts/binaries/${gnuToolchain.target}/openshell-gateway \
-        artifacts/binaries/${muslToolchain.target}/openshell-prover; do
-        if [[ ! -x "$binary" ]]; then
-          echo "missing $binary; run build-artifacts-binaries first" >&2
-          exit 1
-        fi
-      done
-
-      mkdir -p "$output_dir"
-      rm -f "$output_dir"/*.rpm
-
-      # Packit archives the files git tracks, so build from a fresh repository
-      # holding the checkout's tracked and untracked, non-ignored files.
-      git ls-files -z --cached --others --exclude-standard \
-        | docker run --rm -i \
-          --platform linux/${dockerArch} \
-          --volume "$root:/repo:ro" \
-          --volume "$root/artifacts/binaries/${muslToolchain.target}/openshell:/binaries/openshell:ro" \
-          --volume "$root/artifacts/binaries/${gnuToolchain.target}/openshell-gateway:/binaries/openshell-gateway:ro" \
-          --volume "$root/artifacts/binaries/${muslToolchain.target}/openshell-prover:/binaries/openshell-prover:ro" \
-          --volume "$output_dir:/out" \
-          --volume openshell-rpm-cargo:/root/.cargo/registry \
-          --volume openshell-rpm-dnf:/var/cache/libdnf5 \
-          --env OPENSHELL_RPM_VERSION="$rpm_version" \
-          --env OPENSHELL_RPM_RELEASE="$rpm_release" \
-          --env OPENSHELL_PREBUILT_BINARIES_DIR=/binaries \
-          --env HOST_UID="$(id -u)" \
-          --env HOST_GID="$(id -g)" \
-          "$image" \
-          bash -euo pipefail -c '
-            dnf install -y --setopt=keepcache=1 \
-              packit rpm-build \
-              cargo cargo-rpm-macros git-core \
-              pandoc python3-devel systemd-rpm-macros tar
-
-            mkdir /build
-            tar -C /repo --null --files-from=- --ignore-failed-read -cf - \
-              | tar -C /build -xf -
-            cd /build
-            git init -q
-            git add -A
-            git -c user.name=local -c user.email=local@localhost \
-              commit -q -m "Local OpenShell RPM build"
-
-            packit build locally
-
-            cli_rpms=(/build/*/openshell-[0-9]*.rpm)
-            gateway_rpms=(/build/*/openshell-gateway-[0-9]*.rpm)
-            if [[ ''${#cli_rpms[@]} -ne 1 || ''${#gateway_rpms[@]} -ne 1 ]]; then
-              echo "expected exactly one CLI and one gateway RPM" >&2
-              exit 1
-            fi
-            install -m 0644 "''${cli_rpms[0]}" "''${gateway_rpms[0]}" /out/
-            install -m 0644 "''${cli_rpms[0]}" /out/openshell.rpm
-            install -m 0644 "''${gateway_rpms[0]}" /out/openshell-gateway.rpm
-            chown "$HOST_UID:$HOST_GID" /out/*.rpm
-          '
-
-      ls -l "$output_dir"
-    '';
-  };
-
   helm = pkgs.writeShellApplication {
     name = "build-artifacts-helm";
     runtimeInputs = [
@@ -446,16 +202,12 @@ rec {
     name = "build-artifacts";
     runtimeInputs = [
       binaries
-      deb
-      rpm
       testArchives
       images
       helm
     ];
     text = ''
       build-artifacts-binaries
-      build-artifacts-deb
-      build-artifacts-rpm
       build-artifacts-test-archives
       build-artifacts-images
       build-artifacts-helm

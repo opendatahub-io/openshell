@@ -24,17 +24,11 @@ pub struct Matrix {
     rows: Vec<Row>,
 }
 
-/// The settings of a tmachine installer that the workflow needs.
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-struct Installer {
-    /// The installer runs a compute driver as an external service, which needs
-    /// inputs that only some callers build.
-    external_driver: bool,
-    /// The installer upgrades from the latest release of this package, such
-    /// as `deb`, which the job downloads.
-    upgrade_package: Option<String>,
-}
+/// A tmachine installer the rows use. It has no settings yet; listing it
+/// catches a mistyped installer name before any job starts.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Installer {}
 
 /// What a row runs: the `run` flags of the same names.
 #[derive(Debug, Deserialize)]
@@ -78,8 +72,6 @@ struct Row {
 pub struct Select<'a> {
     /// Only suites whose path is this workspace or under it.
     pub family: Option<&'a str>,
-    pub external_drivers: bool,
-    pub upgrade_source: bool,
 }
 
 /// One job of the GitHub Actions matrix. The workflow passes `suite`,
@@ -96,7 +88,6 @@ pub struct Job<'a> {
     /// The prebuilt bundle artifact of the suite's workspace, without the
     /// target the workflow builds it for.
     bundle: String,
-    upgrade_package: Option<&'a str>,
 }
 
 impl Matrix {
@@ -148,14 +139,10 @@ impl Matrix {
             .iter()
             .filter_map(|row| {
                 let suite = &self.suites[&row.suite];
-                let installer = &self.installers[&row.installer];
                 let in_family = select.family.is_none_or(|family| {
                     suite.family == family || suite.family.starts_with(&format!("{family}/"))
                 });
-                let wanted = in_family
-                    && (!installer.external_driver || select.external_drivers)
-                    && (installer.upgrade_package.is_none() || select.upgrade_source);
-                wanted.then(|| Job {
+                in_family.then(|| Job {
                     suite: &row.suite,
                     family: &suite.family,
                     environment: &row.environment,
@@ -163,7 +150,6 @@ impl Matrix {
                     artifact: format!("{}-{}-{}", row.suite, row.environment, row.installer)
                         .replace('/', "-"),
                     bundle: format!("openshell-e2e-bundle-{}", suite.family.replace('/', "-")),
-                    upgrade_package: installer.upgrade_package.as_deref(),
                 })
             })
             .collect();

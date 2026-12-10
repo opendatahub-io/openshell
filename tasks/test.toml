@@ -13,7 +13,6 @@ depends = [
   "test:build-env",
   "test:postgres-runner",
   "test:e2e-image-overrides",
-  "test:packaging-assets",
   "test:qualification-summary",
   "test:codex-security-release-range",
   "test:codex-security-diagnostics",
@@ -76,12 +75,6 @@ run = "tasks/scripts/test-e2e-image-overrides.sh"
 run_windows = "echo Skipping test:e2e-image-overrides: Unix E2E wrappers do not apply on Windows."
 hide = true
 
-["test:packaging-assets"]
-description = "Run static packaging asset tests"
-run = "tasks/scripts/test-packaging-assets.sh"
-run_windows = "echo Skipping test:packaging-assets: Linux service and RPM assets do not apply on Windows."
-hide = true
-
 ["test:qualification-summary"]
 description = "Test release qualification summary generation"
 run = "tasks/scripts/test-qualification-summary.sh"
@@ -122,10 +115,6 @@ description = "Test the labeler offline"
 env.PYTHONPATH = ".agents/agents/labeler:.agents/agents/labeler/bin:tasks/scripts"
 run = "uv run --no-project python -m unittest discover -s .agents/agents/labeler/tests -p '*_test.py'"
 hide = true
-
-["e2e:test"]
-description = "Build the current checkout and run a named host or Nix test-guest E2E suite"
-run = "e2e/run.sh"
 
 ["e2e:workloads:build"]
 description = "Build local GPU workload test images and manifest"
@@ -170,8 +159,8 @@ run_windows = "echo Skipping test:postgres-runner: the Unix PostgreSQL test runn
 hide = true
 
 ["test:python-scripts"]
-description = "Test the release, RPM, E2E gateway config, and license header tooling"
-run = "uv run --no-project --with pytest --with pyyaml pytest -o \"python_files=*_test.py\" tasks/scripts/release_formula_test.py tasks/scripts/release_tooling_test.py tasks/scripts/check_proto_compatibility_test.py deploy/rpm/ e2e/configs/gateway/ scripts/update_license_headers_test.py"
+description = "Test the release, E2E gateway config, and license header tooling"
+run = "uv run --no-project --with pytest --with pyyaml pytest -o \"python_files=*_test.py\" tasks/scripts/release_formula_test.py tasks/scripts/release_tooling_test.py tasks/scripts/check_proto_compatibility_test.py e2e/configs/gateway/ scripts/update_license_headers_test.py"
 hide = true
 
 ["e2e:kubernetes"]

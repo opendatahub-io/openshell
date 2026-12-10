@@ -4,7 +4,7 @@
 # (`additional_ca_bundle`) and publish its certificate and key. Tests sign
 # certificates for the servers they start with it (TestCa::from_env in
 # tests/support/host-server). The settings go to the gateway overrides (the
-# gateway_overrides role), which the binaries, deb and rpm installers apply.
+# gateway_overrides role), which the binaries installer applies.
 ---
 - name: Additional destination CA for tests
   hosts: all

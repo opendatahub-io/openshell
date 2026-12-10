@@ -3908,51 +3908,6 @@ ssh_gateway_port = 8080
         assert!(matches!(err, ConfigFileError::Io { .. }));
     }
 
-    /// Contract test: the RPM default config template must parse against the
-    /// current schema and must pin the settings that Podman deployments require.
-    ///
-    /// This test loads `deploy/rpm/gateway.toml.default` through the same
-    /// `load()` path that the gateway uses at runtime, catching:
-    ///   - template corruption or unknown fields (`deny_unknown_fields`)
-    ///   - schema drift (version bump or field renames)
-    ///   - accidental addition of a wildcard bind-address override
-    ///   - accidental changes to the configured compute driver
-    #[test]
-    fn rpm_default_config_parses_and_has_podman_defaults() {
-        let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/rpm/gateway.toml.default");
-        let config =
-            load(&path).expect("deploy/rpm/gateway.toml.default must parse against current schema");
-        let gw = &config.openshell.gateway;
-
-        if let Some(addr) = gw.bind_address {
-            assert!(
-                !addr.ip().is_unspecified(),
-                "RPM default config must not expose the primary listener on every interface"
-            );
-        }
-
-        assert_eq!(
-            gw.compute_driver.as_deref(),
-            Some("podman"),
-            "RPM default must pin compute_driver to podman to prevent unexpected \
-             driver selection when Docker is also installed"
-        );
-
-        let podman = driver_table(
-            "podman",
-            &config.openshell.gateway,
-            config.openshell.drivers.get("podman"),
-        );
-        assert_eq!(
-            podman
-                .get("health_check_interval_secs")
-                .and_then(toml::Value::as_integer),
-            Some(10),
-            "RPM defaults must retain Podman's readiness health check"
-        );
-    }
-
     fn layered_dir(base: &str, drop_ins: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let base_path = dir.path().join("gateway.toml");

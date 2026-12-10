@@ -159,7 +159,11 @@ let
     ];
   };
   # Base environments, keyed by name: a machine and the playbooks that set up
-  # its container engine (or k3s), with the inputs they read.
+  # its container engine (or k3s), with the inputs they read. Core's own rows
+  # (tests/suites/ci-matrix.yaml) use only the k3s environments. The Docker and
+  # Podman environments, and the feature and userns environments built on
+  # them, are for ai-openshell/desktop, whose driver suites run on them with the
+  # binaries installer. Keep them while desktop does.
   bases = {
     ubuntu-docker-rootful = {
       machine = "ubuntu";
@@ -308,6 +312,13 @@ let
         inputs = { };
       }
       {
+        # Installs the gateway and CLI binaries and runs the gateway on the
+        # environment's Docker or Podman engine. ai-openshell/desktop runs its
+        # driver suites on this installer: it stages the openshell-driver-docker
+        # and openshell-driver-podman binaries it builds at the driver inputs
+        # below, and the installer puts the one for the environment's engine
+        # where the gateway launches it. It fails if that driver is missing;
+        # core builds neither, so core has no rows on this installer.
         name = "binaries";
         use_galaxy = false;
         playbooks = [
@@ -317,65 +328,8 @@ let
         inputs = {
           openshell_cli_binary = "../../artifacts/binaries/${muslTarget}/openshell";
           openshell_gateway_binary = "../../artifacts/binaries/${gnuTarget}/openshell-gateway";
-          openshell_e2e_python_image = e2ePythonImage;
-          openshell_supervisor_image = "../../artifacts/images/openshell-supervisor-tmachine.tar";
-          openshell_sandbox_image = "../../artifacts/images/openshell-sandbox-tmachine.tar";
-        };
-      }
-      {
-        name = "deb";
-        use_galaxy = false;
-        playbooks = [
-          "ansible/playbooks/openshell-deb.yaml"
-        ];
-        inputs = {
-          openshell_deb = "../../artifacts/packages/openshell.deb";
-          openshell_e2e_python_image = e2ePythonImage;
-          openshell_supervisor_image = "../../artifacts/images/openshell-supervisor-tmachine.tar";
-          openshell_sandbox_image = "../../artifacts/images/openshell-sandbox-tmachine.tar";
-        };
-      }
-      {
-        # Installs the latest published release, as the baseline of an upgrade
-        # test, and stages the candidate under /var/lib/openshell-qualification
-        # for the `upgrade` disruption to install.
-        name = "deb-upgrade-source";
-        use_galaxy = false;
-        playbooks = [ "ansible/playbooks/openshell-deb-upgrade-source.yaml" ];
-        inputs = {
-          openshell_deb = "../../artifacts/upgrade/deb/source/openshell.deb";
-          openshell_supervisor_image = "../../artifacts/upgrade/source-images/openshell-supervisor-tmachine.tar";
-          openshell_sandbox_image = "../../artifacts/upgrade/source-images/openshell-sandbox-tmachine.tar";
-          openshell_e2e_python_image = e2ePythonImage;
-          openshell_candidate_deb = "../../artifacts/packages/openshell.deb";
-          openshell_candidate_supervisor_image = "../../artifacts/images/openshell-supervisor-tmachine.tar";
-          openshell_candidate_sandbox_image = "../../artifacts/images/openshell-sandbox-tmachine.tar";
-        };
-      }
-      {
-        # The deb-upgrade-source installer for the rpm packages.
-        name = "rpm-upgrade-source";
-        use_galaxy = false;
-        playbooks = [ "ansible/playbooks/openshell-rpm-upgrade-source.yaml" ];
-        inputs = {
-          openshell_rpm = "../../artifacts/upgrade/rpm/source/openshell.rpm";
-          openshell_gateway_rpm = "../../artifacts/upgrade/rpm/source/openshell-gateway.rpm";
-          openshell_supervisor_image = "../../artifacts/upgrade/source-images/openshell-supervisor-tmachine.tar";
-          openshell_sandbox_image = "../../artifacts/upgrade/source-images/openshell-sandbox-tmachine.tar";
-          openshell_e2e_python_image = e2ePythonImage;
-          openshell_candidate_rpm = "../../artifacts/packages/rpm/openshell.rpm";
-          openshell_candidate_gateway_rpm = "../../artifacts/packages/rpm/openshell-gateway.rpm";
-          openshell_candidate_supervisor_image = "../../artifacts/images/openshell-supervisor-tmachine.tar";
-          openshell_candidate_sandbox_image = "../../artifacts/images/openshell-sandbox-tmachine.tar";
-        };
-      }
-      {
-        name = "rpm";
-        use_galaxy = false;
-        playbooks = [ "ansible/playbooks/openshell-rpm.yaml" ];
-        inputs = {
-          openshell_rpm = "../../artifacts/packages/rpm/openshell.rpm";
-          openshell_gateway_rpm = "../../artifacts/packages/rpm/openshell-gateway.rpm";
+          openshell_driver_docker_binary = "../../artifacts/drivers/${gnuTarget}/openshell-driver-docker";
+          openshell_driver_podman_binary = "../../artifacts/drivers/${gnuTarget}/openshell-driver-podman";
           openshell_e2e_python_image = e2ePythonImage;
           openshell_supervisor_image = "../../artifacts/images/openshell-supervisor-tmachine.tar";
           openshell_sandbox_image = "../../artifacts/images/openshell-sandbox-tmachine.tar";
@@ -389,14 +343,6 @@ let
         playbooks = [ "ansible/playbooks/shell.yaml" ];
         inputs = { };
         interactive = true;
-      }
-      {
-        name = "e2e-podman";
-        playbooks = [ "ansible/playbooks/drivers/podman/e2e.yaml" ];
-        inputs = {
-          openshell_podman_e2e_test_bundle = "../../artifacts/test-archives/${muslTarget}/openshell-podman-e2e-tests.tar";
-          openshell_podman_e2e_workload_image = e2ePythonImage;
-        };
       }
     ];
   };
@@ -418,8 +364,8 @@ let
   };
 
   # Runs a test family in a tmachine environment with tests/runner
-  # (`nix run .#openshell-test-runner -- run --environment ubuntu-docker-rootful
-  # --installer deb --family conformance`). It cross-builds guest test bundles
+  # (`nix run .#openshell-test-runner -- run --environment ubuntu-k3s
+  # --installer k3s --family conformance`). It cross-builds guest test bundles
   # and drives tmachine sessions, so it needs the toolchains and the VM tools.
   testRunner = pkgs.writeShellApplication {
     name = "openshell-test-runner";

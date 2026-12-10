@@ -61,7 +61,7 @@ OPENSHELL_BIN="$PWD/target/debug/openshell" \
 mise run e2e:cedar
 ```
 
-The suite is separate from `mise run e2e`. CI covers Cedar through the normal
+The suite is separate from the other e2e tasks. CI covers Cedar through the normal
 Rust lint and test runs. The selected gateway must use a sandbox image that
 provides `curl`, `python3`, and the `/sandbox`, `/opt`, and `/srv` directories.
 

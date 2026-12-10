@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Add gateway settings to /etc/openshell-test/gateway-overrides.d/<name>.toml,
-# which the `binaries`, `deb` and `rpm` installers install as `gateway.d`
-# drop-in configs next to the gateway's configuration
+# which the `binaries` installer installs as `gateway.d` drop-in configs next to the gateway's configuration
 # (openshell_gateway/tasks/merge-settings.yaml; k3s installers ignore it).
 #
 # Inputs:

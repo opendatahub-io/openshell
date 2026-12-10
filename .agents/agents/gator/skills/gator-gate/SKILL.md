@@ -1028,7 +1028,7 @@ Add `test:e2e-kubernetes` for gateway high availability. It runs only the HA sui
 
 Apply `test:windows` whenever a PR affects Windows support. This includes Windows or MSVC CI and `mise` tasks, Windows lock-file platform entries, the MXC driver, and `cfg(windows)` implementations or tests in otherwise cross-platform crates. Apply it alongside any applicable E2E label; it is not a substitute for runtime coverage.
 
-Applying `test:e2e`, `test:e2e-kubernetes`, `test:e2e:continuity`, or `test:windows` starts the matching workflow. For a PR from an outside contributor, each run waits until a maintainer approves it in the Actions tab. If approval is required but unauthorized or refused by the guarded helper, record `test_dispatch_required` and the exact human action. Continue any due code review before returning a blocked result. Do not defer reviewing new commits until workflow approval clears.
+Applying `test:e2e`, `test:e2e-kubernetes`, or `test:windows` starts the matching workflow. For a PR from an outside contributor, each run waits until a maintainer approves it in the Actions tab. If approval is required but unauthorized or refused by the guarded helper, record `test_dispatch_required` and the exact human action. Continue any due code review before returning a blocked result. Do not defer reviewing new commits until workflow approval clears.
 
 `/ok to test` comments and copy-pr mirror checks are obsolete. With explicit
 operator authorization, approve a pending run using:

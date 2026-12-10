@@ -29,7 +29,7 @@ cat > "$tmp/review-threads.json" <<'JSON'
               "id": "resolved-gator-thread",
               "isResolved": true,
               "isOutdated": false,
-              "path": "tasks/scripts/package-deb.sh",
+              "path": "tasks/scripts/release.py",
               "line": 170,
               "resolvedBy": {
                 "login": "drew"

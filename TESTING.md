@@ -4,7 +4,7 @@
 
 ```bash
 mise run test          # Rust unit tests and Python script tests
-mise run e2e           # End-to-end tests (starts a Docker-backed gateway)
+mise run e2e:kubernetes  # End-to-end tests against a Helm-deployed gateway
 mise run ci            # Everything: lint, compile checks, and tests
 ```
 
@@ -63,16 +63,19 @@ On a host with virtualization support, build the installer inputs once with
 
 ```shell
 nix run .#openshell-test-runner -- run \
-  --environment ubuntu-docker-rootful-keycloak --installer binaries \
-  --family features --package keycloak-provider-refresh
+  --environment ubuntu-k3s --installer k3s \
+  --family features --package host-gateway
 ```
 
 To run a suite with the settings CI uses, name it in the CI matrix instead:
 
 ```shell
 nix run .#openshell-test-runner -- run --matrix tests/suites/ci-matrix.yaml \
-  --suite features/cdi --environment ubuntu-docker-rootful-cdi --installer binaries
+  --suite features/host-gateway --environment ubuntu-k3s --installer k3s
 ```
+
+Docker and Podman environments also need a staged compute driver; see
+[Docker and Podman environments](#docker-and-podman-environments).
 
 Results and logs go to `artifacts/test-results/` by default. See
 [Running suites in a tmachine environment](#running-suites-in-a-tmachine-environment-testsrunner)
@@ -194,26 +197,15 @@ Use a checkout with LF text files when running Unix-shell fixture checks.
 
 Tests for the repository's Python scripts use the `*_test.py` suffix and live
 next to the script they test. `mise run test:python-scripts` runs the release,
-RPM, E2E gateway config, and license header script tests; other script tests
+E2E gateway config, and license header script tests; other script tests
 have their own `test:*` tasks in `tasks/test.toml`.
 
 ## E2E Tests
 
-E2E tests run against a live gateway. By default, `mise run e2e` starts an
-ephemeral standalone gateway with the Docker compute driver, runs the suite,
-and cleans it up afterward. To run the suite against an existing plaintext
-gateway, set `OPENSHELL_GATEWAY_ENDPOINT`:
-
-```bash
-OPENSHELL_GATEWAY_ENDPOINT=http://127.0.0.1:18080 mise run e2e
-```
-
-Raw endpoint mode is HTTP-only. Use a named gateway config when a gateway
-requires mTLS.
-
-`mise run test:gateway-config` validates generated gateway TOML without a live
-runtime. It covers the current schema and the Podman in-tree versus external
-driver configuration boundary.
+E2E tests run against a live gateway. The testkit suites run in tmachine
+environments (see [Running suites in a tmachine environment](#running-suites-in-a-tmachine-environment-testsrunner)),
+and `mise run e2e:kubernetes` runs the `e2e/rust` suite against a
+Helm-deployed gateway (see [Kubernetes E2E](#kubernetes-e2e-e2eruste2e-kubernetessh)).
 
 ### testkit (`tests/testkit/`)
 
@@ -283,7 +275,7 @@ is that name or lies under it.
 
 ```shell
 nix run .#openshell-test-runner -- run \
-  --environment ubuntu-docker-rootful --installer binaries \
+  --environment ubuntu-k3s --installer k3s \
   --family conformance --package conformance
 ```
 
@@ -323,8 +315,18 @@ it instead of building one. `--package` then selects the tests to run from the
 bundle, which must hold those packages. Branch E2E builds the `features`
 bundle once and passes it to their rows this way. Two runs on one host
 need different `TMACHINE_SSH_PORT` values (default 2222). The installer
-inputs, such as the Debian package and the images, come from `artifacts/`,
+inputs, such as the binaries and the images, come from `artifacts/`,
 built by `nix run .#build-artifacts` or downloaded by CI.
+
+#### Docker and Podman environments
+
+Core builds no Docker or Podman compute driver. The `binaries` installer
+installs the driver for the environment's engine from
+`artifacts/drivers/<target>/openshell-driver-docker` or
+`openshell-driver-podman` (for example `x86_64-unknown-linux-gnu`) and fails if
+it is missing, so to run a suite in a Docker or Podman environment, put a
+driver built in `ai-openshell/desktop` there first. Core's own CI rows use only
+the k3s environments.
 
 A flaky or broken test is marked `#[ignore = "<issue link>"]`, which takes it
 out of every environment until it's fixed.
@@ -361,8 +363,7 @@ suite, with a name that says what the suite tests.
    a row for each environment it runs in.
 
 If the feature only needs the gateway, run the suite in an existing
-environment such as `ubuntu-docker-rootful`, and skip the rest of this
-section.
+environment such as `ubuntu-k3s`, and skip the rest of this section.
 
 **Suites that need a service.** A feature that needs something besides the
 gateway, such as an OIDC issuer, runs in a tmachine environment that provides
@@ -394,7 +395,8 @@ service.
   the [environment contract](tests/support/README.md#environment-contract).
 
 The Keycloak fixture is `tests/support/keycloak`. Run the suite that uses it
-with:
+with the following, after staging the Docker driver (see
+[Docker and Podman environments](#docker-and-podman-environments)):
 
 ```shell
 nix run .#openshell-test-runner -- run \
@@ -402,14 +404,10 @@ nix run .#openshell-test-runner -- run \
   --family features --package keycloak-provider-refresh
 ```
 
-The `oidc-auth` suite runs in `ubuntu-docker-rootful-oidc`, which adds a gateway
-that trusts the Keycloak realm and gives testkit an operator client certificate:
-
-```shell
-nix run .#openshell-test-runner -- run \
-  --environment ubuntu-docker-rootful-oidc --installer deb \
-  --family features --package oidc-auth
-```
+The `oidc-auth` suite needs `ubuntu-docker-rootful-oidc`, which adds a gateway
+that trusts the Keycloak realm and gives testkit an operator client certificate.
+Its setup configures the gateway's systemd user unit with mTLS, and no installer
+in core runs that unit, so the suite has no environment that can run it.
 
 A suite that needs setup beyond a container engine runs in a feature
 environment, named `<base>-<feature>`, such as `ubuntu-docker-rootful-keycloak`
@@ -445,30 +443,15 @@ leaves it in place. `verify` adopts it and checks it, then does something new.
 disruption in the guest, waits for the gateway, and runs the `verify` tests.
 Scenarios run under every disruption. The installer provides each disruption as an
 executable in `/var/lib/openshell-qualification/disruptions/<name>`, because how to
-restart or upgrade OpenShell depends on how it is installed. The runner stops
-before seeding if the installer doesn't provide the one you ask for.
+restart OpenShell depends on how it is installed. The runner stops
+before seeding if the installer doesn't provide the one you ask for. Only the
+`binaries` installer provides `gateway-restart`, so this needs a staged driver
+(see [Docker and Podman environments](#docker-and-podman-environments)):
 
 ```shell
 nix run .#openshell-test-runner -- run \
   --environment ubuntu-docker-rootful --installer binaries \
   --family continuity --disruption gateway-restart
-```
-
-The `upgrade` disruption installs the candidate over a released package. Use the
-`deb-upgrade-source` installer, or `rpm-upgrade-source` on `fedora-podman-rootless` or
-`fedora-podman-rootful`, which installs the latest release as the baseline.
-The candidate is this checkout's `nix run .#build-artifacts` output, which CI also
-builds. CI downloads the baseline; locally, put the release's Debian package at
-`artifacts/upgrade/deb/source/openshell.deb` and its sandbox and supervisor images,
-saved with `docker save`, at
-`artifacts/upgrade/source-images/openshell-{sandbox,supervisor}-tmachine.tar`. For
-`rpm-upgrade-source`, the packages go at `artifacts/upgrade/rpm/source/openshell.rpm`
-and `artifacts/upgrade/rpm/source/openshell-gateway.rpm`.
-
-```shell
-nix run .#openshell-test-runner -- run \
-  --environment ubuntu-docker-rootful --installer deb-upgrade-source \
-  --family continuity --disruption upgrade
 ```
 
 ### E2E Python image (`tests/workload/`)
@@ -586,48 +569,6 @@ cleanup.
 The `nix run` commands below need the local Nix setup in
 [CONTRIBUTING.md](CONTRIBUTING.md#nix-setup).
 
-`nix run .#build-artifacts` also builds
-`artifacts/packages/openshell.deb` for tmachine's `deb` installer, targeting the
-host's Linux architecture (`arm64` or `amd64`). Set `OPENSHELL_DEB_VERSION` to
-override the default package version, `0.0.0-local`.
-
-It also builds `artifacts/packages/rpm/openshell.rpm` and
-`artifacts/packages/rpm/openshell-gateway.rpm` for tmachine's `rpm` installer.
-The RPM step runs `packit build locally` with `openshell.spec` in the Fedora
-container that CI uses, so it needs a Docker daemon that runs Linux containers
-for the host's architecture (`aarch64` or `x86_64`), such as Docker Desktop on
-macOS. The package version defaults to the development version that branch CI
-computes; set `OPENSHELL_RPM_VERSION` and `OPENSHELL_RPM_RELEASE` to override
-it. After `nix run .#build-artifacts-binaries`, `nix run .#build-artifacts-rpm`
-rebuilds only the RPMs. Run conformance against the installed RPMs:
-
-```shell
-nix run .#build-artifacts
-nix run .#openshell-test-runner -- run \
-  --environment fedora-podman-rootful --installer rpm \
-  --family conformance --package conformance
-```
-
-Run the portable subset in a disposable rootless Podman guest:
-
-```shell
-nix run .#build-artifacts
-nix run .#tmachine -- test fedora-podman-rootless rpm e2e-podman
-```
-
-Print the exact tmachine archive selection as a shell `PODMAN_CI_TESTS` array:
-
-```shell
-nix run .#generate-podman-e2e-ci-tests
-```
-
-The `e2e-podman` testsuite runs a nextest archive built with the corresponding
-Rust feature and preloads its Python workload image into the rootless Podman
-store. The E2E archive excludes binaries that still depend on wrapper-owned
-gateway controls, SPIFFE fixtures, or other guest setup. `tests/tmachine/artifacts.nix` keeps the follow-up exclusions explicit and uses
-the same filter for the generated inventory, so excluded binaries cannot appear
-as false passes or silently re-enter the archive.
-
 Driver suites live in `tests/suites/drivers/<driver>`, with the package named
 after the driver. Each driver suite is its own workspace with its own lockfile,
 so a change to one driver's tests or dependencies doesn't touch another's. Add
@@ -694,23 +635,17 @@ lexical order (including different keys within the same table). The base file
 is never edited:
 
 - `binaries` installs them beside the `/etc/openshell/gateway.toml` it generates.
-- `deb` and `rpm` install them beside the service user's
-  `~/.config/openshell/gateway.toml`, the file the packaged service reads. The
-  rpm still seeds that file from
-  `/usr/share/openshell-gateway/gateway.toml.default` on first start. A package
-  with no default runs on the drop-in configs alone. An environment with no
-  overrides leaves the packaged configuration untouched.
 - `k3s` installers ignore the directory.
 
 A key in the drop-in config replaces the same key in the base file's table, or is
 added to it, and a table the base lacks is added. Arrays replace the base
-array. A drop-in config can't remove a key. Settings that the packaged service reads
-from `gateway.env` instead of the TOML are not covered.
+array. A drop-in config can't remove a key.
 
 The `oci-image` feature suite (`tests/suites/features/oci-image`) checks OCI
 image identity and working-directory behavior shared by the Docker and Podman
-drivers against the installed gateway on Ubuntu and Fedora.
-CI runs it on Docker rootful, Podman rootful, and Podman rootless guests:
+drivers against the installed gateway on Ubuntu and Fedora. It needs a Docker
+or Podman driver, so core's CI has no row for it. Stage one first (see
+[Docker and Podman environments](#docker-and-podman-environments)):
 
 ```shell
 nix run .#openshell-test-runner -- run \
@@ -720,8 +655,8 @@ nix run .#openshell-test-runner -- run \
 
 The `host-gateway` feature suite (`tests/suites/features/host-gateway`) checks
 that a sandbox from the Python test image reaches a server the test runs on the
-host through `host.openshell.internal`. CI runs it on Docker rootful, Podman
-rootful and rootless, and the `k3s` and `k3s-ha` installers. The tests run on
+host through `host.openshell.internal`. CI runs it on the `k3s` and `k3s-ha`
+installers. The tests run on
 the K3s node, so the K3s installers set the chart's `server.hostGatewayIP` to
 the node's address.
 
@@ -731,8 +666,8 @@ with or without `allowed_ips`. The test reaches a host server by
 `host.openshell.internal`, then uses the address that request arrived at, or
 the host's outbound address when it arrived on loopback from a host-network
 supervisor. The address must be one the supervisor lets an IP literal reach.
-Rootless Podman's is link-local and always blocked, so CI runs the suite on
-Docker rootful, Podman rootful, and the `k3s` and `k3s-ha` installers.
+Rootless Podman's is link-local and always blocked. CI runs the suite on the
+`k3s` and `k3s-ha` installers.
 
 The `policy-dns-ipv6` feature suite (`tests/suites/features/policy-dns-ipv6`)
 checks that policy DNS answers AAAA queries with a synthetic address that
@@ -745,28 +680,21 @@ The `connect-ssh-supervision` feature suite
 (`tests/suites/features/connect-ssh-supervision`) checks how `sandbox connect`
 supervises its `ssh` process: it reconnects after losing the SSH transport and
 forwards a SIGTERM to `ssh`. The tests find those processes in `/proc`, so they
-need a Linux test host. CI runs them on Docker rootful.
+need a Linux test host. Core's CI has no row for them.
 
 The `gateway-mtls` feature suite (`tests/suites/features/gateway-mtls`) checks
 an mTLS gateway's user boundary: a client certificate from the gateway's CA
 authenticates a user, a CA-only client reaches only Health, and a foreign
-certificate or plaintext connection is refused. It needs the packaged,
-mTLS-enabled gateway, so CI doesn't run it while it builds no packages. Run it
-locally against the `deb` gateway on Docker rootful:
-
-```shell
-nix run .#openshell-test-runner -- run \
-  --environment ubuntu-docker-rootful --installer deb \
-  --family features --package gateway-mtls
-```
+certificate or plaintext connection is refused. It needs a gateway registered
+with mTLS. No installer in core runs one, so run it against your own mTLS
+gateway (see [Running against a gateway](tests/testkit/README.md#running-against-a-gateway)).
 
 The `service-exposure` feature suite (`tests/suites/features/service-exposure`)
 exposes a service in a sandbox and checks how the gateway forwards the client's
 `Authorization` header. The test sends requests to the gateway's endpoint with
 the service URL's host as the Host header, so the test machine doesn't resolve
-service hosts. CI runs it on Docker rootful and Podman rootful and rootless. The
-Helm chart turns gateway service routing off, so the K3s installers have no
-service URLs.
+service hosts. The Helm chart turns gateway service routing off, so the K3s
+installers have no service URLs and core's CI has no row for it.
 
 ### Kubernetes E2E (`e2e/rust/e2e-kubernetes.sh`)
 
@@ -951,19 +879,12 @@ Run a single test directly with cargo:
 cargo test --manifest-path e2e/rust/Cargo.toml --features e2e --test sync
 ```
 
-Run a single Docker-only test directly with cargo:
-
-```shell
-cargo test --manifest-path e2e/rust/Cargo.toml --features e2e-docker --test provider_readiness
-```
-
 The harness (`e2e/rust/src/harness/`) provides:
 
 | Module | Purpose |
 |---|---|
 | `binary` | Builds and resolves the `openshell` binary from the workspace |
 | `container` | Container-engine selection and support containers for proxy tests |
-| `gateway` | Managed gateway restart controls for gateway-owned e2e runs |
 | `sandbox` | `SandboxGuard` RAII type — creates sandboxes and deletes them on drop |
 | `output` | ANSI stripping and field extraction from CLI output |
 | `port` | `wait_for_port()` and `find_free_port()` for TCP testing |
@@ -974,6 +895,6 @@ The harness (`e2e/rust/src/harness/`) provides:
 |---|---|
 | `OPENSHELL_GATEWAY` | Override active gateway name for E2E tests |
 | `OPENSHELL_GATEWAY_ENDPOINT` | Run E2E tests against an existing plaintext HTTP gateway endpoint |
-| `OPENSHELL_E2E_DRIVER` | Driver name exported by the e2e gateway wrapper (`docker`, `podman`, or `vm`) |
+| `OPENSHELL_E2E_DRIVER` | Driver name exported by the e2e gateway wrapper (`kubernetes`) |
 | `OPENSHELL_E2E_KUBE_CONTEXT` | kubectl context for Kubernetes e2e (skips ephemeral k3d) |
 | `OPENSHELL_E2E_KUBE_TEST` | Scope Kubernetes e2e to a single test by name |

@@ -47,7 +47,6 @@ WORKFLOWS: list[str] = [
     "ci-image.yml",
     "docker-build.yml",
     "package-release-binaries.yml",
-    "release-canary.yml",
     "release-dev.yml",
     "release-prerelease.yml",
     "release.yml",

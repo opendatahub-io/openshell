@@ -30,8 +30,6 @@ on:
     secrets:
       BUF_TOKEN:
         required: false
-      SNAPCRAFT_STORE_CREDENTIALS:
-        required: false
 
 permissions:
   contents: read

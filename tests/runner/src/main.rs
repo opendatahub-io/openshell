@@ -67,10 +67,10 @@ struct BuildArgs {
 
 #[derive(Args)]
 struct RunArgs {
-    /// The tmachine environment to boot, e.g. `ubuntu-docker-rootful`.
+    /// The tmachine environment to boot, e.g. `ubuntu-k3s`.
     #[arg(long)]
     environment: String,
-    /// The tmachine installer that installs OpenShell, e.g. `deb`.
+    /// The tmachine installer that installs OpenShell, e.g. `k3s`.
     #[arg(long)]
     installer: String,
     /// Run `--suite` from this matrix file, such as
@@ -121,8 +121,8 @@ struct RunArgs {
         value_parser = clap::value_parser!(u64).range(1..execute::RUN_TIMEOUT.as_secs())
     )]
     test_timeout: Option<u64>,
-    /// The gateway name the installer registers with the CLI. The packaged
-    /// installers register `openshell`.
+    /// The gateway name the installer registers with the CLI. The k3s and
+    /// `binaries` installers register `openshell`.
     #[arg(long, default_value = "openshell")]
     gateway: String,
     /// For a continuity family: run each scenario's `seed` test, apply this
@@ -153,12 +153,6 @@ struct MatrixArgs {
     /// `drivers` for `drivers/kubernetes`.
     #[arg(long)]
     family: Option<String>,
-    /// Include the rows whose installer runs an external compute driver.
-    #[arg(long)]
-    external_drivers: bool,
-    /// Include the rows whose installer upgrades from a released package.
-    #[arg(long)]
-    upgrade_source: bool,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -204,8 +198,6 @@ fn print_matrix(args: &MatrixArgs) -> Result<ExitCode> {
     check_suites(&matrix)?;
     let select = matrix::Select {
         family: args.family.as_deref(),
-        external_drivers: args.external_drivers,
-        upgrade_source: args.upgrade_source,
     };
     let jobs = matrix.jobs(&select)?;
     println!("{}", serde_json::json!({ "include": jobs }));
