@@ -1602,6 +1602,8 @@ The gateway runs as a Pod and creates paired workload and supervisor Pods in ano
 
 On IPv6 clusters, set the Helm values `gateway.listenAddress` and `supervisor.listenAddress` to `::`.
 
+Kubernetes sandboxes store the `seed-private-workspace` init command so the `workspace-init` container creates a `0700` `/sandbox` directory owned by the sandbox user. Earlier `openshell-sandbox` runtime images do not recognize `seed-private-workspace`, so upgrade `sandbox_runtime_image` with or before the gateway, and delete and recreate sandboxes created after the upgrade if you roll back to an earlier release.
+
 ```toml
 [openshell]
 version = 2
