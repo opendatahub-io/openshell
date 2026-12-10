@@ -124,7 +124,8 @@ The shared phase excludes that prefix through `excluded_odh_filters`, so the
 managed-only scenarios do not appear as passes without running isolation checks.
 The validated prefix exclusions apply after all test selections are combined.
 Image provenance runs once in each nextest-backed tier's shared phase. Smoke
-and Tier 1/3 use only shared mode. Add Rust scenarios by creating a `.rs` file
+and Tier 1 use only shared mode. Tier 3 adds an HA gateway failover phase.
+ Add Rust scenarios by creating a `.rs` file
 under the tier's directory and declaring it with a `mod` line in that tier's
 `mod.rs`; add its selector to the corresponding tier table or mode extension.
 
