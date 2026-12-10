@@ -23,12 +23,12 @@ artifacts:
     checksum: "sha256:7c75698fc4fcc6cd3c26da2022a38555771300378b96ff78ebd77fa97e374b51"
     filename: openshift-client-linux-arm64-rhel9-4.22.24.tar.gz
 
-  - download_url: https://get.helm.sh/helm-v4.3.2-linux-amd64.tar.gz
-    checksum: "sha256:d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983"
-    filename: helm-v4.3.2-linux-amd64.tar.gz
-  - download_url: https://get.helm.sh/helm-v4.3.2-linux-arm64.tar.gz
-    checksum: "sha256:df31cb61680ef728f82c770e5280dd565617bee6b039d37e85c677288be4bbb0"
-    filename: helm-v4.3.2-linux-arm64.tar.gz
+  - download_url: https://get.helm.sh/helm-v4.3.3-linux-amd64.tar.gz
+    checksum: "sha256:6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656"
+    filename: helm-v4.3.3-linux-amd64.tar.gz
+  - download_url: https://get.helm.sh/helm-v4.3.3-linux-arm64.tar.gz
+    checksum: "sha256:4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637"
+    filename: helm-v4.3.3-linux-arm64.tar.gz
 
   - download_url: 
       https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz
