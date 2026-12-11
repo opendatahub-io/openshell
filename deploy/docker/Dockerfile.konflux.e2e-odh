@@ -24,7 +24,7 @@ ARG HELM_VERSION=4.3.2
 # renovate: datasource=github-releases depName=nextest-rs/nextest extractVersion=^cargo-nextest-(?<version>.+)$
 ARG NEXTEST_VERSION=0.9.152
 # renovate: datasource=github-releases depName=astral-sh/uv
-ARG UV_VERSION=0.13.12
+ARG UV_VERSION=0.13.13
 
 FROM registry.redhat.io/rust-builder-image/rust-rhel9:1.100.0@sha256:95b6b76a3c7d6f830a11c6ccc14cdb088c554e6b263e75110e90f70aee7d76df AS builder
 
