@@ -62,6 +62,7 @@ suites:
 rows:
   # Kubernetes (k3s).
   - { suite: conformance,                        environment: ubuntu-k3s,                                  installer: k3s }
+  - { suite: continuity/gateway-restart,         environment: ubuntu-k3s,                                  installer: k3s }
   - { suite: drivers/kubernetes/runtime,         environment: ubuntu-k3s,                                  installer: k3s }
   - { suite: features/host-gateway,              environment: ubuntu-k3s,                                  installer: k3s }
   - { suite: features/resource-limits,           environment: ubuntu-k3s,                                  installer: k3s }
@@ -69,6 +70,7 @@ rows:
   - { suite: drivers/kubernetes/credential-drivers, environment: ubuntu-k3s,                               installer: k3s-credentials-secrets }
   - { suite: drivers/kubernetes/credential-drivers, environment: ubuntu-k3s,                               installer: k3s-credentials-vault }
   - { suite: conformance,                        environment: ubuntu-k3s,                                  installer: k3s-ha }
+  - { suite: continuity/gateway-restart,         environment: ubuntu-k3s,                                  installer: k3s-ha }
   - { suite: drivers/kubernetes/runtime,         environment: ubuntu-k3s,                                  installer: k3s-ha }
   - { suite: features/host-gateway,              environment: ubuntu-k3s,                                  installer: k3s-ha }
   - { suite: features/routable-host-ip,          environment: ubuntu-k3s,                                  installer: k3s-ha }

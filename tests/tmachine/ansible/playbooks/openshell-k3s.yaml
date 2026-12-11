@@ -206,6 +206,51 @@
       environment:
         KUBECONFIG: /etc/rancher/k3s/k3s.yaml
 
+    # The chart runs the gateway as a StatefulSet, or as a Deployment when
+    # workload.kind is deployment (k3s-ha).
+    - name: Discover the gateway workload
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - --request-timeout=10s
+          - --namespace
+          - openshell
+          - get
+          - deployment/openshell
+          - statefulset/openshell
+          - --ignore-not-found
+          - --output=name
+      register: k3s_gateway_workload
+      changed_when: false
+      failed_when: k3s_gateway_workload.rc != 0 or k3s_gateway_workload.stdout_lines | length != 1
+
+    # The runner's continuity disruptions run the executables staged here as
+    # the login user. Tests reach the gateway through its Service, which keeps
+    # its address across the restart. The runner waits for the gateway to be
+    # ready afterwards, but until the rollout finishes an old pod can still
+    # answer, so wait for it here.
+    - name: Create disruptions directory
+      ansible.builtin.file:
+        path: /var/lib/openshell-qualification/disruptions
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Stage the gateway-restart disruption
+      ansible.builtin.copy:
+        content: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          kubectl=(sudo -n /usr/local/bin/k3s kubectl --namespace openshell)
+          "${kubectl[@]}" rollout restart {{ k3s_gateway_workload.stdout | trim }}
+          "${kubectl[@]}" rollout status {{ k3s_gateway_workload.stdout | trim }} --timeout=5m
+        dest: /var/lib/openshell-qualification/disruptions/gateway-restart
+        owner: root
+        group: root
+        mode: "0755"
+
     # The Kubernetes driver suite inspects the objects the driver keeps for
     # its sandboxes. See tests/support/kube. test-env.yaml creates
     # /etc/openshell-test, so publish before copying the kubeconfig there.

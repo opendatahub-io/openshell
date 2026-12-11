@@ -444,13 +444,13 @@ disruption in the guest, waits for the gateway, and runs the `verify` tests.
 Scenarios run under every disruption. The installer provides each disruption as an
 executable in `/var/lib/openshell-qualification/disruptions/<name>`, because how to
 restart OpenShell depends on how it is installed. The runner stops
-before seeding if the installer doesn't provide the one you ask for. Only the
-`binaries` installer provides `gateway-restart`, so this needs a staged driver
-(see [Docker and Podman environments](#docker-and-podman-environments)):
+before seeding if the installer doesn't provide the one you ask for. The k3s
+installers provide `gateway-restart` as a rollout restart of the gateway
+workload, and the `binaries` installer as a restart of its service:
 
 ```shell
 nix run .#openshell-test-runner -- run \
-  --environment ubuntu-docker-rootful --installer binaries \
+  --environment ubuntu-k3s --installer k3s \
   --family continuity --disruption gateway-restart
 ```
 

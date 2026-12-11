@@ -2,10 +2,11 @@
 
 //! A disruption keeps each sandbox's running or stopped intent.
 //!
-//! Every disruption restarts the gateway, and a gateway that shuts down stops
-//! the sandboxes it runs. When it comes back, it starts the running sandbox
-//! again with a new PID 1 and the same SSH host key. It leaves the stopped
-//! sandbox stopped.
+//! Every disruption restarts the gateway. On a local driver, a gateway that
+//! shuts down stops the sandboxes it runs, and when it comes back it starts
+//! the running sandbox again with a new PID 1 and the same SSH host key. On
+//! Kubernetes, sandbox pods don't depend on the gateway's pod, so the running
+//! sandbox keeps its PID 1. Either way the stopped sandbox stays stopped.
 
 use testkit::sdk::{SandboxPhase, SandboxRef};
 use testkit::{Context, ResultExt as _};
@@ -35,8 +36,9 @@ async fn seed(cx: &mut Context) -> testkit::Result {
     Ok(())
 }
 
-/// The running sandbox has a new PID 1, it kept its host key, and the stopped
-/// sandbox is still stopped.
+/// The running sandbox has a new PID 1, except on Kubernetes where it keeps
+/// the same one. It kept its host key, and the stopped sandbox is still
+/// stopped.
 #[testkit::test]
 async fn verify(cx: &mut Context) -> testkit::Result {
     // Adopting tracks the sandboxes, so cleanup deletes them after this test.
@@ -54,10 +56,18 @@ async fn verify(cx: &mut Context) -> testkit::Result {
     let probe = running.exec(["sh", "-c", &script]).await?.success()?;
     let observed =
         Probe::parse(&probe.stdout).context(format!("read the probe output {:?}", probe.stdout))?;
+    let driver = cx.compute_driver().await?;
+    // Sandbox pods outlive the gateway pod, so only the other drivers restart.
+    let expect_restart = driver != "kubernetes";
     testkit::ensure!(
-        observed.restarted(),
-        "sandbox {} PID 1 did not restart across the disruption: {observed:?}",
-        running.name()
+        observed.restarted() == expect_restart,
+        "sandbox {} PID 1 {} across the disruption on the {driver} driver: {observed:?}",
+        running.name(),
+        if expect_restart {
+            "did not restart"
+        } else {
+            "restarted"
+        }
     );
     let fingerprint = host_key(&ready)?;
     testkit::ensure!(
@@ -73,7 +83,7 @@ async fn verify(cx: &mut Context) -> testkit::Result {
         .await
         .context("the sandbox stopped before the disruption")?;
 
-    if cx.compute_driver().await? == "vm" {
+    if driver == "vm" {
         vm_support::ensure_token_live(&vm_support::StateDir::from_env()?, running.name())?;
     }
     Ok(())
