@@ -7,14 +7,17 @@
 """Behavioral tests with a simulated cluster; no network or cluster access."""
 
 import base64
+import contextlib
 import copy
 import importlib.util
 import io
 import json
 import re
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -23,6 +26,7 @@ spec = importlib.util.spec_from_file_location(
 )
 installer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(installer)
+agent_telemetry = installer.agent_telemetry
 
 
 def configuration(with_hosts=True):
@@ -34,7 +38,7 @@ def configuration(with_hosts=True):
         # Keep the existing suite deterministic; the examples omit these.
         config["gateway"]["host"] = "gateway-openshell-team.apps.example.com"
         config["dashboard"]["host"] = "dashboard-openshell-team.apps.example.com"
-    config["gateway"]["version"] = "0.1.3"
+    config["gateway"]["version"] = "0.1.6-rhaiv.3"
     config["dashboard"]["version"] = "0.1.7"
     for section in ("gateway", "dashboard"):
         for image in config[section].get("images", {}).values():
@@ -54,11 +58,15 @@ class FakeCluster(installer.Installer):
             ("ingresses.config.openshift.io", "cluster"): {
                 "spec": {"domain": "apps.test.example.com"}
             },
+            ("namespace", "redhat-ods-applications"): {
+                "metadata": {"name": "redhat-ods-applications"}
+            },
         }
         self.calls = []
         self.releases = []
         self.manifests = {}
         self.fail_dashboard = False
+        self.omit_gateway_tls_secret = False
         self.storage = [
             {
                 "metadata": {
@@ -71,6 +79,7 @@ class FakeCluster(installer.Installer):
         ]
         self.other_states = []
         self.denied_permission = None
+        self.service_account_uid_counter = 0
         self.nodes = [
             {
                 "status": {
@@ -81,6 +90,14 @@ class FakeCluster(installer.Installer):
 
     def run(self, args, payload=None):
         self.calls.append((args, payload))
+        if "can-i" in args:
+            denied = self.denied_permission
+            denied = (
+                all(part in args for part in denied)
+                if isinstance(denied, tuple)
+                else denied in args
+            )
+            return "no" if self.denied_permission and denied else "yes"
         if (
             args[0] == "kubectl"
             and "-n" in args
@@ -88,12 +105,6 @@ class FakeCluster(installer.Installer):
             and ("namespace", args[args.index("-n") + 1]) not in self.objects
         ):
             raise RuntimeError("namespace not found")
-        if "can-i" in args:
-            return (
-                "no"
-                if self.denied_permission and self.denied_permission in args
-                else "yes"
-            )
         if "storageclasses" in args:
             return json.dumps({"items": self.storage})
         if "nodes" in args:
@@ -112,9 +123,17 @@ class FakeCluster(installer.Installer):
         if args[:2] == ["helm", "upgrade"]:
             if self.fail_dashboard and "openshell-dashboard" in args:
                 raise RuntimeError("dashboard failed")
-            self.objects[("secret", "openshell-client-tls")] = {
-                "data": {"ca.crt": "Y2E="}
-            }
+            if args[3] == "openshell":
+                workload_kind = agent_telemetry.gateway_workload_kind(self)
+                self.objects[(workload_kind, "openshell")] = {
+                    "metadata": {"name": "openshell"}
+                }
+            if args[3] == "openshell" and self.omit_gateway_tls_secret:
+                self.objects.pop(("secret", "openshell-client-tls"), None)
+            else:
+                self.objects[("secret", "openshell-client-tls")] = {
+                    "data": {"ca.crt": "Y2E="}
+                }
             self.objects[("route", args[3])] = {
                 "status": {
                     "ingress": [
@@ -131,6 +150,95 @@ class FakeCluster(installer.Installer):
                         else "openshell-dashboard-0.1.0",
                     }
                 )
+        elif "create" in args and "token" in args:
+            # TokenRequest: simulate the bounded identity claims from Kubernetes.
+            service_account_name = args[args.index("token") + 1]
+            service_account = self.objects.get(
+                ("serviceaccount", service_account_name), {}
+            )
+            service_account_uid = (service_account.get("metadata") or {}).get("uid", "")
+            _duration = args[args.index("--duration") + 1]
+            _seconds = {"1h": 3600, "24h": 24 * 3600}[_duration]
+            _exp = int(time.time()) + _seconds
+            _payload = (
+                base64.urlsafe_b64encode(
+                    json.dumps(
+                        {
+                            "exp": _exp,
+                            "sub": f"system:serviceaccount:{self.ns}:{service_account_name}",
+                            "kubernetes.io": {
+                                "namespace": self.ns,
+                                "serviceaccount": {
+                                    "name": service_account_name,
+                                    "uid": service_account_uid,
+                                },
+                            },
+                        }
+                    ).encode()
+                )
+                .decode()
+                .rstrip("=")
+            )
+            return f"eyJhbGciOiJSUzI1NiJ9.{_payload}.fake-signature"
+        elif "apply" in args and payload:
+            resource = json.loads(payload)
+            key = (resource["kind"].lower(), resource["metadata"]["name"])
+            if key[0] == "serviceaccount":
+                metadata = resource["metadata"]
+                existing = self.objects.get(key, {}).get("metadata", {})
+                if existing.get("uid"):
+                    metadata["uid"] = existing["uid"]
+                elif not metadata.get("uid"):
+                    self.service_account_uid_counter += 1
+                    metadata["uid"] = (
+                        f"fake-service-account-{self.service_account_uid_counter}"
+                    )
+            if key == ("secret", agent_telemetry.HEADERS_SECRET):
+                existing = self.objects.get(key, {}).get("metadata", {})
+                metadata = resource["metadata"]
+                metadata["resourceVersion"] = str(
+                    int(existing.get("resourceVersion", "0")) + 1
+                )
+            if key[0] == "lease":
+                resource["metadata"]["resourceVersion"] = "1"
+            self.objects[key] = resource
+        elif "patch" in args:
+            p_idx = args.index("patch")
+            kind, name = args[p_idx + 1 : p_idx + 3]
+            obj = self.objects.get((kind.lower(), name))
+            if "--type=json" in args and payload:
+                for operation in json.loads(payload):
+                    path = operation["path"]
+                    if operation["op"] == "test":
+                        actual = (
+                            obj.get("metadata", {}).get("resourceVersion")
+                            if path == "/metadata/resourceVersion"
+                            else obj.get("spec", {}).get("holderIdentity")
+                            if path == "/spec/holderIdentity"
+                            else obj.get("data", {}).get("headers")
+                        )
+                        if actual != operation["value"]:
+                            raise RuntimeError(
+                                "kubectl patch failed: resourceVersion conflict"
+                            )
+                    elif operation["op"] == "replace" and path == "/data/headers":
+                        obj.setdefault("data", {})["headers"] = operation["value"]
+                    elif operation["op"] == "replace" and path == "/spec":
+                        obj["spec"] = operation["value"]
+                obj.setdefault("metadata", {})["resourceVersion"] = str(
+                    int(obj["metadata"].get("resourceVersion", "0")) + 1
+                )
+            elif obj is not None:
+                patch_data = json.loads(args[args.index("-p") + 1])
+                obj.setdefault("data", {}).update(patch_data.get("data", {}))
+            return ""
+        elif "delete" in args:
+            d_idx = args.index("delete")
+            kind, name = args[d_idx + 1 : d_idx + 3]
+            self.objects.pop((kind.lower(), name), None)
+            return ""
+        elif "rollout" in args and ("restart" in args or "status" in args):
+            return ""
         elif "get" in args and "--raw" not in args:
             start = args.index("get")
             obj = self.objects.get(tuple(args[start + 1 : start + 3]))
@@ -140,6 +248,13 @@ class FakeCluster(installer.Installer):
             key = (obj["kind"].lower(), obj["metadata"]["name"])
             if key in self.objects:
                 raise RuntimeError("already exists")
+            if key[0] == "lease":
+                obj["metadata"]["resourceVersion"] = "1"
+            # Simulate the OpenShift service CA injector.
+            if key == ("configmap", "openshell-agent-trace-ca"):
+                obj.setdefault("data", {})["service-ca.crt"] = (
+                    "-----BEGIN CERTIFICATE-----\nfake-ca-bundle\n-----END CERTIFICATE-----\n"
+                )
             self.objects[key] = obj
         return ""
 
@@ -150,17 +265,48 @@ class InstallTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.config = configuration()
+        self.mlflow_experiments = {}
+        self.mlflow_requests = []
+        self.mlflow_error_status = None
+        port_forward_patch = patch.object(
+            agent_telemetry,
+            "_port_forward",
+            return_value=contextlib.nullcontext(43123),
+        )
+        self.mlflow_request_patch = patch.object(
+            agent_telemetry,
+            "_mlflow_request",
+            side_effect=self.fake_mlflow_request,
+        )
+        port_forward_patch.start()
+        self.mlflow_request_patch.start()
+        self.addCleanup(port_forward_patch.stop)
+        self.addCleanup(self.mlflow_request_patch.stop)
 
     def load(self):
         path = self.root / "config.json"
         path.write_text(json.dumps(self.config))
         return installer.load_config(path)
 
+    @staticmethod
+    def token_with_expiry(token, expiry):
+        header, _, signature = token.split(".")
+        claims = agent_telemetry._token_claims(token)
+        claims["exp"] = expiry
+        payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode()
+        return f"{header}.{payload.rstrip('=')}.{signature}"
+
     def cluster(self):
         secret = self.root / "client.txt"
         secret.write_text("a-secret-that-must-not-appear-in-argv\n")
-        self.config["oidc"]["client_secret_file"] = str(secret)
-        return FakeCluster(self.load())
+        config = copy.deepcopy(self.config)
+        config["oidc"]["client_secret_file"] = str(secret)
+        config["gateway"].setdefault("telemetry", {}).setdefault(
+            "agent", {}
+        ).setdefault("enabled", False)
+        path = self.root / "config.json"
+        path.write_text(json.dumps(config))
+        return FakeCluster(installer.load_config(path))
 
     def database_config(self, mode="postgresql", uri=None):
         if mode == "postgresql":
@@ -979,6 +1125,46 @@ class InstallTests(unittest.TestCase):
         self.assertIn(f"secret/{installer.OIDC_SECRET}", str(raised.exception))
         self.assertEqual(cluster.objects, before)
 
+    def test_preexisting_trace_ca_requires_namespace_adoption(self):
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {"metadata": {}}
+        cluster.objects[("configmap", agent_telemetry.CA_CONFIGMAP)] = {
+            "metadata": {
+                "name": agent_telemetry.CA_CONFIGMAP,
+                "labels": {installer.OWNER: installer.OWNER_VALUE},
+                "annotations": {"service.beta.openshift.io/inject-cabundle": "true"},
+            },
+            "data": {"service-ca.crt": "planted certificate"},
+        }
+
+        with self.assertRaisesRegex(ValueError, "--adopt-existing"):
+            cluster.preflight()
+
+        cluster.adopt_existing = True
+        cluster.preflight()
+
+    def test_trace_cleanup_requires_the_same_namespace_adoption(self):
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {"metadata": {}}
+        cluster.objects[("configmap", installer.INSTALL_STATE)] = {
+            "metadata": {"labels": {installer.OWNER: installer.OWNER_VALUE}},
+            "data": cluster.identity_state(),
+        }
+        cluster.objects[("configmap", agent_telemetry.CA_CONFIGMAP)] = {
+            "metadata": {
+                "name": agent_telemetry.CA_CONFIGMAP,
+                "labels": {installer.OWNER: installer.OWNER_VALUE},
+            }
+        }
+
+        with self.assertRaisesRegex(RuntimeError, "--adopt-existing"):
+            agent_telemetry.cleanup_trace_resources(cluster)
+
+        self.assertIn(("configmap", agent_telemetry.CA_CONFIGMAP), cluster.objects)
+        cluster.adopt_existing = True
+        agent_telemetry.cleanup_trace_resources(cluster)
+        self.assertNotIn(("configmap", agent_telemetry.CA_CONFIGMAP), cluster.objects)
+
     def test_namespace_owner_label_grants_ownership_without_adoption(self):
         cluster = self.cluster()
         cluster.objects[("namespace", cluster.ns)] = {
@@ -1088,7 +1274,8 @@ class InstallTests(unittest.TestCase):
             self.assertNotIn("a-secret-that", " ".join(args))
             self.assertIn("test-context", args)
             self.assertNotIn("--atomic", args)
-            self.assertNotIn("delete", args)
+            if "can-i" not in args:
+                self.assertNotIn("delete", args)
         data = cluster.objects[("secret", installer.OIDC_SECRET)]["data"]
         self.assertEqual(
             base64.b64decode(data["client-secret"]),
@@ -1153,7 +1340,10 @@ class InstallTests(unittest.TestCase):
         self.assertIsNone(cluster.preflight())
         self.assertEqual(cluster.objects, before)
         self.assertFalse(
-            any("-n" in args and "get" in args for args, _ in cluster.calls)
+            any(
+                "-n" in args and "get" in args and "can-i" not in args
+                for args, _ in cluster.calls
+            )
         )
         path = Path(cluster.config["oidc"]["client_secret_file"])
         secret = path.read_text()
@@ -1216,7 +1406,160 @@ class InstallTests(unittest.TestCase):
         self.assertIn(("secret", installer.OIDC_SECRET), cluster.objects)
         self.assertIn(("secret", "openshell-client-tls"), cluster.objects)
         self.assertFalse(
-            any("delete" in args or "uninstall" in args for args, _ in cluster.calls)
+            any(
+                ("delete" in args and "can-i" not in args) or "uninstall" in args
+                for args, _ in cluster.calls
+            )
+        )
+
+    def test_trace_token_restart_happens_before_dashboard_upgrade(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        state = cluster.objects[("configmap", installer.INSTALL_STATE)]
+        state["data"][agent_telemetry.GATEWAY_TOKEN_FINGERPRINT_KEY] = "0" * 64
+        cluster.calls.clear()
+        cluster.fail_dashboard = True
+
+        with self.assertRaisesRegex(RuntimeError, "dashboard failed"):
+            cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+
+        commands = [args for args, _ in cluster.calls]
+        gateway_upgrade = next(
+            i
+            for i, args in enumerate(commands)
+            if args[:2] == ["helm", "upgrade"] and args[3] == "openshell"
+        )
+        gateway_restart = next(
+            i
+            for i, args in enumerate(commands)
+            if "rollout" in args and "restart" in args
+        )
+        dashboard_upgrade = next(
+            i
+            for i, args in enumerate(commands)
+            if args[:2] == ["helm", "upgrade"] and args[3] == "openshell-dashboard"
+        )
+        self.assertLess(gateway_upgrade, gateway_restart)
+        self.assertLess(gateway_restart, dashboard_upgrade)
+        self.assertIn("statefulset/openshell", commands[gateway_restart])
+        self.assertFalse(
+            any(
+                "get" in args and "deployment" in args and "openshell" in args
+                for args in commands
+            )
+        )
+        self.assertEqual(
+            state["data"][agent_telemetry.GATEWAY_TOKEN_FINGERPRINT_KEY], "0" * 64
+        )
+
+    def test_disabled_trace_cleanup_runs_when_gateway_tls_secret_is_missing(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        agent_telemetry.ensure_bootstrap_identity(cluster)
+        cluster.config["gateway"]["telemetry"]["agent"]["enabled"] = False
+        cluster.omit_gateway_tls_secret = True
+        cluster.calls.clear()
+
+        with self.assertRaisesRegex(ValueError, "Gateway did not create its CA Secret"):
+            cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+
+        commands = [args for args, _ in cluster.calls]
+        gateway_upgrade = next(
+            i
+            for i, args in enumerate(commands)
+            if args[:2] == ["helm", "upgrade"] and args[3] == "openshell"
+        )
+        trace_deletes = [
+            i
+            for i, args in enumerate(commands)
+            if "delete" in args
+            and args[args.index("delete") + 1] in {"secret", "configmap", "role"}
+        ]
+        tls_check = next(
+            i
+            for i, args in enumerate(commands)
+            if "get" in args
+            and args[args.index("get") + 1 : args.index("get") + 3]
+            == ["secret", "openshell-client-tls"]
+            and i > gateway_upgrade
+        )
+        self.assertTrue(trace_deletes)
+        self.assertLess(gateway_upgrade, min(trace_deletes))
+        self.assertLess(max(trace_deletes), tls_check)
+        self.assertNotIn(("secret", agent_telemetry.HEADERS_SECRET), cluster.objects)
+        self.assertNotIn(("configmap", agent_telemetry.CA_CONFIGMAP), cluster.objects)
+        self.assertNotIn(
+            ("serviceaccount", agent_telemetry.BOOTSTRAP_SA), cluster.objects
+        )
+        self.assertFalse(
+            any(
+                args[:2] == ["helm", "upgrade"] and args[3] == "openshell-dashboard"
+                for args in commands
+            )
+        )
+
+    def test_gateway_restart_happens_before_route_admission_failure(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        state = cluster.objects[("configmap", installer.INSTALL_STATE)]
+        state["data"][agent_telemetry.GATEWAY_TOKEN_FINGERPRINT_KEY] = "0" * 64
+        cluster.calls.clear()
+
+        events = []
+        restart_gateway = agent_telemetry.restart_gateway
+
+        def record_restart(installer_instance):
+            events.append("gateway restart")
+            restart_gateway(installer_instance)
+
+        def fail_route_admission(release):
+            events.append(f"route wait: {release}")
+            raise ValueError(f"Route {release} is not admitted; inspect it and rerun")
+
+        with (
+            patch.object(
+                agent_telemetry, "restart_gateway", side_effect=record_restart
+            ),
+            patch.object(cluster, "wait_for_route", side_effect=fail_route_admission),
+            self.assertRaisesRegex(ValueError, "Route openshell is not admitted"),
+        ):
+            cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+
+        self.assertEqual(events, ["gateway restart", "route wait: openshell"])
+
+    def test_rejected_gateway_restart_does_not_block_dashboard_or_mark_token_loaded(
+        self,
+    ):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        state = cluster.objects[("configmap", installer.INSTALL_STATE)]
+        state["data"][agent_telemetry.GATEWAY_TOKEN_FINGERPRINT_KEY] = "0" * 64
+        cluster.calls.clear()
+        run = cluster.run
+
+        def reject_restart(args, payload=None):
+            if "rollout" in args and "restart" in args:
+                raise RuntimeError("forbidden")
+            return run(args, payload)
+
+        errors = io.StringIO()
+        with (
+            patch.object(cluster, "run", side_effect=reject_restart),
+            redirect_stderr(errors),
+        ):
+            cluster.install(["g-v2.tgz", "d-v2.tgz"], ["g.json", "d.json"])
+
+        self.assertIn(
+            "continuing the installation with tracing degraded", errors.getvalue()
+        )
+        self.assertEqual(
+            state["data"][agent_telemetry.GATEWAY_TOKEN_FINGERPRINT_KEY], "0" * 64
+        )
+        self.assertTrue(
+            any(
+                args[:2] == ["helm", "upgrade"] and args[3] == "openshell-dashboard"
+                for args, _ in cluster.calls
+            )
         )
 
     def test_route_admission_waits_and_times_out(self):
@@ -1991,6 +2334,1592 @@ class InstallTests(unittest.TestCase):
             )
         self.assertIn("Could not detect a system CA bundle", steps)
         self.assertIn("cat <system-ca-bundle> \\", steps)
+
+    # Agent trace relay configuration and bootstrap.
+
+    def fake_mlflow_request(
+        self, settings, local_port, ca_bundle, method, path, token, body=None
+    ):
+        self.mlflow_requests.append((method, path, token, body))
+        if self.mlflow_error_status is not None:
+            raise agent_telemetry.MLflowAPIError(self.mlflow_error_status, path)
+        self.assertEqual(local_port, 43123)
+        self.assertIn("BEGIN CERTIFICATE", ca_bundle)
+        self.assertEqual(settings["workspace"], self.config["namespace"])
+        experiment_key = (settings["endpoint"], settings["experiment_name"])
+        if method == "GET":
+            if experiment_key not in self.mlflow_experiments:
+                raise agent_telemetry.MLflowAPIError(404, path)
+            return {
+                "experiment": {"experiment_id": self.mlflow_experiments[experiment_key]}
+            }
+        experiment_id = str(42 + len(self.mlflow_experiments))
+        self.mlflow_experiments[experiment_key] = experiment_id
+        return {"experiment_id": experiment_id}
+
+    def _mlflow_service(self):
+        return {
+            "metadata": {"name": "mlflow"},
+            "spec": {
+                "clusterIP": "10.0.0.5",
+                "ports": [{"name": "https", "port": 8443, "targetPort": 8443}],
+            },
+        }
+
+    def _mlflow_endpoints(self):
+        return {"subsets": [{"addresses": [{"ip": "10.0.0.5"}]}]}
+
+    def _cluster_with_mlflow(self):
+        original_config = self.config
+        self.config = copy.deepcopy(self.config)
+        self.config["gateway"].setdefault("telemetry", {}).setdefault("agent", {})[
+            "enabled"
+        ] = True
+        try:
+            cluster = self.cluster()
+        finally:
+            self.config = original_config
+        cluster.objects[("service", "mlflow")] = self._mlflow_service()
+        cluster.objects[("endpoints", "mlflow")] = self._mlflow_endpoints()
+        return cluster
+
+    def _gateway_values(self, config=None):
+        config = config or self.load()
+        settings = agent_telemetry.validate_settings(
+            config["gateway"]["telemetry"]["agent"], config["namespace"]
+        )
+        return installer.chart_values(
+            config, agent_telemetry.fake_telemetry_values(settings)
+        )
+
+    def test_agent_telemetry_config_has_tenant_scoped_defaults(self):
+        config = self.load()
+        agent = config["gateway"]["telemetry"]["agent"]
+        self.assertIsNone(agent["enabled"])
+        self.assertEqual(agent["endpoint"], agent_telemetry.DEFAULT_MLFLOW_ENDPOINT)
+        self.assertEqual(agent["workspace"], config["namespace"])
+        self.assertEqual(agent["experiment_name"], agent_telemetry.EXPERIMENT_NAME)
+
+    def test_agent_relay_version_gate_matches_first_supported_release(self):
+        for version, supported in (
+            ("0.1.3", False),
+            ("0.1.6-rhaiv.2", False),
+            ("0.1.6-rhaiv.3", True),
+            ("0.1.6-rhaiv.4", True),
+            ("0.1.6", True),
+            ("0.1.7-beta.1", True),
+            ("0.1.5-rhaiv.99", False),
+            ("not-a-version", False),
+        ):
+            with self.subTest(version=version):
+                self.assertEqual(
+                    agent_telemetry.gateway_supports_agent_relay(version), supported
+                )
+
+    def test_explicit_relay_enable_requires_supported_gateway_version(self):
+        self.config["gateway"]["version"] = "0.1.3"
+        self.config["gateway"]["telemetry"] = {"agent": {"enabled": True}}
+        with self.assertRaisesRegex(ValueError, "requires OpenShell 0.1.6-rhaiv.3"):
+            self.load()
+
+    def test_omitted_relay_setting_skips_legacy_gateway_without_bootstrap(self):
+        self.config["gateway"]["version"] = "0.1.3"
+        rendered, _ = self.check_render()
+        self.assertNotIn("gatewayConfig", rendered[0])
+
+        cluster = self.cluster()
+        cluster.config["gateway"]["version"] = "0.1.3"
+        cluster.config["gateway"]["telemetry"]["agent"].pop("enabled")
+        errors = io.StringIO()
+
+        with redirect_stderr(errors):
+            cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+
+        self.assertIn(
+            "does not support the agent relay configuration", errors.getvalue()
+        )
+        self.assertFalse(
+            any("create" in args and "token" in args for args, _ in cluster.calls)
+        )
+        for kind, name in (
+            ("serviceaccount", agent_telemetry.WRITER_SA),
+            ("secret", agent_telemetry.HEADERS_SECRET),
+            ("configmap", agent_telemetry.CA_CONFIGMAP),
+        ):
+            self.assertNotIn((kind, name), cluster.objects)
+        self.assertEqual(self.mlflow_requests, [])
+
+    def test_omitted_relay_setting_bootstraps_on_supported_gateway(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.config["gateway"]["telemetry"]["agent"].pop("enabled")
+
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+
+        self.assertEqual(
+            [method for method, *_ in self.mlflow_requests], ["GET", "POST"]
+        )
+        self.assertIn(("secret", agent_telemetry.HEADERS_SECRET), cluster.objects)
+
+    def test_telemetry_preflight_checks_subresources_and_cleanup_permissions(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.check_agent_telemetry_permissions()
+        commands = [args for args, _ in cluster.calls if "can-i" in args]
+        normalized = [args[args.index("can-i") + 1 :] for args in commands]
+        self.assertIn(
+            [
+                "create",
+                "serviceaccounts",
+                "--subresource",
+                "token",
+                "-n",
+                cluster.ns,
+            ],
+            normalized,
+        )
+        self.assertIn(
+            [
+                "create",
+                "pods",
+                "--subresource",
+                "portforward",
+                "-n",
+                agent_telemetry.MLFLOW_NAMESPACE,
+            ],
+            normalized,
+        )
+        for verb, resource in (
+            ("get", "leases.coordination.k8s.io"),
+            ("create", "leases.coordination.k8s.io"),
+            ("patch", "leases.coordination.k8s.io"),
+            ("get", "roles"),
+            ("delete", "roles"),
+            ("get", "rolebindings"),
+            ("delete", "rolebindings"),
+            ("get", "serviceaccounts"),
+            ("delete", "serviceaccounts"),
+            ("get", "secrets"),
+            ("delete", "secrets"),
+            ("get", "configmaps"),
+            ("delete", "configmaps"),
+        ):
+            self.assertIn([verb, resource, "-n", cluster.ns], normalized)
+        for verb in ("get", "list", "watch"):
+            self.assertIn([verb, "statefulsets.apps", "-n", cluster.ns], normalized)
+        for verb in ("get", "create", "update"):
+            self.assertIn(
+                [verb, "experiments.mlflow.kubeflow.org", "-n", cluster.ns],
+                normalized,
+            )
+        for verb in ("bind", "escalate"):
+            self.assertIn(
+                [verb, "roles.rbac.authorization.k8s.io", "-n", cluster.ns],
+                normalized,
+            )
+
+    def test_preflight_warns_when_installer_cannot_delegate_trace_roles(self):
+        cluster = self._cluster_with_mlflow()
+        run = cluster.run
+
+        def deny_delegation(args, payload=None):
+            if "can-i" in args and (
+                "experiments.mlflow.kubeflow.org" in args
+                or any(verb in args for verb in ("bind", "escalate"))
+            ):
+                return "no"
+            return run(args, payload)
+
+        errors = io.StringIO()
+        with (
+            patch.object(cluster, "run", side_effect=deny_delegation),
+            redirect_stderr(errors),
+        ):
+            cluster.check_agent_telemetry_permissions()
+
+        self.assertIn(
+            "authority to grant the tenant-scoped MLflow experiment", errors.getvalue()
+        )
+
+    def test_denied_trace_inventory_skips_telemetry_but_completes_core_install(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.objects[("namespace", cluster.ns)] = {"metadata": {"name": cluster.ns}}
+        original_get = cluster.get
+
+        def deny_trace_role(kind, name, namespaced=True):
+            if kind == "role" and name == agent_telemetry.WRITER_ROLE:
+                raise RuntimeError("Forbidden")
+            return original_get(kind, name, namespaced)
+
+        errors = io.StringIO()
+        with (
+            patch.object(cluster, "get", side_effect=deny_trace_role),
+            redirect_stderr(errors),
+        ):
+            cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+
+        self.assertIn("could not be inspected", errors.getvalue())
+        self.assertEqual(
+            sum(args[:2] == ["helm", "upgrade"] for args, _ in cluster.calls), 2
+        )
+        self.assertEqual(self.mlflow_requests, [])
+        self.assertNotIn(("secret", agent_telemetry.HEADERS_SECRET), cluster.objects)
+
+    def test_denied_trace_inventory_does_not_block_disabled_core_install(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        cluster.config["gateway"]["telemetry"]["agent"]["enabled"] = False
+        original_get = cluster.get
+
+        def deny_trace_role(kind, name, namespaced=True):
+            if kind == "role" and name == agent_telemetry.WRITER_ROLE:
+                raise RuntimeError("Forbidden")
+            return original_get(kind, name, namespaced)
+
+        cluster.calls.clear()
+        errors = io.StringIO()
+        with (
+            patch.object(cluster, "get", side_effect=deny_trace_role),
+            redirect_stderr(errors),
+        ):
+            cluster.install(["g-v2.tgz", "d-v2.tgz"], ["g.json", "d.json"])
+
+        self.assertIn("Trace setup and cleanup will be skipped", errors.getvalue())
+        self.assertIn(("secret", agent_telemetry.HEADERS_SECRET), cluster.objects)
+        self.assertFalse(
+            any("delete" in args and "can-i" not in args for args, _ in cluster.calls)
+        )
+        self.assertEqual(
+            sum(args[:2] == ["helm", "upgrade"] for args, _ in cluster.calls), 2
+        )
+
+    def test_missing_gateway_rollout_permission_skips_telemetry_bootstrap(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.denied_permission = ("watch", "statefulsets.apps")
+        output = io.StringIO()
+        errors = io.StringIO()
+
+        with redirect_stdout(output), redirect_stderr(errors):
+            cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+
+        self.assertIn("disabled before bootstrap", errors.getvalue())
+        self.assertIn("no trace credentials were provisioned", errors.getvalue())
+        self.assertEqual(self.mlflow_requests, [])
+        for kind, name in (
+            ("serviceaccount", agent_telemetry.WRITER_SA),
+            ("serviceaccount", agent_telemetry.BOOTSTRAP_SA),
+            ("role", agent_telemetry.WRITER_ROLE),
+            ("rolebinding", agent_telemetry.WRITER_ROLE),
+            ("secret", agent_telemetry.HEADERS_SECRET),
+            ("configmap", agent_telemetry.CA_CONFIGMAP),
+        ):
+            self.assertNotIn((kind, name), cluster.objects)
+        upgrades = [
+            args for args, _ in cluster.calls if args[:2] == ["helm", "upgrade"]
+        ]
+        self.assertEqual(len(upgrades), 2)
+
+    def test_opt_out_preflight_still_checks_trace_resource_cleanup(self):
+        cluster = self.cluster()
+        cluster.check_agent_telemetry_permissions()
+        normalized = [
+            args[args.index("can-i") + 1 :]
+            for args, _ in cluster.calls
+            if "can-i" in args
+        ]
+        self.assertIn(["delete", "secrets", "-n", cluster.ns], normalized)
+        self.assertIn(["delete", "configmaps", "-n", cluster.ns], normalized)
+        self.assertFalse(
+            any(
+                args[:2] == ["create", "serviceaccounts"] and "--subresource" in args
+                for args in normalized
+            )
+        )
+        self.assertFalse(
+            any(agent_telemetry.MLFLOW_NAMESPACE in args for args in normalized)
+        )
+
+    def test_rejects_cross_tenant_workspace_and_untrusted_endpoint(self):
+        for agent in (
+            {"workspace": "another-tenant"},
+            {"endpoint": "http://mlflow.redhat-ods-applications.svc:8443/mlflow"},
+            {
+                "endpoint": "https://user:password@mlflow.redhat-ods-applications.svc/mlflow"
+            },
+            {"endpoint": "https://mlflow.redhat-ods-applications.svc/mlflow?x=y"},
+            {"endpoint": "https://mlflow.other-namespace.svc/mlflow"},
+        ):
+            self.config["gateway"]["telemetry"] = {"agent": agent}
+            with self.subTest(agent=agent), self.assertRaises(ValueError):
+                self.load()
+
+    def test_rejects_invalid_mlflow_service_port(self):
+        self.config["gateway"]["telemetry"] = {
+            "agent": {"endpoint": "https://mlflow.redhat-ods-applications.svc:0/mlflow"}
+        }
+        with self.assertRaisesRegex(ValueError, "invalid port"):
+            self.load()
+
+    def test_rejects_unmanaged_telemetry_fields(self):
+        for key, value in (
+            ("gatewayConfig", {}),
+            ("headers", {}),
+            ("headers_file", "/tmp/headers"),
+            ("ca_file", "/tmp/ca.crt"),
+            ("extraVolumes", []),
+            ("mounts", []),
+        ):
+            self.config["gateway"]["telemetry"] = {
+                "agent": {"enabled": True, key: value}
+            }
+            with (
+                self.subTest(key=key),
+                self.assertRaisesRegex(ValueError, "Unknown configuration fields"),
+            ):
+                self.load()
+
+    def test_enabled_must_be_boolean(self):
+        for value in ("true", 1, 0):
+            self.config["gateway"]["telemetry"] = {"agent": {"enabled": value}}
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(ValueError, "must be a boolean"),
+            ):
+                self.load()
+
+    def test_gateway_config_remains_installer_owned(self):
+        self.config["gateway"]["gatewayConfig"] = {
+            "openshell.gateway.otlp.agent": {"enabled": True}
+        }
+        with self.assertRaisesRegex(ValueError, "gatewayConfig is managed"):
+            self.load()
+
+    def test_gateway_must_be_an_object_before_managed_field_validation(self):
+        self.config["gateway"] = None
+        with self.assertRaisesRegex(
+            ValueError, "Configuration sections must be JSON objects"
+        ):
+            self.load()
+
+    def test_disabled_relay_is_not_bootstrapped(self):
+        self.config["gateway"]["telemetry"] = {"agent": {"enabled": False}}
+        cluster = self.cluster()
+        cluster.objects[("service", "mlflow")] = self._mlflow_service()
+        cluster.objects[("endpoints", "mlflow")] = self._mlflow_endpoints()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        self.assertEqual(self.mlflow_requests, [])
+        self.assertNotIn(("serviceaccount", agent_telemetry.WRITER_SA), cluster.objects)
+        self.assertNotIn(("secret", agent_telemetry.HEADERS_SECRET), cluster.objects)
+        self.assertIn(("secret", "openshell-client-tls"), cluster.objects)
+        self.assertFalse(
+            any(
+                "get" in args and ("deployment" in args or "statefulset" in args)
+                for args, _ in cluster.calls
+            )
+        )
+
+    def test_mlflow_bootstrap_uses_configured_service_authority(self):
+        settings = agent_telemetry.validate_settings(
+            {
+                "endpoint": "https://mlflow.redhat-ods-applications.svc.cluster.local:8443/mlflow"
+            },
+            self.config["namespace"],
+        )
+        with (
+            patch.object(agent_telemetry.ssl, "SSLContext") as ssl_context,
+            patch.object(
+                agent_telemetry, "_ForwardedHTTPSConnection"
+            ) as connection_class,
+        ):
+            response = connection_class.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b"{}"
+
+            self.mlflow_request_patch.stop()
+            agent_telemetry._mlflow_request(
+                settings,
+                43123,
+                "-----BEGIN CERTIFICATE-----\nfake\n-----END CERTIFICATE-----",
+                "GET",
+                "/api/2.0/mlflow/experiments/get-by-name",
+                "bootstrap-token",
+            )
+
+        self.assertEqual(
+            connection_class.call_args.args[:2],
+            ("mlflow.redhat-ods-applications.svc", 43123),
+        )
+        self.assertEqual(
+            connection_class.return_value.request.call_args.kwargs["headers"]["Host"],
+            "mlflow.redhat-ods-applications.svc:8443",
+        )
+        ssl_context.return_value.load_verify_locations.assert_called_once()
+
+    def test_check_renders_fixed_gateway_config_and_gateway_only_mounts(self):
+        self.config["gateway"]["telemetry"] = {"agent": {"enabled": True}}
+        rendered, _ = self.check_render()
+        gateway, dashboard = rendered
+        agent_config = gateway["gatewayConfig"]["openshell.gateway.otlp.agent"]
+        self.assertEqual(
+            agent_config["endpoint"],
+            "https://mlflow.redhat-ods-applications.svc:8443/mlflow",
+        )
+        self.assertEqual(agent_config["protocol"], "http/protobuf")
+        self.assertIs(agent_config["enabled"], True)
+        volumes = {item["name"]: item for item in gateway["server"]["extraVolumes"]}
+        mounts = {item["name"]: item for item in gateway["server"]["extraVolumeMounts"]}
+        self.assertEqual(
+            volumes["mlflow-headers"]["secret"]["secretName"],
+            agent_telemetry.HEADERS_SECRET,
+        )
+        self.assertEqual(mounts["mlflow-headers"]["subPath"], "headers")
+        self.assertTrue(mounts["mlflow-headers"]["readOnly"])
+        self.assertTrue(mounts["mlflow-ca"]["readOnly"])
+        self.assertNotIn("extraVolumes", dashboard.get("server", {}))
+
+    def test_bootstrap_uses_mlflow_api_and_persists_actual_experiment_id(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        self.assertEqual(
+            cluster.objects[("configmap", installer.INSTALL_STATE)]["data"][
+                "mlflow-experiment-id"
+            ],
+            "42",
+        )
+        self.assertEqual(
+            [method for method, *_ in self.mlflow_requests], ["GET", "POST"]
+        )
+        self.assertTrue(
+            all(
+                "/api/2.0/mlflow/experiments/" in path
+                for _, path, *_ in self.mlflow_requests
+            )
+        )
+        self.assertFalse(
+            any(
+                "experiments.mlflow.kubeflow.org" in args and "can-i" not in args
+                for args, _ in cluster.calls
+            )
+        )
+        bootstrap_resources = [
+            json.loads(payload)
+            for args, payload in cluster.calls
+            if "apply" in args
+            and payload
+            and json.loads(payload)["metadata"]["name"]
+            in {agent_telemetry.BOOTSTRAP_SA, agent_telemetry.BOOTSTRAP_ROLE}
+        ]
+        bootstrap_names = {
+            (resource["kind"].lower(), resource["metadata"]["name"])
+            for resource in bootstrap_resources
+        }
+        self.assertEqual(
+            {kind for kind, _ in bootstrap_names},
+            {"serviceaccount", "role", "rolebinding"},
+        )
+        for resource in bootstrap_names:
+            self.assertNotIn(resource, cluster.objects)
+        bootstrap_role = json.loads(
+            next(
+                payload
+                for args, payload in cluster.calls
+                if "apply" in args
+                and payload
+                and f'"name": "{agent_telemetry.BOOTSTRAP_ROLE}"' in payload
+                and '"kind": "Role"' in payload
+            )
+        )
+        self.assertEqual(bootstrap_role["rules"][0]["verbs"], ["get", "create"])
+
+    def test_trace_install_lock_covers_both_releases_and_is_released(self):
+        cluster = self._cluster_with_mlflow()
+
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+
+        lock = cluster.objects[("lease", agent_telemetry.INSTALL_LOCK_LEASE)]
+        self.assertEqual(lock["spec"]["holderIdentity"], "")
+        commands = [args for args, _ in cluster.calls]
+        lock_create = next(
+            i
+            for i, (args, payload) in enumerate(cluster.calls)
+            if "create" in args
+            and payload
+            and agent_telemetry.INSTALL_LOCK_LEASE in payload
+        )
+        bootstrap_identity_apply = next(
+            i
+            for i, (args, payload) in enumerate(cluster.calls)
+            if "apply" in args
+            and payload
+            and f'"name": "{agent_telemetry.BOOTSTRAP_SA}"' in payload
+        )
+        gateway_upgrade = next(
+            i
+            for i, args in enumerate(commands)
+            if args[:2] == ["helm", "upgrade"] and args[3] == "openshell"
+        )
+        dashboard_upgrade = next(
+            i
+            for i, args in enumerate(commands)
+            if args[:2] == ["helm", "upgrade"] and args[3] == "openshell-dashboard"
+        )
+        lock_release = max(
+            i
+            for i, (args, payload) in enumerate(cluster.calls)
+            if "patch" in args
+            and "lease" in args
+            and agent_telemetry.INSTALL_LOCK_LEASE in args
+            and payload
+        )
+        self.assertLess(lock_create, gateway_upgrade)
+        self.assertLess(lock_create, bootstrap_identity_apply)
+        self.assertLess(bootstrap_identity_apply, gateway_upgrade)
+        self.assertLess(dashboard_upgrade, lock_release)
+
+    def test_trace_install_lock_rejects_active_and_reclaims_expired_lease(self):
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {
+            "metadata": {
+                "name": cluster.ns,
+                "labels": {installer.OWNER: installer.OWNER_VALUE},
+            }
+        }
+        cluster.objects[("configmap", installer.INSTALL_STATE)] = {
+            "metadata": {"labels": {installer.OWNER: installer.OWNER_VALUE}}
+        }
+        holder, duration = "active-run", 600
+        lock = agent_telemetry._lease_resource(cluster, holder)
+        lock["spec"]["leaseDurationSeconds"] = duration
+        cluster.create(lock)
+
+        with (
+            self.assertRaisesRegex(RuntimeError, "Another installer is changing"),
+            agent_telemetry.trace_install_lock(cluster, wait=False),
+        ):
+            pass
+
+        self.assertEqual(
+            cluster.objects[("lease", agent_telemetry.INSTALL_LOCK_LEASE)]["spec"][
+                "holderIdentity"
+            ],
+            holder,
+        )
+        lease = cluster.objects[("lease", agent_telemetry.INSTALL_LOCK_LEASE)]
+        lease["spec"]["renewTime"] = (
+            datetime.now(UTC) - timedelta(seconds=120)
+        ).isoformat()
+        lease["spec"]["leaseDurationSeconds"] = 60
+
+        with agent_telemetry.trace_install_lock(cluster, wait=False) as lock:
+            self.assertEqual(
+                cluster.objects[("lease", agent_telemetry.INSTALL_LOCK_LEASE)]["spec"][
+                    "holderIdentity"
+                ],
+                lock.holder,
+            )
+
+        self.assertEqual(
+            cluster.objects[("lease", agent_telemetry.INSTALL_LOCK_LEASE)]["spec"][
+                "holderIdentity"
+            ],
+            "",
+        )
+        lease_patch = next(
+            payload
+            for args, payload in cluster.calls
+            if "patch" in args and agent_telemetry.INSTALL_LOCK_LEASE in args
+        )
+        self.assertEqual(json.loads(lease_patch)[0]["op"], "test")
+
+    def test_bootstrap_reports_exact_resources_when_cleanup_fails(self):
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {
+            "metadata": {
+                "name": cluster.ns,
+                "labels": {installer.OWNER: installer.OWNER_VALUE},
+            }
+        }
+        cluster.objects[("configmap", agent_telemetry.INSTALL_STATE)] = {
+            "metadata": {"labels": {installer.OWNER: installer.OWNER_VALUE}}
+        }
+        original_run = cluster.run
+        rolebinding_delete_failed = False
+
+        def fail_rolebinding_delete_once(args, payload=None):
+            nonlocal rolebinding_delete_failed
+            if (
+                "delete" in args
+                and args[args.index("delete") + 1 : args.index("delete") + 3]
+                == ["rolebinding", agent_telemetry.BOOTSTRAP_ROLE]
+                and not rolebinding_delete_failed
+            ):
+                rolebinding_delete_failed = True
+                raise RuntimeError("forbidden")
+            return original_run(args, payload)
+
+        with (
+            patch.object(
+                agent_telemetry,
+                "get_or_create_experiment",
+                side_effect=agent_telemetry.MLflowAPIError(503, "/experiments"),
+            ),
+            patch.object(cluster, "run", side_effect=fail_rolebinding_delete_once),
+            self.assertRaisesRegex(
+                RuntimeError, "bootstrap cleanup also failed"
+            ) as raised,
+        ):
+            agent_telemetry._bootstrap_experiment(
+                cluster,
+                {"endpoint": "https://mlflow.test.svc/mlflow", "workspace": cluster.ns},
+                "-----BEGIN CERTIFICATE-----\nfake\n-----END CERTIFICATE-----",
+            )
+
+        message = str(raised.exception)
+        self.assertIn("HTTP 503", message)
+        self.assertIn("RoleBinding openshell-agent-trace-bootstrap", message)
+        self.assertIn("forbidden", message)
+        self.assertIn(("rolebinding", agent_telemetry.BOOTSTRAP_ROLE), cluster.objects)
+        self.assertNotIn(("role", agent_telemetry.BOOTSTRAP_ROLE), cluster.objects)
+        self.assertNotIn(
+            ("serviceaccount", agent_telemetry.BOOTSTRAP_SA), cluster.objects
+        )
+        agent_telemetry.cleanup_bootstrap_identity(cluster)
+        self.assertNotIn(
+            ("rolebinding", agent_telemetry.BOOTSTRAP_ROLE), cluster.objects
+        )
+
+    def test_rerun_upgrade_reuses_experiment_without_creating_a_duplicate(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["gateway-v1.tgz", "dashboard-v1.tgz"], ["g.json", "d.json"])
+
+        state_key = ("configmap", installer.INSTALL_STATE)
+        first_experiment_id = cluster.objects[state_key]["data"]["mlflow-experiment-id"]
+        self.assertEqual(first_experiment_id, "42")
+        self.assertEqual(
+            [method for method, *_ in self.mlflow_requests], ["GET", "POST"]
+        )
+
+        first_helm_upgrade_count = sum(
+            args[:2] == ["helm", "upgrade"] for args, _ in cluster.calls
+        )
+        # A rerun re-resolves the experiment by name; GET must reuse it without
+        # another create while exercising the normal Helm upgrade path.
+        cluster.install(["gateway-v2.tgz", "dashboard-v2.tgz"], ["g.json", "d.json"])
+
+        self.assertEqual(
+            cluster.objects[state_key]["data"]["mlflow-experiment-id"],
+            first_experiment_id,
+        )
+        self.assertEqual(
+            [method for method, *_ in self.mlflow_requests], ["GET", "POST", "GET"]
+        )
+        self.assertEqual(len(self.mlflow_experiments), 1)
+
+        upgrade_calls = [
+            args for args, _ in cluster.calls if args[:2] == ["helm", "upgrade"]
+        ][first_helm_upgrade_count:]
+        self.assertEqual(len(upgrade_calls), 2)
+        self.assertTrue(all("--reset-values" in args for args in upgrade_calls))
+        self.assertTrue(any("gateway-v2.tgz" in args for args in upgrade_calls))
+        self.assertTrue(any("dashboard-v2.tgz" in args for args in upgrade_calls))
+
+    def test_rerun_resolves_recreated_experiment_id_without_creating_duplicate(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["gateway-v1.tgz", "dashboard-v1.tgz"], ["g.json", "d.json"])
+
+        endpoint = agent_telemetry.DEFAULT_MLFLOW_ENDPOINT
+        experiment_key = (endpoint, agent_telemetry.EXPERIMENT_NAME)
+        self.assertEqual(self.mlflow_experiments[experiment_key], "42")
+
+        # Simulate the managed MLflow backend replacing the experiment while
+        # retaining the same endpoint, workspace, and name.
+        self.mlflow_experiments[experiment_key] = "73"
+        cluster.install(["gateway-v2.tgz", "dashboard-v2.tgz"], ["g.json", "d.json"])
+
+        state = cluster.objects[("configmap", installer.INSTALL_STATE)]["data"]
+        self.assertEqual(state[agent_telemetry.EXPERIMENT_ID_KEY], "73")
+        headers = agent_telemetry._decode_headers_secret(
+            cluster.objects[("secret", agent_telemetry.HEADERS_SECRET)]
+        )
+        self.assertEqual(headers["x-mlflow-experiment-id"], "73")
+        self.assertEqual(
+            [method for method, *_ in self.mlflow_requests], ["GET", "POST", "GET"]
+        )
+        self.assertEqual(len(self.mlflow_experiments), 1)
+
+    def test_service_ca_rotation_restarts_gateway_without_rotating_writer_token(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        state = cluster.objects[("configmap", agent_telemetry.INSTALL_STATE)]["data"]
+        original_token_fingerprint = state[agent_telemetry.WRITER_TOKEN_FINGERPRINT_KEY]
+        rotated_ca = (
+            "-----BEGIN CERTIFICATE-----\nreplacement-ca\n-----END CERTIFICATE-----\n"
+        )
+        cluster.objects[("configmap", agent_telemetry.CA_CONFIGMAP)]["data"][
+            "service-ca.crt"
+        ] = rotated_ca
+        cluster.calls.clear()
+
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+
+        self.assertEqual(
+            state[agent_telemetry.WRITER_TOKEN_FINGERPRINT_KEY],
+            original_token_fingerprint,
+        )
+        self.assertEqual(
+            state[agent_telemetry.CA_BUNDLE_FINGERPRINT_KEY],
+            agent_telemetry._ca_bundle_fingerprint(rotated_ca),
+        )
+        self.assertEqual(
+            state[agent_telemetry.GATEWAY_CA_FINGERPRINT_KEY],
+            agent_telemetry._ca_bundle_fingerprint(rotated_ca),
+        )
+        self.assertFalse(
+            any(
+                "create" in args
+                and "token" in args
+                and agent_telemetry.WRITER_SA in args
+                for args, _ in cluster.calls
+            )
+        )
+        self.assertTrue(
+            any("rollout" in args and "restart" in args for args, _ in cluster.calls)
+        )
+
+    def test_changed_mlflow_endpoint_resolves_experiment_again(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["gateway-v1.tgz", "dashboard-v1.tgz"], ["g.json", "d.json"])
+
+        endpoint = "https://mlflow-alt.redhat-ods-applications.svc:8443/mlflow"
+        service = self._mlflow_service()
+        service["metadata"]["name"] = "mlflow-alt"
+        endpoints = self._mlflow_endpoints()
+        endpoints["metadata"] = {"name": "mlflow-alt"}
+        cluster.objects[("service", "mlflow-alt")] = service
+        cluster.objects[("endpoints", "mlflow-alt")] = endpoints
+        cluster.config["gateway"]["telemetry"]["agent"]["endpoint"] = endpoint + "/"
+        self.mlflow_experiments[(endpoint, agent_telemetry.EXPERIMENT_NAME)] = "73"
+
+        cluster.install(["gateway-v2.tgz", "dashboard-v2.tgz"], ["g.json", "d.json"])
+
+        state = cluster.objects[("configmap", installer.INSTALL_STATE)]["data"]
+        self.assertEqual(state[agent_telemetry.MLFLOW_ENDPOINT_KEY], endpoint)
+        self.assertEqual(state[agent_telemetry.EXPERIMENT_ID_KEY], "73")
+        self.assertEqual(
+            [method for method, *_ in self.mlflow_requests], ["GET", "POST", "GET"]
+        )
+        headers = agent_telemetry._decode_headers_secret(
+            cluster.objects[("secret", agent_telemetry.HEADERS_SECRET)]
+        )
+        self.assertEqual(headers["x-mlflow-experiment-id"], "73")
+
+    def test_cleanup_attempts_all_resources_and_revokes_writer_first(self):
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {
+            "metadata": {
+                "name": cluster.ns,
+                "labels": {installer.OWNER: installer.OWNER_VALUE},
+            }
+        }
+        cluster.objects[("configmap", installer.INSTALL_STATE)] = {
+            "metadata": {
+                "name": installer.INSTALL_STATE,
+                "labels": {installer.OWNER: installer.OWNER_VALUE},
+            },
+            "data": cluster.identity_state(),
+        }
+        owned = installer.OWNER_VALUE
+        for kind, name in (
+            ("rolebinding", agent_telemetry.WRITER_ROLE),
+            ("role", agent_telemetry.WRITER_ROLE),
+            ("serviceaccount", agent_telemetry.WRITER_SA),
+            ("secret", agent_telemetry.HEADERS_SECRET),
+            ("configmap", agent_telemetry.CA_CONFIGMAP),
+            ("role", agent_telemetry.BOOTSTRAP_ROLE),
+            ("serviceaccount", agent_telemetry.BOOTSTRAP_SA),
+        ):
+            cluster.objects[(kind, name)] = {
+                "metadata": {"name": name, "labels": {installer.OWNER: owned}}
+            }
+        cluster.objects[("rolebinding", agent_telemetry.BOOTSTRAP_ROLE)] = {
+            "metadata": {"name": agent_telemetry.BOOTSTRAP_ROLE, "labels": {}}
+        }
+
+        with self.assertRaisesRegex(
+            RuntimeError, "rolebinding/openshell-agent-trace-bootstrap"
+        ):
+            agent_telemetry.cleanup_trace_resources(cluster)
+
+        self.assertNotIn(("rolebinding", agent_telemetry.WRITER_ROLE), cluster.objects)
+        self.assertNotIn(("role", agent_telemetry.WRITER_ROLE), cluster.objects)
+        self.assertNotIn(("serviceaccount", agent_telemetry.WRITER_SA), cluster.objects)
+        self.assertNotIn(("secret", agent_telemetry.HEADERS_SECRET), cluster.objects)
+        self.assertNotIn(("configmap", agent_telemetry.CA_CONFIGMAP), cluster.objects)
+        self.assertNotIn(("role", agent_telemetry.BOOTSTRAP_ROLE), cluster.objects)
+        self.assertNotIn(
+            ("serviceaccount", agent_telemetry.BOOTSTRAP_SA), cluster.objects
+        )
+        self.assertIn(("rolebinding", agent_telemetry.BOOTSTRAP_ROLE), cluster.objects)
+        deletions = [
+            args[args.index("delete") + 1 : args.index("delete") + 3]
+            for args, _ in cluster.calls
+            if "delete" in args
+        ]
+        self.assertEqual(deletions[0], ["rolebinding", agent_telemetry.WRITER_ROLE])
+
+    def test_writer_role_has_only_tenant_scoped_update_permission(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        role = cluster.objects[("role", agent_telemetry.WRITER_ROLE)]
+        self.assertEqual(role["metadata"]["namespace"], cluster.ns)
+        self.assertEqual(
+            role["rules"],
+            [
+                {
+                    "apiGroups": ["mlflow.kubeflow.org"],
+                    "resources": ["experiments"],
+                    "verbs": ["update"],
+                }
+            ],
+        )
+        self.assertEqual(
+            cluster.objects[("rolebinding", agent_telemetry.WRITER_ROLE)]["subjects"][
+                0
+            ]["namespace"],
+            cluster.ns,
+        )
+        binding = cluster.objects[("rolebinding", agent_telemetry.WRITER_ROLE)]
+        self.assertEqual(binding["metadata"]["namespace"], cluster.ns)
+        writer = cluster.objects[("serviceaccount", agent_telemetry.WRITER_SA)]
+        self.assertFalse(writer["automountServiceAccountToken"])
+        self.assertNotIn(("clusterrole", agent_telemetry.WRITER_ROLE), cluster.objects)
+        self.assertNotIn(
+            ("clusterrolebinding", agent_telemetry.WRITER_ROLE), cluster.objects
+        )
+
+    def test_secret_is_one_header_file_and_token_never_appears_in_argv(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        secret = cluster.objects[("secret", agent_telemetry.HEADERS_SECRET)]
+        self.assertEqual(set(secret["data"]), {"headers"})
+        headers_text = base64.b64decode(secret["data"]["headers"]).decode()
+        self.assertIn("authorization=Bearer ", headers_text)
+        self.assertIn(f"x-mlflow-workspace={cluster.ns}", headers_text)
+        self.assertIn("x-mlflow-experiment-id=42", headers_text)
+        self.assertTrue(
+            all("fake-signature" not in " ".join(args) for args, _ in cluster.calls)
+        )
+        secret_apply = next(
+            payload
+            for args, payload in cluster.calls
+            if "apply" in args and payload and '"kind": "Secret"' in payload
+        )
+        self.assertNotIn(
+            "fake-signature",
+            " ".join(arg for args, _ in cluster.calls for arg in args),
+        )
+        applied_secret = json.loads(secret_apply)
+        headers = base64.b64decode(applied_secret["data"]["headers"]).decode()
+        self.assertIn("fake-signature", headers)
+
+    def test_existing_writer_token_is_reused_until_near_expiry(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        first_token_requests = sum(
+            "create" in args and "token" in args and agent_telemetry.WRITER_SA in args
+            for args, _ in cluster.calls
+        )
+        cluster.calls.clear()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        second_token_requests = sum(
+            "create" in args and "token" in args and agent_telemetry.WRITER_SA in args
+            for args, _ in cluster.calls
+        )
+        self.assertEqual(first_token_requests, 1)
+        self.assertEqual(second_token_requests, 0)
+
+    def test_existing_writer_token_is_renewed_for_the_rollout_window(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        secret = cluster.objects[("secret", agent_telemetry.HEADERS_SECRET)]
+        headers = agent_telemetry._decode_headers_secret(secret)
+        old_token = headers["authorization"].removeprefix("Bearer ")
+        short_lived_token = self.token_with_expiry(
+            old_token, int(time.time()) + 15 * 60
+        )
+        short_lived_expiry = agent_telemetry.token_expiry(short_lived_token)
+        state = cluster.objects[("configmap", agent_telemetry.INSTALL_STATE)]
+        state["data"][agent_telemetry.GATEWAY_TOKEN_FINGERPRINT_KEY] = (
+            agent_telemetry._token_fingerprint(short_lived_token)
+        )
+        headers["authorization"] = "Bearer " + short_lived_token
+        secret["data"]["headers"] = base64.b64encode(
+            "\n".join(f"{key}={value}" for key, value in headers.items()).encode()
+        ).decode()
+        cluster.calls.clear()
+
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+
+        new_secret = cluster.objects[("secret", agent_telemetry.HEADERS_SECRET)]
+        new_token = agent_telemetry._decode_headers_secret(new_secret)[
+            "authorization"
+        ].removeprefix("Bearer ")
+        token_requests = sum(
+            "create" in args and "token" in args and agent_telemetry.WRITER_SA in args
+            for args, _ in cluster.calls
+        )
+        self.assertEqual(token_requests, 1)
+        self.assertGreater(agent_telemetry.token_expiry(new_token), short_lived_expiry)
+        self.assertTrue(
+            any("rollout" in args and "restart" in args for args, _ in cluster.calls)
+        )
+
+    def test_install_refreshes_and_restarts_if_rollout_consumes_token_lifetime(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        cluster.calls.clear()
+        refresh = agent_telemetry.refresh_gateway_token_if_expiring
+
+        def expire_before_final_check(installer_instance):
+            secret = installer_instance.get("secret", agent_telemetry.HEADERS_SECRET)
+            headers = agent_telemetry._decode_headers_secret(secret)
+            token = headers["authorization"].removeprefix("Bearer ")
+            expired_during_rollout = self.token_with_expiry(token, int(time.time()) + 1)
+            agent_telemetry.ensure_headers_secret(
+                installer_instance,
+                expired_during_rollout,
+                headers["x-mlflow-workspace"],
+                headers["x-mlflow-experiment-id"],
+            )
+            return refresh(installer_instance)
+
+        with patch.object(
+            agent_telemetry,
+            "refresh_gateway_token_if_expiring",
+            side_effect=expire_before_final_check,
+        ):
+            cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+
+        self.assertTrue(
+            any("rollout" in args and "restart" in args for args, _ in cluster.calls)
+        )
+        state = cluster.objects[("configmap", agent_telemetry.INSTALL_STATE)]["data"]
+        self.assertEqual(
+            state[agent_telemetry.GATEWAY_TOKEN_FINGERPRINT_KEY],
+            state[agent_telemetry.WRITER_TOKEN_FINGERPRINT_KEY],
+        )
+
+    def test_final_token_refresh_uses_newer_experiment_id(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        secret = cluster.objects[("secret", agent_telemetry.HEADERS_SECRET)]
+        headers = agent_telemetry._decode_headers_secret(secret)
+        expired_token = self.token_with_expiry(
+            headers["authorization"].removeprefix("Bearer "), int(time.time()) - 1
+        )
+        agent_telemetry.ensure_headers_secret(
+            cluster,
+            expired_token,
+            headers["x-mlflow-workspace"],
+            headers["x-mlflow-experiment-id"],
+        )
+        request_token = agent_telemetry.request_token
+
+        def update_experiment_during_token_request(installer_instance, *args, **kwargs):
+            agent_telemetry.ensure_headers_secret(
+                installer_instance,
+                expired_token,
+                headers["x-mlflow-workspace"],
+                "81",
+            )
+            return request_token(installer_instance, *args, **kwargs)
+
+        with patch.object(
+            agent_telemetry,
+            "request_token",
+            side_effect=update_experiment_during_token_request,
+        ):
+            fingerprint, refreshed = agent_telemetry.refresh_gateway_token_if_expiring(
+                cluster
+            )
+
+        updated_headers = agent_telemetry._decode_headers_secret(
+            cluster.objects[("secret", agent_telemetry.HEADERS_SECRET)]
+        )
+        self.assertTrue(refreshed)
+        self.assertEqual(updated_headers["x-mlflow-experiment-id"], "81")
+        self.assertEqual(
+            fingerprint,
+            agent_telemetry._token_fingerprint(
+                updated_headers["authorization"].removeprefix("Bearer ")
+            ),
+        )
+
+    def test_final_token_refresh_rejects_concurrent_experiment_update(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        state = cluster.objects[("configmap", installer.INSTALL_STATE)]["data"]
+        recorded_writer_fingerprint = state[
+            agent_telemetry.WRITER_TOKEN_FINGERPRINT_KEY
+        ]
+        secret = cluster.objects[("secret", agent_telemetry.HEADERS_SECRET)]
+        headers = agent_telemetry._decode_headers_secret(secret)
+        expired_token = self.token_with_expiry(
+            headers["authorization"].removeprefix("Bearer "), int(time.time()) - 1
+        )
+        agent_telemetry.ensure_headers_secret(
+            cluster,
+            expired_token,
+            headers["x-mlflow-workspace"],
+            headers["x-mlflow-experiment-id"],
+        )
+        run = cluster.run
+        concurrent_update = False
+
+        def update_before_patch(args, payload=None):
+            nonlocal concurrent_update
+            if "--type=json" in args and not concurrent_update:
+                concurrent_update = True
+                current_secret = cluster.get("secret", agent_telemetry.HEADERS_SECRET)
+                current_headers = agent_telemetry._decode_headers_secret(current_secret)
+                agent_telemetry.ensure_headers_secret(
+                    cluster,
+                    expired_token,
+                    current_headers["x-mlflow-workspace"],
+                    "91",
+                )
+            return run(args, payload)
+
+        with (
+            patch.object(cluster, "run", side_effect=update_before_patch),
+            self.assertRaisesRegex(
+                RuntimeError, "Could not update the MLflow trace headers Secret"
+            ),
+        ):
+            agent_telemetry.refresh_gateway_token_if_expiring(cluster)
+
+        updated_headers = agent_telemetry._decode_headers_secret(
+            cluster.objects[("secret", agent_telemetry.HEADERS_SECRET)]
+        )
+        self.assertTrue(concurrent_update)
+        self.assertEqual(updated_headers["x-mlflow-experiment-id"], "91")
+        self.assertEqual(
+            state[agent_telemetry.WRITER_TOKEN_FINGERPRINT_KEY],
+            recorded_writer_fingerprint,
+        )
+
+    def test_install_restarts_gateway_for_token_updated_during_final_check(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        state = cluster.objects[("configmap", agent_telemetry.INSTALL_STATE)]["data"]
+        loaded_fingerprint = state[agent_telemetry.GATEWAY_TOKEN_FINGERPRINT_KEY]
+        secret = cluster.objects[("secret", agent_telemetry.HEADERS_SECRET)]
+        headers = agent_telemetry._decode_headers_secret(secret)
+        current_token = headers["authorization"].removeprefix("Bearer ")
+        concurrent_token = self.token_with_expiry(
+            current_token, agent_telemetry.token_expiry(current_token) + 3600
+        )
+
+        def concurrent_update(installer_instance):
+            agent_telemetry.ensure_headers_secret(
+                installer_instance,
+                concurrent_token,
+                headers["x-mlflow-workspace"],
+                headers["x-mlflow-experiment-id"],
+            )
+            agent_telemetry.record_token_fingerprint(
+                installer_instance, concurrent_token
+            )
+            return agent_telemetry._token_fingerprint(concurrent_token), False
+
+        with patch.object(
+            agent_telemetry,
+            "refresh_gateway_token_if_expiring",
+            side_effect=concurrent_update,
+        ):
+            cluster.install(["g-v2.tgz", "d-v2.tgz"], ["g.json", "d.json"])
+
+        state = cluster.objects[("configmap", agent_telemetry.INSTALL_STATE)]["data"]
+        token_fingerprint = agent_telemetry._token_fingerprint(concurrent_token)
+        self.assertNotEqual(
+            state[agent_telemetry.GATEWAY_TOKEN_FINGERPRINT_KEY], loaded_fingerprint
+        )
+        self.assertEqual(
+            state[agent_telemetry.GATEWAY_TOKEN_FINGERPRINT_KEY], token_fingerprint
+        )
+        self.assertEqual(
+            state[agent_telemetry.WRITER_TOKEN_FINGERPRINT_KEY], token_fingerprint
+        )
+        self.assertTrue(
+            any("rollout" in args and "restart" in args for args, _ in cluster.calls)
+        )
+
+    def test_final_token_refresh_failure_does_not_fail_completed_install(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        cluster.calls.clear()
+        errors = io.StringIO()
+
+        with (
+            patch.object(
+                agent_telemetry,
+                "refresh_gateway_token_if_expiring",
+                side_effect=RuntimeError("temporary token refresh failure"),
+            ),
+            redirect_stderr(errors),
+        ):
+            cluster.install(["g-v2.tgz", "d-v2.tgz"], ["g.json", "d.json"])
+
+        self.assertIn("releases were installed", errors.getvalue())
+        self.assertIn("temporary token refresh failure", errors.getvalue())
+        upgrades = [
+            args for args, _ in cluster.calls if args[:2] == ["helm", "upgrade"]
+        ]
+        self.assertEqual(len(upgrades), 2)
+
+    def test_final_gateway_restart_failure_does_not_mark_token_as_loaded(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        state = cluster.objects[("configmap", agent_telemetry.INSTALL_STATE)]["data"]
+        original_loaded_fingerprint = state[
+            agent_telemetry.GATEWAY_TOKEN_FINGERPRINT_KEY
+        ]
+        errors = io.StringIO()
+
+        with (
+            patch.object(
+                agent_telemetry,
+                "refresh_gateway_token_if_expiring",
+                return_value=("f" * 64, True),
+            ),
+            patch.object(
+                agent_telemetry,
+                "restart_gateway",
+                side_effect=RuntimeError("temporary rollout failure"),
+            ),
+            redirect_stderr(errors),
+        ):
+            cluster.install(["g-v2.tgz", "d-v2.tgz"], ["g.json", "d.json"])
+
+        self.assertIn("temporary rollout failure", errors.getvalue())
+        state = cluster.objects[("configmap", agent_telemetry.INSTALL_STATE)]["data"]
+        self.assertEqual(
+            state[agent_telemetry.GATEWAY_TOKEN_FINGERPRINT_KEY],
+            original_loaded_fingerprint,
+        )
+
+    def test_writer_token_without_service_account_uid_is_renewed(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        legacy_token = (
+            "header."
+            + base64.urlsafe_b64encode(
+                json.dumps({"exp": int(time.time()) + 60 * 60}).encode()
+            )
+            .decode()
+            .rstrip("=")
+            + ".signature"
+        )
+        secret = cluster.objects[("secret", agent_telemetry.HEADERS_SECRET)]
+        content = agent_telemetry._headers_text(legacy_token, cluster.ns, "42").encode()
+        secret["data"]["headers"] = base64.b64encode(content).decode()
+        cluster.calls.clear()
+
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+
+        self.assertEqual(
+            sum(
+                "create" in args
+                and "token" in args
+                and agent_telemetry.WRITER_SA in args
+                for args, _ in cluster.calls
+            ),
+            1,
+        )
+
+    def test_recreated_writer_service_account_renews_bound_token(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        old_secret = cluster.objects[("secret", agent_telemetry.HEADERS_SECRET)]
+        old_token = agent_telemetry._decode_headers_secret(old_secret)[
+            "authorization"
+        ].removeprefix("Bearer ")
+        old_uid = agent_telemetry.token_service_account_uid(old_token)
+
+        cluster.objects.pop(("serviceaccount", agent_telemetry.WRITER_SA))
+        cluster.calls.clear()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+
+        new_secret = cluster.objects[("secret", agent_telemetry.HEADERS_SECRET)]
+        new_token = agent_telemetry._decode_headers_secret(new_secret)[
+            "authorization"
+        ].removeprefix("Bearer ")
+        new_uid = cluster.objects[("serviceaccount", agent_telemetry.WRITER_SA)][
+            "metadata"
+        ]["uid"]
+        token_requests = sum(
+            "create" in args and "token" in args and agent_telemetry.WRITER_SA in args
+            for args, _ in cluster.calls
+        )
+        self.assertEqual(token_requests, 1)
+        self.assertNotEqual(old_uid, new_uid)
+        self.assertEqual(agent_telemetry.token_service_account_uid(new_token), new_uid)
+        self.assertNotEqual(new_token, old_token)
+
+    def test_gateway_token_marker_rejects_token_near_expiry(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        secret = cluster.objects[("secret", agent_telemetry.HEADERS_SECRET)]
+        headers = agent_telemetry._decode_headers_secret(secret)
+        token = self.token_with_expiry(
+            headers["authorization"].removeprefix("Bearer "), int(time.time()) + 60
+        )
+        agent_telemetry.ensure_headers_secret(
+            cluster,
+            token,
+            headers["x-mlflow-workspace"],
+            headers["x-mlflow-experiment-id"],
+        )
+
+        with self.assertRaisesRegex(
+            ValueError, "expires before the configured safety window"
+        ):
+            agent_telemetry.mark_gateway_token_loaded(
+                cluster, agent_telemetry._token_fingerprint(token)
+            )
+
+    def test_token_request_rejects_grant_too_short_for_rollout_before_use(self):
+        cluster = self.cluster()
+        with (
+            patch.object(
+                agent_telemetry,
+                "token_expiry",
+                return_value=int(time.time()) + 30,
+            ),
+            self.assertRaisesRegex(
+                ValueError, "expires before the operation can complete"
+            ),
+        ):
+            agent_telemetry.request_token(
+                cluster,
+                agent_telemetry.WRITER_SA,
+                "24h",
+                minimum_lifetime=60,
+            )
+
+    def test_retry_restarts_gateway_when_token_was_not_marked_loaded(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        state = cluster.objects[("configmap", installer.INSTALL_STATE)]
+        state["data"].pop(agent_telemetry.GATEWAY_TOKEN_FINGERPRINT_KEY)
+
+        with (
+            patch.object(
+                agent_telemetry,
+                "restart_gateway",
+                side_effect=RuntimeError("gateway restart failed"),
+            ),
+            self.assertRaisesRegex(RuntimeError, "gateway restart failed"),
+        ):
+            cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+
+        self.assertNotIn(
+            agent_telemetry.GATEWAY_TOKEN_FINGERPRINT_KEY,
+            state["data"],
+        )
+        cluster.calls.clear()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        self.assertTrue(
+            any("rollout" in args and "restart" in args for args, _ in cluster.calls)
+        )
+        self.assertEqual(
+            state["data"][agent_telemetry.GATEWAY_TOKEN_FINGERPRINT_KEY],
+            state["data"][agent_telemetry.WRITER_TOKEN_FINGERPRINT_KEY],
+        )
+
+    def test_existing_writer_token_above_max_lifetime_is_replaced(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        secret = cluster.objects[("secret", agent_telemetry.HEADERS_SECRET)]
+        headers = agent_telemetry._decode_headers_secret(secret)
+        valid_token = headers["authorization"].removeprefix("Bearer ")
+        self.assertEqual(
+            agent_telemetry.current_writer_token(
+                cluster, cluster.ns, "42", minimum_lifetime=300
+            ),
+            valid_token,
+        )
+        headers["authorization"] = "Bearer " + self.token_with_expiry(
+            valid_token, int(time.time()) + 3 * 24 * 60 * 60
+        )
+        secret["data"]["headers"] = base64.b64encode(
+            "\n".join(f"{key}={value}" for key, value in headers.items()).encode()
+        ).decode()
+        self.assertIsNone(
+            agent_telemetry.current_writer_token(
+                cluster, cluster.ns, "42", minimum_lifetime=300
+            )
+        )
+        cluster.calls.clear()
+
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        self.assertEqual(
+            sum(
+                "create" in args
+                and "token" in args
+                and agent_telemetry.WRITER_SA in args
+                for args, _ in cluster.calls
+            ),
+            1,
+        )
+
+    def test_token_request_rejects_lifetime_longer_than_requested(self):
+        cluster = self.cluster()
+        long_lived_token = (
+            "header."
+            + base64.urlsafe_b64encode(
+                json.dumps({"exp": int(time.time()) + 3 * 24 * 60 * 60}).encode()
+            )
+            .decode()
+            .rstrip("=")
+            + ".signature"
+        )
+        with (
+            patch.object(cluster, "run", return_value=long_lived_token),
+            self.assertRaisesRegex(ValueError, "longer-lived than requested"),
+        ):
+            agent_telemetry.request_token(cluster, agent_telemetry.WRITER_SA, "24h")
+
+    def test_mlflow_auth_failure_disables_relay_without_blocking_install(self):
+        self.mlflow_error_status = 403
+        cluster = self._cluster_with_mlflow()
+        output = io.StringIO()
+        with redirect_stderr(output):
+            cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        self.assertTrue(cluster.releases)
+        self.assertIn("Agent trace relay disabled", output.getvalue())
+        self.assertNotIn(("secret", agent_telemetry.HEADERS_SECRET), cluster.objects)
+        self.assertNotIn(("serviceaccount", agent_telemetry.WRITER_SA), cluster.objects)
+
+    def test_missing_mlflow_service_disables_relay_without_creating_credentials(self):
+        cluster = self._cluster_with_mlflow()
+        cluster.objects.pop(("service", "mlflow"))
+        cluster.objects.pop(("endpoints", "mlflow"))
+        output = io.StringIO()
+        with redirect_stderr(output):
+            cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        self.assertTrue(cluster.releases)
+        self.assertIn("Managed MLflow Service was not found", output.getvalue())
+        self.assertNotIn(("configmap", agent_telemetry.CA_CONFIGMAP), cluster.objects)
+        self.assertNotIn(("secret", agent_telemetry.HEADERS_SECRET), cluster.objects)
+        self.assertNotIn(("serviceaccount", agent_telemetry.WRITER_SA), cluster.objects)
+
+    def test_ca_failure_disables_relay_without_blocking_install(self):
+        cluster = self._cluster_with_mlflow()
+        output = io.StringIO()
+        with (
+            patch.object(
+                agent_telemetry,
+                "ensure_ca_configmap",
+                side_effect=ValueError("CA unavailable"),
+            ),
+            redirect_stderr(output),
+        ):
+            cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        self.assertTrue(cluster.releases)
+        self.assertIn("Agent trace relay disabled", output.getvalue())
+        self.assertNotIn(("secret", agent_telemetry.HEADERS_SECRET), cluster.objects)
+
+    def test_secret_update_refuses_unowned_resource(self):
+        cluster = self.cluster()
+        cluster.adopt_existing = True
+        cluster.objects[("namespace", cluster.ns)] = {"metadata": {"name": cluster.ns}}
+        cluster.objects[("secret", agent_telemetry.HEADERS_SECRET)] = {
+            "metadata": {"name": agent_telemetry.HEADERS_SECRET, "labels": {}},
+            "data": {},
+        }
+        with self.assertRaisesRegex(ValueError, "not labelled as installer-owned"):
+            agent_telemetry.ensure_headers_secret(
+                cluster, "some-token", cluster.ns, "42"
+            )
+
+    def test_headers_secret_apply_error_does_not_expose_encoded_token(self):
+        cluster = self.cluster()
+        token = "sensitive-test-bearer-token"
+        encoded_headers = base64.b64encode(
+            agent_telemetry._headers_text(token, cluster.ns, "42").encode()
+        ).decode()
+        original_run = cluster.run
+
+        def reject_secret_apply(args, payload=None):
+            if "apply" in args:
+                raise RuntimeError(f"rejected patch: {encoded_headers}")
+            return original_run(args, payload)
+
+        with (
+            patch.object(cluster, "run", side_effect=reject_secret_apply),
+            self.assertRaisesRegex(
+                RuntimeError, "Could not apply the MLflow trace headers Secret"
+            ) as error,
+        ):
+            agent_telemetry.ensure_headers_secret(cluster, token, cluster.ns, "42")
+
+        self.assertNotIn(token, str(error.exception))
+        self.assertNotIn(encoded_headers, str(error.exception))
+
+    def test_headers_secret_patch_error_does_not_expose_encoded_token(self):
+        cluster = self.cluster()
+        cluster.adopt_existing = True
+        cluster.objects[("namespace", cluster.ns)] = {"metadata": {"name": cluster.ns}}
+        old_headers = agent_telemetry._headers_text("old-token", cluster.ns, "42")
+        cluster.objects[("secret", agent_telemetry.HEADERS_SECRET)] = {
+            "metadata": {
+                "name": agent_telemetry.HEADERS_SECRET,
+                "labels": {installer.OWNER: installer.OWNER_VALUE},
+                "resourceVersion": "1",
+            },
+            "data": {"headers": base64.b64encode(old_headers.encode()).decode()},
+        }
+        token = "sensitive-new-bearer-token"
+        encoded_headers = base64.b64encode(
+            agent_telemetry._headers_text(token, cluster.ns, "42").encode()
+        ).decode()
+        original_run = cluster.run
+
+        def reject_patch(args, payload=None):
+            if "patch" in args:
+                raise RuntimeError(f"rejected patch: {encoded_headers}")
+            return original_run(args, payload)
+
+        with (
+            patch.object(cluster, "run", side_effect=reject_patch),
+            self.assertRaisesRegex(
+                RuntimeError, "Could not update the MLflow trace headers Secret"
+            ) as error,
+        ):
+            agent_telemetry._replace_headers_secret_token(cluster, token, force=True)
+
+        self.assertNotIn(token, str(error.exception))
+        self.assertNotIn(encoded_headers, str(error.exception))
+
+    def test_gateway_config_contains_no_secret_material(self):
+        gateway, _ = self._gateway_values()
+        rendered = json.dumps(gateway)
+        self.assertNotIn("Bearer", rendered)
+        self.assertNotIn("fake-signature", rendered)
+        self.assertEqual(
+            set(gateway["gatewayConfig"]["openshell.gateway.otlp.agent"]),
+            {"enabled", "endpoint", "protocol", "headers_file", "ca_file"},
+        )
+
+    def test_rotation_updates_secret_and_restarts_gateway(self):
+        cluster = self.cluster()
+        cluster.config["gateway"]["database"] = {"mode": "postgresql"}
+        cluster.objects[("namespace", cluster.ns)] = {
+            "metadata": {
+                "name": cluster.ns,
+                "labels": {installer.OWNER: installer.OWNER_VALUE},
+            }
+        }
+        cluster.objects[("configmap", installer.INSTALL_STATE)] = {
+            "metadata": {
+                "name": installer.INSTALL_STATE,
+                "labels": {installer.OWNER: installer.OWNER_VALUE},
+            },
+            "data": {},
+        }
+        cluster.objects[("serviceaccount", agent_telemetry.WRITER_SA)] = {
+            "metadata": {
+                "name": agent_telemetry.WRITER_SA,
+                "labels": {installer.OWNER: installer.OWNER_VALUE},
+            }
+        }
+        workload_kind = agent_telemetry.gateway_workload_kind(cluster)
+        cluster.objects[(workload_kind, "openshell")] = {
+            "metadata": {"name": "openshell"}
+        }
+        old_token = "old-token"
+        content = agent_telemetry._headers_text(old_token, cluster.ns, "42")
+        cluster.objects[("secret", agent_telemetry.HEADERS_SECRET)] = {
+            "metadata": {
+                "name": agent_telemetry.HEADERS_SECRET,
+                "labels": {installer.OWNER: installer.OWNER_VALUE},
+                "resourceVersion": "1",
+            },
+            "data": {"headers": base64.b64encode(content.encode()).decode()},
+        }
+        agent_telemetry.rotate_agent_trace_token(cluster)
+        commands = [args for args, _ in cluster.calls]
+        restart = next(
+            i
+            for i, args in enumerate(commands)
+            if "rollout" in args and "restart" in args
+        )
+        update = next(i for i, args in enumerate(commands) if "patch" in args)
+        self.assertGreater(restart, update)
+        self.assertIn("deployment/openshell", commands[restart])
+        self.assertTrue(
+            any("rollout" in args and "status" in args for args in commands)
+        )
+
+    def test_manual_rotation_requires_trusted_namespace_or_explicit_adoption(self):
+        cluster = self.cluster()
+        # In-namespace labels alone are not evidence that this installer owns
+        # the namespace or its existing trace credentials.
+        cluster.objects[("namespace", cluster.ns)] = {"metadata": {"name": cluster.ns}}
+        cluster.objects[("configmap", agent_telemetry.INSTALL_STATE)] = {
+            "metadata": {
+                "name": agent_telemetry.INSTALL_STATE,
+                "labels": {installer.OWNER: installer.OWNER_VALUE},
+            }
+        }
+        cluster.objects[("serviceaccount", agent_telemetry.WRITER_SA)] = {
+            "metadata": {
+                "name": agent_telemetry.WRITER_SA,
+                "labels": {installer.OWNER: installer.OWNER_VALUE},
+            }
+        }
+        content = agent_telemetry._headers_text("existing-token", cluster.ns, "42")
+        cluster.objects[("secret", agent_telemetry.HEADERS_SECRET)] = {
+            "metadata": {
+                "name": agent_telemetry.HEADERS_SECRET,
+                "labels": {installer.OWNER: installer.OWNER_VALUE},
+                "resourceVersion": "1",
+            },
+            "data": {"headers": base64.b64encode(content.encode()).decode()},
+        }
+        original_secret = copy.deepcopy(
+            cluster.objects[("secret", agent_telemetry.HEADERS_SECRET)]
+        )
+
+        with self.assertRaisesRegex(ValueError, "--adopt-existing"):
+            agent_telemetry.rotate_agent_trace_token(cluster)
+
+        self.assertEqual(
+            cluster.objects[("secret", agent_telemetry.HEADERS_SECRET)],
+            original_secret,
+        )
+        self.assertFalse(
+            any("create" in args and "token" in args for args, _ in cluster.calls)
+        )
+        self.assertFalse(any("patch" in args for args, _ in cluster.calls))
+
+    def test_gateway_reset_values_keeps_generated_overlay(self):
+        cluster = self._cluster_with_mlflow()
+        gateway_file = self.root / "gateway.json"
+        dashboard_file = self.root / "dashboard.json"
+        gateway_file.write_text("{}")
+        dashboard_file.write_text("{}")
+        cluster.install(
+            [str(self.root / "g.tgz"), str(self.root / "d.tgz")],
+            [str(gateway_file), str(dashboard_file)],
+        )
+        helm_calls = [
+            args for args, _ in cluster.calls if args[:2] == ["helm", "upgrade"]
+        ]
+        self.assertEqual(len(helm_calls), 2)
+        self.assertTrue(all("--reset-values" in args for args in helm_calls))
+        values = json.loads(gateway_file.read_text())
+        self.assertIn("openshell.gateway.otlp.agent", values["gatewayConfig"])
+        self.assertIn("extraVolumes", values["server"])
 
 
 if __name__ == "__main__":
