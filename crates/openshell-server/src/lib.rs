@@ -3047,7 +3047,7 @@ mod tests {
     use axum::{Router, routing::get};
     use openshell_core::{
         Config, MetricsTlsConfig, NetworkSupervisorTrustBundle,
-        proto::{HealthRequest, open_shell_client::OpenShellClient},
+        proto::{HealthRequest, ServiceStatus, open_shell_client::OpenShellClient},
     };
     use rcgen::{CertificateParams, KeyUsagePurpose};
     use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
@@ -3547,6 +3547,29 @@ mod tests {
         assert_ne!(response.status(), StatusCode::NOT_FOUND);
     }
 
+    /// The CLI's edge tunnel proxy carries gRPC over `/_ws_tunnel` to the
+    /// production gateway listener when the tunnel is enabled. The listener
+    /// is plaintext: the proxy trusts only the system store, so it can't
+    /// reach a listener with a test CA.
+    #[tokio::test]
+    async fn edge_tunnel_proxy_reaches_grpc_through_websocket_tunnel() {
+        let (addr, shutdown, handle) =
+            start_plaintext_gateway_listener_with(|config| config.enable_websocket_tunnel = true)
+                .await;
+        let proxy =
+            openshell_sdk::edge_tunnel::start_tunnel_proxy(&format!("http://{addr}"), "edge-token")
+                .await
+                .unwrap();
+
+        let mut client = OpenShellClient::connect(format!("http://{}", proxy.local_addr))
+            .await
+            .unwrap();
+        let response = client.health(HealthRequest {}).await.unwrap().into_inner();
+        assert_eq!(response.status, ServiceStatus::Healthy as i32);
+
+        stop_listener(shutdown, handle).await;
+    }
+
     async fn start_tls_gateway_listener(
         bind_addr: &str,
         enable_loopback_service_http: bool,
@@ -3579,22 +3602,18 @@ mod tests {
 
     async fn start_plaintext_gateway_listener()
     -> (SocketAddr, watch::Sender<bool>, tokio::task::JoinHandle<()>) {
-        start_plaintext_gateway_listener_with_service_routing(true).await
+        start_plaintext_gateway_listener_with(|config| config.service_routing.enabled = true).await
     }
 
-    async fn start_plaintext_gateway_listener_with_service_routing(
-        enabled: bool,
+    async fn start_plaintext_gateway_listener_with(
+        configure: impl FnOnce(&mut Config),
     ) -> (SocketAddr, watch::Sender<bool>, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("failed to bind test listener");
         let listen_addr = listener.local_addr().expect("failed to read local addr");
         let mut state = test_state(listen_addr, false).await;
-        Arc::get_mut(&mut state)
-            .unwrap()
-            .config
-            .service_routing
-            .enabled = enabled;
+        configure(&mut Arc::get_mut(&mut state).unwrap().config);
         let service = MultiplexService::new(state);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let handle = tokio::spawn(serve_gateway_listener(
@@ -3613,7 +3632,8 @@ mod tests {
     #[tokio::test]
     async fn gateway_routing_opt_out_keeps_control_plane_available() {
         let (addr, shutdown, handle) =
-            start_plaintext_gateway_listener_with_service_routing(false).await;
+            start_plaintext_gateway_listener_with(|config| config.service_routing.enabled = false)
+                .await;
         let mut client = OpenShellClient::connect(format!("http://{addr}"))
             .await
             .unwrap();

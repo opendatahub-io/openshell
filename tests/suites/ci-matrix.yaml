@@ -49,6 +49,7 @@ suites:
   features/oidc-auth:                 { family: features, package: oidc-auth }
   features/otlp-relay:                { family: features, package: otlp-relay }
   features/otlp-relay-inactive:       { family: features, package: otlp-relay-inactive }
+  features/policy-activation:         { family: features, package: policy-activation }
   features/policy-dns-ipv6:           { family: features, package: policy-dns-ipv6 }
   features/provider-refresh:          { family: features, package: provider-refresh }
   features/provider-rotation:         { family: features, package: provider-rotation }

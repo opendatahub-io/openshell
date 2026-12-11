@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "policy-activation"
+description = "Features suite: a sandbox whose image policy is invalid with its providers waits for repair before launch"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+repository = "https://github.com/ai-openshell/openshell"
+publish = false
+
+[[test]]
+name = "policy-activation"
+path = "tests/policy_activation.rs"
+harness = false
+
+[dependencies]
+container-engine-support = { path = "../../../support/container-engine" }
+openshell-testkit = { path = "../../../testkit/testkit" }
+tokio = { version = "1.43", features = ["time"] }
