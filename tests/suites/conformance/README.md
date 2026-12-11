@@ -16,7 +16,7 @@ target (`harness = false`), so `openshell-conformance run`,
 | `exec-cli` | `sandbox exec` through the CLI: complete large output, piped stdin up to the 4 MiB limit, early exit, a forced TTY, unreadable stdin |
 | `attach` | `sandbox connect` to the main process: one input owner, read-only viewers, history replay on reconnect, stop and start while attached, a main exit of 255 |
 | `ssh` | The SSH host key: the same in get, list, and `ssh`; kept across stop and start; new for a recreated sandbox |
-| `persistent-workspace` | Files in `/sandbox` survive stop and start |
+| `persistent-workspace` | Files in `/sandbox` survive stop and start; `/sandbox` belongs to the sandbox user and no other user can write to it |
 | `policy-advisor` | `policy.local` accepts a proposed rule; a denied address or hostname yields one draft rule |
 | `policy-dns` | A client that keeps a policy DNS address can open new connections to it after the lookup |
 | `file-transfer` | `sandbox upload` and `download`: round trips, file modes and symlinks outside the workspace, `.gitignore` filtering, workspace-escape and option-looking names, a large upload |
@@ -104,8 +104,8 @@ leave driver behavior alone.
 - Assert `phase` and `exit_code`. Don't assert condition reasons.
 - Check that something did not happen by reading state, not by sleeping.
 - Don't test behavior that only some drivers have. A test that can't pass on
-  every environment isn't conformance; put it in `tests/suites/features` or
-  `tests/suites/drivers`.
+  every environment isn't conformance; put it in `tests/suites/features` or `tests/suites/drivers`. The Docker,
+  Podman and VM driver suites live in `ai-openshell/desktop`.
 - Use the CLI for upload, download, connect and forward. Rely on its exit code
   and `--output json`.
 - Add a testkit helper instead of calling raw gRPC from a test.

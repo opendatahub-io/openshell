@@ -533,44 +533,26 @@ during the upgrade, the older replicas serialize every mutation across the
 fleet. Mutations can be slower and can briefly fail under load until the
 rollout finishes.
 
-### Activate Sandbox Updates
+### Sandbox Update Upgrades and Rollbacks
 
-Sandbox configuration updates default to disabled. Setting
-`[openshell.gateway] enable_sandbox_updates = true` is an operator
-attestation that the deployment uniformly supports the image-update protocol.
-Use this sequence before activating the
-[separate update service](/how-it-works/sandboxes/overview#update-the-image-of-a-stopped-sandbox).
+Do not submit [sandbox compute updates](/how-it-works/sandboxes/overview#update-the-image-of-a-stopped-sandbox)
+during a mixed-version rollout. Before resuming updates, retire every
+incompatible gateway that can write to the database, including unregistered
+processes and Jobs. Let their outstanding driver operations finish. Pin
+compatible images and remove launch configurations that could bring old
+writers back.
 
-1. Keep the setting false throughout the rolling upgrade. Drain and retire
-   every incompatible gateway, including unregistered processes and Jobs, and
-   settle all outstanding driver operations they started. A completed
-   Kubernetes rollout alone does not establish this.
-2. Prevent incompatible gateways from returning. Pin compatible images and
-   retire old rollback targets, Jobs, and other launch configurations that could
-   reconnect to the database.
-3. Confirm live gateway membership records advertise sandbox-update protocol 1.
-   Missing or incompatible capabilities, malformed records, and truncated
-   membership reads reject updates. These observations are not durable proof
-   of fleet compatibility. Expiry or absence of a membership record does not
-   prove that its process and driver work have stopped.
-4. Activate the flag only after completing retirement and preventing old
-   gateways from returning. See the exact
-   [TOML, environment, process flag, and Helm forms](/how-it-works/gateways/configuration#sandbox-updates).
+With PostgreSQL, the gateway rejects new compute updates if a live member
+record lacks sandbox-update protocol 1 or if the membership read is malformed or
+truncated. The check cannot prove old writers have retired or prevent them from
+returning. An absent or expired record is not proof that a process has stopped.
+Metadata-only updates do not use this check.
 
-A pending image update atomically sets the existing
-`provisioning.driver_operation_pending` and `provisioning.driver_operation_id`
-fields alongside private image intent. Start, stop, and provisioning-retry paths honor this per-sandbox barrier, including after a
-legacy public record round-trip. Successful reconciliation preserves current
-provisioning diagnostics and clocks, clears the pending flag, and retains the
-new operation ID to fence delayed callbacks. Previously absent provisioning
-remains absent unless concurrent writes added diagnostics or clocks. This
-barrier does not replace the deployment activation checklist.
-Image intent and revision are not new public `SandboxStatus` fields.
-
-Do not downgrade while updates are pending or retained sandboxes require the
-private revision protocol. SQLite supports one gateway process only. For a
-SQLite gateway, activation attests that the old process has stopped; a shared
-SQLite file is not an HA deployment.
+Before rolling back to an incompatible release, stop submitting compute updates
+and let pending updates finish. Do not roll back while any retained sandbox
+still requires the private update revision protocol. Setting the legacy opt-in
+to `false` does not block new updates. For SQLite, stop the old gateway before
+starting its replacement; sharing a SQLite file between gateways is unsupported.
 
 ## (Experimental) Multi-tenant supervisor
 
@@ -586,7 +568,7 @@ replicas so sandboxes can fail over:
 gatewayConfig:
   openshell.drivers.kubernetes:
     # Creates a supervisor Deployment alongside the gateway.
-    # Per-workspace and per-node supervisor options are planned.
+    # Use supervisor_topology: node for one supervisor per node.
     supervisor_topology: gateway
 
 supervisor:
@@ -604,6 +586,17 @@ supervisor:
 
 The chart creates the supervisor Deployment and connects it to the gateway.
 Tune the pool through the top-level `supervisor` values.
+
+Each supervisor authenticates with a gateway-minted supervisor token and a
+Pod-bound token for the chart's `<release>-supervisor` ServiceAccount. Allow
+only cluster administrators to create Pods that use that ServiceAccount or to
+`create` its `serviceaccounts/token` subresource.
+
+Supervisors from earlier releases send no Pod-bound token, so the gateway
+admits a supervisor without one until you set
+`supervisor.requireIdentityToken=true`. Set it after an upgrade finishes
+rolling every supervisor Pod; from then on, a copy of the token Secret alone
+can't attach as a supervisor.
 
 The chart sets no supervisor affinity by default. The example rule places each
 supervisor replica on a different node, so losing one node leaves another
@@ -685,7 +678,7 @@ Three values set how many sandboxes the cluster can run:
 
 | Value | Default | Range | Meaning |
 |---|---|---|---|
-| `supervisor.pool.maxInstancesPerMember` | `128` | `1` to `1024` | Sandboxes one supervisor runs. |
+| `supervisor.pool.maxInstancesPerMember` | `128` (`300` with `supervisor_topology: node`) | `1` to `1024` | Sandboxes one supervisor runs. |
 | `supervisor.pool.maxMembersPerGateway` | `32` | `1` or more | Supervisors one gateway replica serves. |
 | `replicaCount` | `1` | | Gateway replicas. |
 
@@ -727,6 +720,65 @@ helm pull oci://quay.io/ai-openshell/charts/openshell --version <version> --unta
 helm install openshell ./openshell -n openshell \
   -f openshell/values-scale-10k.yaml --set server.externalDbSecret=<secret>
 ```
+
+### Run one supervisor per node
+
+With `supervisor_topology: node`, the chart runs the shared supervisor as a
+DaemonSet, and each sandbox is served by the supervisor on its workload's node.
+A sandbox never moves to another node's supervisor.
+
+```yaml
+gatewayConfig:
+  openshell.drivers.kubernetes:
+    supervisor_topology: node
+```
+
+Each supervisor's Pod-bound token also proves its node, so the gateway accepts
+a supervisor only for its own node. Anyone who can create Pods or tokens for
+the supervisor ServiceAccount can still claim any node. We recommend the
+`Node` authorizer and the `NodeRestriction` admission plugin, so a compromised
+node's kubelet can't obtain tokens for another node's supervisor.
+
+Sandbox Pods require a supervisor Pod on their node, so run a supervisor on
+every node that can host a sandbox. If sandbox templates tolerate node taints,
+set the same tolerations in `supervisor.tolerations`; if they select a node
+pool, cover it with `supervisor.nodeSelector`. GPU nodes usually need:
+
+```yaml
+supervisor:
+  tolerations:
+    - key: nvidia.com/gpu
+      operator: Exists
+      effect: NoSchedule
+```
+
+If a sandbox's workload isn't scheduled, or its node's supervisor doesn't
+attach, within `runtime_bootstrap_grace_seconds` (300 seconds by default), a
+new sandbox enters `Error` with the cause and is deleted, and a restarted one
+stops. The window includes adding a node and starting its supervisor, so raise
+it if a cluster autoscaler adds sandbox nodes more slowly.
+
+Each supervisor accepts `supervisor.pool.maxInstancesPerMember` sandboxes, 300
+by default in this topology; set it to at least the kubelet `maxPods` of your
+sandbox nodes. Switching an existing release with `--reuse-values` keeps the
+earlier default of 128; use `--reset-then-reuse-values`. Size
+`supervisor.resources` for the sandboxes per node, and keep `replicaCount` ×
+`supervisor.pool.maxMembersPerGateway` at or above your sandbox node count. If
+your CNI allocates from each node's Pod CIDR, a `/24` holds about 250 Pods.
+
+The chart renders no PodDisruptionBudget or HPA for the DaemonSet and ignores
+`supervisor.replicas`. A rollout replaces
+`supervisor.updateStrategy.maxUnavailable` supervisors at once, default 1. When
+a node's supervisor restarts, its sandboxes pause until the replacement
+attaches within `supervisor.recoveryTimeoutSeconds`. A lost node takes its
+sandboxes with it. Set `supervisor.priorityClassName: system-node-critical` so
+other Pods are preempted or evicted before the supervisor. Clusters that limit
+critical priority classes to `kube-system` need a ResourceQuota that allows it
+in the release namespace.
+
+Switching `supervisor_topology` between `gateway` and `node` terminates
+running shared sandboxes at the recovery timeout. Restart them to run under
+the new topology.
 
 ## Next Steps
 

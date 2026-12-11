@@ -332,9 +332,6 @@ metrics_bind_address  = "0.0.0.0:9090"
 
 log_level             = "info"
 
-# Activate only after retiring incompatible gateways and outstanding driver work.
-enable_sandbox_updates = false
-
 # Activate only after every gateway that can serve traffic supports workspace secrets.
 enable_workspace_secrets = false
 # Let mTLS operators read workspace secret values.
@@ -739,43 +736,19 @@ until callers request a fresh URL.
 
 ## Sandbox Updates
 
-`[openshell.gateway] enable_sandbox_updates` defaults to `false`. It gates
-the separate `openshell.v1.SandboxUpdates/UpdateSandbox` RPC on the existing
-gateway listener. It gates image, command, environment, label, and annotation
-updates for stopped sandboxes. Upgrade every gateway before activation.
-Disabling the flag stops new updates; accepted updates still recover automatically.
-The equivalent gateway process flag and environment variable
-are `--enable-sandbox-updates true` and
-`OPENSHELL_ENABLE_SANDBOX_UPDATES=true`.
+[Stopped sandbox updates](/how-it-works/sandboxes/overview#update-the-image-of-a-stopped-sandbox)
+do not require an opt-in. The gateway still accepts these deprecated inputs
+but ignores their values:
 
-Enable it only after completing the
-[activation checklist](/kubernetes/high-availability#activate-sandbox-updates).
-Setting it to `true` attests that every gateway that can write the database is
-compatible and incompatible gateways cannot return. Keep it false throughout a
-rolling upgrade, including while outstanding operations from retired gateways
-settle. Gateway membership checks fail closed but do not prove retirement. PostgreSQL
-administrative and monitoring sessions do not block updates; connection
-`application_name` settings are preserved.
+- `enable_sandbox_updates` in `[openshell.gateway]`, including when rendered
+  from `gatewayConfig` under `openshell.gateway` in Helm values.
+- The `--enable-sandbox-updates` gateway process flag.
+- The `OPENSHELL_ENABLE_SANDBOX_UPDATES` environment variable.
 
-For a schema-v2 file, set:
-
-```toml
-[openshell.gateway]
-enable_sandbox_updates = true
-```
-
-The canonical Helm values form uses a dotted table key:
-
-```yaml
-gatewayConfig:
-  "openshell.gateway":
-    enable_sandbox_updates: true
-```
-
-This is not an automatic mixed-version migration switch. Do not downgrade while
-an image update is pending or retained sandboxes require the private image
-revision protocol. SQLite supports one gateway process only; activation attests
-that the previous process has stopped, not that sharing a SQLite file enables HA.
+An explicit `false` in the gateway TOML logs a warning at startup. An omitted
+key or `true` is silent, and the flag and environment variable never warn.
+For mixed-version deployments, follow the
+[sandbox update upgrade and rollback guidance](/kubernetes/high-availability#sandbox-update-upgrades-and-rollbacks).
 
 ## Workspace Secrets
 
@@ -938,7 +911,7 @@ On SQLite, writers are serialized regardless of pool size, so a larger ceiling b
 
 ## Shared Supervisor Pool
 
-`[openshell.gateway.supervisor_pool]` tunes the shared supervisor pool used with the Kubernetes driver's `supervisor_topology = "gateway"`. The Helm chart renders this table from `supervisor.*` values and rejects a hand-written one.
+`[openshell.gateway.supervisor_pool]` tunes the shared supervisor pool used with the Kubernetes driver's `supervisor_topology = "gateway"` or `"node"`. The Helm chart renders this table from `supervisor.*` values and rejects a hand-written one.
 
 ```toml
 [openshell.gateway.supervisor_pool]
@@ -989,11 +962,11 @@ The gateway queues OCSF independently of `RUST_LOG`, excludes ordinary diagnosti
 
 Metrics include `openshell_ocsf_log_queued_total`, `openshell_ocsf_log_written_total`, `openshell_ocsf_log_queue_records`, `openshell_ocsf_log_queue_bytes`, `openshell_ocsf_log_dropped_total` (with a bounded `reason` label), and `openshell_ocsf_log_writer_errors_total`. Recovery reports discarded bytes through `openshell_ocsf_log_recovery_discarded_bytes_total`, not an invented lost-record count. Warnings report writer failures independently of this file.
 
-Allow enough retention and disk space for shipper outages. Graceful shutdown allows five seconds for draining; outstanding OS writes remain uncertain if they outlast that budget. Flush does not mean fsync. The file is a best-effort collection boundary, not durable acceptance, a replay protocol, or proof of a complete audit history. See [OCSF JSON export](/observability/ocsf-json-export) for the separate sandbox-local output.
+Allow enough retention and disk space for shipper outages. Graceful shutdown allows five seconds for draining; outstanding OS writes remain uncertain if they outlast that budget. Flush does not mean fsync. The file is a best-effort collection boundary, not durable acceptance, a replay protocol, or proof of a complete audit history. See [Sandbox Supervisors](/observability/ocsf-events#sandbox-supervisors) for the separate sandbox-local output.
 
 ## Gateway Mutation Records
 
-`[openshell.gateway.audit]` adds optional details to [gateway mutation records](/observability/ocsf-json-export#gateway-mutation-records).
+`[openshell.gateway.audit]` adds optional details to [gateway mutation records](/observability/ocsf-events#gateway-mutation-records).
 
 ```toml
 [openshell.gateway.audit]
@@ -1120,11 +1093,7 @@ The local `mise run helm:k3s:create` workflow installs a trace collector and UI,
 enables Agent Sandbox controller tracing on supported releases, and configures
 both the controller and the existing Skaffold deployment to export traces to it
 automatically.
-The local `gateway`, `gateway:docker`, `gateway:podman`, and `gateway:vm` tasks
-also set the gateway installation name in their generated configuration. Their
-defaults are driver-specific (`kubernetes-dev`, `docker-dev`, `podman-dev`, and
-`vm-dev`), and their documented `OPENSHELL_*_GATEWAY_NAME` overrides update both
-CLI registration and exported telemetry identity.
+
 Run `mise run helm:k3s:forward` to forward OTLP/gRPC to local port `4317` and
 the trace UI to local port `18888`. When Skaffold has deployed a Kubernetes
 gateway, the task also forwards it to local port `8090`; otherwise it continues
@@ -1134,7 +1103,7 @@ gateway under the worktree-specific k3d cluster name; select it with
 tasks export spans and OCSF log records to the forwarded receiver
 automatically.
 
-In-process compute drivers read their backend-specific settings from `[openshell.drivers.<name>]`. An external driver's gateway table supplies only its `socket_path`; configure the external driver process itself through that binary's flags or environment variables. A driver that advertises `supports_sandbox_authentication` may authenticate an opaque bootstrap credential through the compute-driver protocol. It must return the same non-empty runtime identity from sandbox creation and credential authentication. Start requests include the previously recorded opaque identity so the driver can preserve the stable resource while rotating generation-specific compute. For `IssueSandboxToken`, the gateway verifies the sandbox exists and the driver/runtime identity matches the durable provisioning record before returning a generation-bound session JWT. The in-process Kubernetes driver reads `service_account_name`, `workspace_mode`, and namespace discovery from `[openshell.drivers.kubernetes]`; an external Kubernetes driver receives the equivalent values through its own CLI or environment contract.
+In-process compute drivers read their backend-specific settings from `[openshell.drivers.<name>]`. An external driver's gateway table supplies only its `socket_path`; configure the external driver process itself through that binary's flags or environment variables. On Linux and macOS `socket_path` is a Unix domain socket path. On Windows it is a local named pipe, written in a TOML literal string (single quotes) so the backslashes are kept: `socket_path = '\\.\pipe\example-compute'`. The gateway connects only to a pipe owned by the account it runs as, checking on every connect and reconnect, and the driver must already be running because the gateway does not start it. See [Compute drivers](/extensibility/drivers) for the pipe's access-list requirements. A driver that advertises `supports_sandbox_authentication` may authenticate an opaque bootstrap credential through the compute-driver protocol. It must return the same non-empty runtime identity from sandbox creation and credential authentication. Start requests include the previously recorded opaque identity so the driver can preserve the stable resource while rotating generation-specific compute. For `IssueSandboxToken`, the gateway verifies the sandbox exists and the driver/runtime identity matches the durable provisioning record before returning a generation-bound session JWT. The in-process Kubernetes driver reads `service_account_name`, `workspace_mode`, and namespace discovery from `[openshell.drivers.kubernetes]`; an external Kubernetes driver receives the equivalent values through its own CLI or environment contract.
 
 ### OTLP Metrics
 
@@ -1172,25 +1141,9 @@ enabled        = true
 endpoint = "http://siem-collector.security.svc:4317" # optional
 ```
 
-Each OCSF event becomes one log record:
-
-| Field | Value |
-|---|---|
-| Body | The OCSF event as a JSON string. |
-| Timestamp | The OCSF `time`. The observed timestamp is when the gateway received the event. |
-| Severity | Unknown, Informational, and Other are INFO, Low is WARN, Medium is WARN2, High is ERROR, Critical is ERROR2, and Fatal is FATAL. The severity text is the OCSF severity name. |
-| Attributes | `ocsf.class_uid`, `ocsf.activity_id`, `ocsf.severity_id`, `ocsf.metadata.uid`, and, for events associated with a sandbox, `openshell.sandbox.id`. |
-| Trace context | The trace and span ID of the sampled span active when the event was emitted, for every OCSF class. Absent when no sampled span was active. |
-
 `schema_version` in this table is deprecated and ignored; the gateway logs a warning at startup when it is set.
 
-Log export is independent of `RUST_LOG` and of `[openshell.gateway.ocsf_log]`; you can enable both. The gateway queues up to 10,000 records, and up to 16 MiB of records including the batch being exported, without blocking event producers. It exports a batch as soon as 100 records or 1 MiB are queued, or 500 ms after the first record of a batch arrives. A record larger than 1 MiB, such as an event for a request with a very long path, is dropped rather than exported.
-
-A failed batch is retried with backoff for up to four attempts, so delivery is at least once. Deduplicate on `ocsf.metadata.uid`. Each attempt can take up to the exporter timeout, 10 seconds by default, so an unresponsive collector can hold a batch for about 40 seconds while new records fill the queue. Records in a batch that still fails, records rejected because the queue is full, and oversized records are dropped and counted. The next exported batch then includes a WARN record with event name `openshell.ocsf.gap`, the number of dropped records in `openshell.ocsf.gap.dropped`, and the time of the first loss in `openshell.ocsf.gap.since_unix_ms`. During shutdown, the gateway attempts each remaining batch once within a five-second budget, then abandons any export still in progress. Records lost during shutdown produce no gap record.
-
-A collector can accept a batch while rejecting some of its records, an OTLP partial success. The gateway counts such a batch as exported, and the exporter logs the number of rejected records as a warning. Gap records and `openshell_ocsf_otlp_dropped_total` cover only records the gateway dropped, so check the collector's own metrics for records it rejected.
-
-Metrics include `openshell_ocsf_otlp_queued_total`, `openshell_ocsf_otlp_exported_total`, `openshell_ocsf_otlp_dropped_total` (with a `reason` label of `queue_capacity`, `queue_bytes`, `oversized`, `export_failed`, `serialization`, or `closed`), `openshell_ocsf_otlp_export_errors_total`, and `openshell_ocsf_otlp_retries_total`.
+For the record format, delivery guarantees, and loss reporting, refer to [OTLP Log Export](/observability/ocsf-events#otlp-log-export).
 
 ### Agent trace relay
 
@@ -1614,7 +1567,7 @@ The Kubernetes, Docker, Podman, and MicroVM driver tables accept two keys that t
 - `policy_dns_ipv6_egress` sets how mediated policy DNS answers AAAA queries: `auto` (default), `enabled`, or `disabled`. `auto` answers AAAA only when the supervisor network namespace has an IPv6 default route and no IPv4 default route. `disabled` answers AAAA with an empty response so dual-stack clients fall back to IPv4.
 - `nat64_prefixes` lists the NAT64 prefixes of the sandbox network as RFC 6052 CIDRs (`/32`, `/40`, `/48`, `/56`, `/64`, or `/96`). The supervisor applies the IPv4 SSRF rules to the IPv4 address embedded in any destination inside these prefixes. It always recognizes the well-known prefix `64:ff9b::/96` and also discovers the network prefix through `ipv4only.arpa` (RFC 7050), so set this key when the network uses a prefix that discovery cannot find.
 
-With `supervisor_topology = "gateway"`, the Helm chart passes the Kubernetes keys to the shared supervisors.
+With `supervisor_topology = "gateway"` or `"node"`, the Helm chart passes the Kubernetes keys to the shared supervisors.
 
 The gateway rejects an unknown mode or a malformed prefix at startup.
 
@@ -1648,6 +1601,8 @@ Each launch gets its own private socket directory, which goes away with the driv
 The gateway runs as a Pod and creates paired workload and supervisor Pods in another namespace. The gateway CA is projected from a Kubernetes Secret into supervisor Pods; user client certificate and key entries in that Secret are not exposed to either Pod.
 
 On IPv6 clusters, set the Helm values `gateway.listenAddress` and `supervisor.listenAddress` to `::`.
+
+Kubernetes sandboxes store the `seed-private-workspace` init command so the `workspace-init` container creates a `0700` `/sandbox` directory owned by the sandbox user. Earlier `openshell-sandbox` runtime images do not recognize `seed-private-workspace`, so upgrade `sandbox_runtime_image` with or before the gateway, and delete and recreate sandboxes created after the upgrade if you roll back to an earlier release.
 
 ```toml
 [openshell]
@@ -1790,6 +1745,23 @@ provider_spiffe_workload_api_socket_path = "/spiffe-workload-api/spire-agent.soc
 # (hot-reloaded on change, e.g. via ConfigMap volume mount).
 # operator_namespace_file      = "/etc/openshell/workspace-namespaces.json"
 
+# Shared supervisor topology for new sandbox generations: "gateway" runs a
+# replicated pool, and "node" runs one supervisor per node for the sandboxes
+# scheduled there. Omit it for a supervisor Pod per sandbox. Helm renders the
+# shared_supervisor table and refuses a hand-written one.
+# supervisor_topology          = "node"
+# [openshell.drivers.kubernetes.shared_supervisor]
+# service_name                 = "openshell-supervisor"
+# service_namespace            = "openshell"
+# runtime_port                 = 5500
+# token_secret_name            = "openshell-supervisor-token"
+# The ServiceAccount the supervisors run as. The gateway verifies its
+# pod-bound token, which in the "node" topology proves each supervisor's node.
+# Without it, the "gateway" topology accepts the supervisor token alone.
+# service_account_name         = "openshell-supervisor"
+# Refuse supervisors without the pod-bound token (supervisor.requireIdentityToken).
+# require_identity_token       = false
+
 [openshell.drivers.kubernetes.managed_ssh_ingress]
 enabled = true
 gateway_namespace = "openshell"
@@ -1910,6 +1882,8 @@ until claimed. The response supplies the assigned identity and credentials, so
 claims do not wait for Kubernetes Secret projection. The runtime makes no bootstrap
 request to the gateway. Shared supervisors receive claims through their existing
 assignment stream. Drain warm pools before changing supervisor topology.
+Warm pools are not supported with `supervisor_topology = "node"`: the gateway
+refuses to prepare a spare before the scheduler picks its node.
 
 A claim keeps the existing Pod and supervisor connection. Policy, credentials,
 and the main process are assigned at claim time. A stopped sandbox starts with
@@ -2027,7 +2001,7 @@ etw_audit = true
 
 `etw_audit` defaults to `false`. Enabling it requires an administrator account
 or membership in Windows Performance Log Users. See
-[OCSF JSON Export](/observability/ocsf-json-export) for durable audit output.
+[Windows MXC Gateways](/observability/ocsf-events#windows-mxc-gateways) for durable audit output.
 
 Follow the [Windows configuration guide](https://github.com/ai-openshell/openshell/blob/windows/docs/how-it-works/gateways/configuration.mdx#mxc)
 for host prerequisites, TLS setup, sandbox creation, and runtime limitations.
@@ -2055,7 +2029,7 @@ image_pull_policy  = "if_not_present"
 # Value assigned to the openshell.sandbox_namespace label on sandbox containers.
 sandbox_label      = "docker-dev"
 # Opt in newly created /sandbox workspaces to driver-owned persistent storage.
-# Does not migrate existing workspaces. Updates also need enable_sandbox_updates.
+# Does not migrate existing workspaces.
 persist_workspace = false
 # host (default) or bridge networking for the supervisor.
 # Operator-owned; sandbox driver config cannot override this choice.
@@ -2106,8 +2080,7 @@ using the default `/sandbox` directory receive a driver-owned local volume.
 Stop/start retains its data; deleting the sandbox removes the owned volume.
 Custom working directories and image-declared volumes overlapping `/sandbox`
 are rejected. Existing writable-layer workspaces remain unchanged. The driver
-advertises image-only updates for persistent workspaces; the gateway also
-requires `enable_sandbox_updates` before accepting them. See
+supports image-only updates for persistent workspaces. See
 [stopped sandbox image updates](/how-it-works/sandboxes/overview#update-the-image-of-a-stopped-sandbox)
 for the supported image layout and update sequence.
 
@@ -2591,12 +2564,23 @@ On Kubernetes, provide a TLS Secret with `tls.crt` and `tls.key` matching
 `*.services.example.com` in each supervisor namespace, and allow your ingress
 clients to reach the app port through NetworkPolicy. The driver mounts the Secret
 only in supervisor containers. Restart supervisors after changing certificates.
-Dedicated and shared supervisors expose the app listener directly on their Pod
-IPs. Route application traffic to the supervisor owning the sandbox, using the
+Service discovery is experimental and supports only shared supervisors
+(`supervisor_topology = "gateway"`).
+Each supervisor registers its app listener once per host process; later service
+installation reports use the gateway's assignment and attachment records without
+looking up each Kubernetes Sandbox resource. The listener is exposed directly
+on the supervisor's Pod IP. Route application traffic to the owning supervisor using the
 configured app port. The driver creates no Kubernetes Service for application
 traffic; ingress integrations manage any routing resources they need.
 Existing supervisor processes retain their startup listener configuration until
 restarted.
+If listener registration fails, the supervisor can still manage sandboxes. The
+gateway retries registration while the host is connected; application discovery
+waits for a verified listener endpoint.
+
+When upgrading from per-sandbox endpoint resolution to supervisor endpoint
+registration, recreate existing sandboxes. Restarting gateways or supervisors
+does not migrate existing sandbox assignments.
 
 Expose services with the existing commands. For direct listener testing, an
 unnamed service on sandbox `demo` in workspace `default` uses SNI and Host
@@ -2628,8 +2612,10 @@ The discovery API supplies accepted supervisor endpoints. Configure `base_url`
 to publish the application origin; otherwise CLI URLs retain the gateway path.
 
 Enabled supervisors report installed service routes on change and reconnect, and
-retry until acknowledged. The gateway checks declarations and ownership and
-resolves the endpoint through the compute driver. Acknowledged routes have no
+retry until acknowledged. The gateway checks declarations, ownership, and
+attachment evidence, then uses the supervisor's registered app endpoint. The
+compute driver validates that endpoint during supervisor host registration,
+rather than for each service installation report. Acknowledged routes have no
 serving-lease deadline. Reports do not establish application health or external
 ingress readiness, and require no additional reporting port or credentials.
 

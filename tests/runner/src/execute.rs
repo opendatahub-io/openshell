@@ -117,9 +117,9 @@ impl fmt::Display for Status {
 
 /// One run: a bundle in one tmachine environment.
 pub struct Run<'a> {
-    /// The tmachine environment, e.g. `ubuntu-docker-rootful`.
+    /// The tmachine environment, e.g. `ubuntu-k3s`.
     pub environment: &'a str,
-    /// The tmachine installer, e.g. `deb`.
+    /// The tmachine installer, e.g. `k3s`.
     pub installer: &'a str,
     /// The gateway name the installer registers with the CLI.
     pub gateway: &'a str,
