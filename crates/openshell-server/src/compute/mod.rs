@@ -1107,7 +1107,10 @@ impl AcquiredRemoteDriverEndpoint {
         }
     }
 
-    pub(crate) fn unmanaged(name: impl Into<String>, channel: Channel) -> Self {
+    /// Connect to a compute driver over an existing gRPC channel whose
+    /// lifecycle is managed outside `ManagedDriverProcess` (for example, an
+    /// external socket or an in-process tonic channel).
+    pub fn unmanaged(name: impl Into<String>, channel: Channel) -> Self {
         Self {
             name: name.into(),
             channel,
