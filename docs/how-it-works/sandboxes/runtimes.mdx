@@ -136,8 +136,7 @@ Common options in `[openshell.drivers.docker]` are `socket_path`, `grpc_endpoint
 Set `persist_workspace = true` for driver-owned persistent storage in newly
 created default `/sandbox` workspaces. Stop/start retains data; sandbox deletion
 removes the owned volume. It defaults to `false`, does not migrate existing
-workspaces. Image-only updates additionally require the gateway's
-`enable_sandbox_updates` setting. See
+workspaces, and is required for Docker image updates. See
 [Docker configuration](/how-it-works/gateways/configuration#docker).
 
 `supervisor_network_mode` defaults to `host`. Set `bridge` to use Docker bridge networking; `auto` also selects host. The workload always retains `network=none`.
@@ -390,5 +389,7 @@ On Docker and Podman, set `process.run_as_user` and `process.run_as_group` in th
 MicroVM persists the resolved UID:GID with the writable overlay and retains it across restarts, even if driver defaults change. Explicit policy selectors must match that identity. For example, `run_as_user: "10000"` fails when the overlay owner is `1000:1000`; OpenShell reports both values without changing file ownership. The symbolic selector `sandbox` refers to the guest account for that owner, and each omitted selector accepts its driver default. The `WorkloadIdentity` condition in `openshell sandbox get <name>` shows the resolved pair separately from workload readiness. Canonical and exec processes use this same pair; live policy updates cannot change it.
 
 On Docker and Podman, the image's `WORKDIR` becomes the workspace. Images with no `WORKDIR`, `/`, or `/sandbox` use `/sandbox`. Any other `WORKDIR` must exist in the image and be writable by the sandbox user. Kubernetes and MicroVM always use `/sandbox`.
+
+The default `/sandbox` workspace, which is also the sandbox user's `HOME`, belongs to the sandbox user, and other users cannot write to it. Docker, Podman, and Kubernetes create it with mode `0700`. MicroVM gives the image's `/sandbox` to the sandbox user and keeps the image's mode, so an image for MicroVM must not make `/sandbox` group- or world-writable. On Kubernetes, new sandboxes store the `seed-private-workspace` init command, which earlier `openshell-sandbox` binaries do not recognize; delete and recreate those sandboxes after rolling back to an earlier release.
 
 Custom Docker and Podman workspaces use the workload container's writable layer, not a managed named volume. Files survive stop/start of the same container, but removing or replacing that container removes its workspace changes. Export files you need to retain before deleting the sandbox.

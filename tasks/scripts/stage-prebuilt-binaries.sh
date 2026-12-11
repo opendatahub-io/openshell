@@ -85,8 +85,7 @@ detect_arches() {
 components_for_target() {
   case "$1" in
     gateway)
-      # The gateway image launches Docker and Podman as subprocesses.
-      echo "gateway driver-docker driver-podman"
+      echo "gateway"
       ;;
     sandbox)
       echo "sandbox"
@@ -98,7 +97,7 @@ components_for_target() {
       echo "cli"
       ;;
     all)
-      echo "gateway driver-docker driver-podman sandbox supervisor cli"
+      echo "gateway sandbox supervisor cli"
       ;;
     *)
       usage
@@ -112,16 +111,6 @@ resolve_component() {
     gateway)
       crate=openshell-gateway
       binary=openshell-gateway
-      target_libc=gnu
-      ;;
-    driver-docker)
-      crate=openshell-driver-docker
-      binary=openshell-driver-docker
-      target_libc=gnu
-      ;;
-    driver-podman)
-      crate=openshell-driver-podman
-      binary=openshell-driver-podman
       target_libc=gnu
       ;;
     sandbox)
@@ -188,9 +177,6 @@ build_component_for_arch() {
   features="${EXTRA_CARGO_FEATURES:-}"
   if [[ "$component" == "gateway" ]]; then
     features="${features} vendored-z3"
-  elif [[ "$component" == driver-* ]]; then
-    # The drivers define neither feature.
-    features=""
   fi
   current_host_os="$(host_os)"
   current_host_arch="$(host_arch)"

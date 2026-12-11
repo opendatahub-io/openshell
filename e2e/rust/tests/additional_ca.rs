@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Kubernetes and VM e2e coverage for the global network-supervisor
-//! additional CA. The trust checks and the Docker and Podman delivery checks
-//! moved to `tests/suites/features/additional-ca` and `tests/suites/drivers`.
+//! Kubernetes e2e coverage for the global network-supervisor additional CA.
+//! The trust checks moved to `tests/suites/features/additional-ca`, and the
+//! Docker, Podman and VM delivery checks to the driver suites in
+//! `ai-openshell/desktop`.
 
 use std::io::Write;
 use std::net::TcpListener;
@@ -11,7 +12,6 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use openshell_e2e::harness::cli::{run_cli, wait_for_healthy, wait_for_sandbox_phase};
-use openshell_e2e::harness::gateway::ManagedGateway;
 use openshell_e2e::harness::sandbox::SandboxGuard;
 use serde_json::Value;
 use sha2::Digest as _;
@@ -38,7 +38,6 @@ impl Drop for PortForwardGuard {
 fn driver() -> Result<&'static str, String> {
     match std::env::var("OPENSHELL_E2E_DRIVER").as_deref() {
         Ok("kubernetes") => Ok("kubernetes"),
-        Ok("vm") => Ok("vm"),
         Ok(other) => Err(format!("unsupported additional CA e2e driver: {other}")),
         Err(error) => Err(format!("OPENSHELL_E2E_DRIVER must be set: {error}")),
     }
@@ -91,7 +90,7 @@ network_policies:
       # The network-policy binary identity is the resolved /proc/<pid>/exe
       # target, so the versioned real binaries must be allowlisted rather
       # than the unversioned symlinks: python3.12 on the Noble fixture image
-      # (/usr/bin/python3 -> python3.12) and on the uv-based Kubernetes/VM
+      # (/usr/bin/python3 -> python3.12) and on the uv-based Kubernetes
       # workload image (/usr/local/bin/python3 -> python3.12).
       - path: /usr/bin/python3.12
       - path: /usr/local/bin/python3.12
@@ -295,178 +294,6 @@ fn inspect_kubernetes_pod() -> Result<String, String> {
     Ok(format!("{namespace}/{managed_name}/{supervisor_name}"))
 }
 
-#[cfg(feature = "e2e-vm")]
-fn inspect_vm_overlay() -> Result<(), String> {
-    use sha2::{Digest, Sha256};
-    use std::path::PathBuf;
-
-    let state_dir = PathBuf::from(
-        std::env::var("OPENSHELL_E2E_VM_STATE_DIR")
-            .map_err(|error| format!("VM state directory missing: {error}"))?,
-    );
-    let source_ca = PathBuf::from(
-        std::env::var("OPENSHELL_E2E_ADDITIONAL_CA_CERT")
-            .map_err(|error| format!("additional CA source path missing: {error}"))?,
-    );
-    let mut sandboxes = std::fs::read_dir(state_dir.join("sandboxes"))
-        .map_err(|error| format!("read VM sandbox state: {error}"))?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.join("overlay.ext4").is_file())
-        .collect::<Vec<_>>();
-    sandboxes.sort();
-    let [sandbox_state] = sandboxes.as_slice() else {
-        return Err(format!(
-            "expected one VM sandbox overlay, found {sandboxes:?}"
-        ));
-    };
-    let overlay = sandbox_state.join("overlay.ext4");
-
-    // Host-only delivery: the driver stages the normalized destination CA as
-    // a driver-owned artifact beside the sandbox state, where the host
-    // supervisor consumes it. The guest never receives CA material through
-    // its overlay, rootfs, argv, or console.
-    let staged = std::fs::read(sandbox_state.join("additional-ca.crt"))
-        .map_err(|error| format!("read host-staged VM destination CA: {error}"))?;
-    let source = std::fs::read(&source_ca)
-        .map_err(|error| format!("read additional CA source for digest comparison: {error}"))?;
-    if Sha256::digest(&staged) != Sha256::digest(&source) {
-        return Err(
-            "host-staged VM destination CA digest does not match normalized source".to_string(),
-        );
-    }
-
-    // debugfs exits successfully even for missing inodes, so presence is
-    // detected from the "Inode:" stat header rather than the exit status.
-    let overlay_has = |guest_path: &str| -> Result<bool, String> {
-        let output = Command::new("debugfs")
-            .args(["-R", &format!("stat {guest_path}")])
-            .arg(&overlay)
-            .output()
-            .map_err(|error| format!("run debugfs overlay inspection: {error}"))?;
-        if !output.status.success() {
-            return Err(format!(
-                "debugfs overlay inspection failed for {guest_path}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(stdout.contains("Inode:"))
-    };
-    for guest_path in [
-        "/upper/etc/openshell-tls/additional-ca.crt",
-        "/etc/openshell-tls/additional-ca.crt",
-    ] {
-        if overlay_has(guest_path)? {
-            return Err(format!(
-                "VM guest overlay received CA material at {guest_path}; the \
-                 destination CA must stay host-only"
-            ));
-        }
-    }
-
-    let console = sandbox_state.join("rootfs-console.log");
-    let console = std::fs::read_to_string(&console)
-        .map_err(|error| format!("read VM serial log: {error}"))?;
-    if console.contains("-----BEGIN CERTIFICATE-----") {
-        return Err("VM serial log disclosed certificate material".to_string());
-    }
-    Ok(())
-}
-
-fn local_staged_artifact() -> Result<std::path::PathBuf, String> {
-    let configured = std::path::PathBuf::from(
-        std::env::var("OPENSHELL_E2E_ADDITIONAL_CA_ARTIFACT")
-            .map_err(|error| format!("gateway-owned CA artifact location missing: {error}"))?,
-    );
-    if configured.is_file() {
-        return Ok(configured);
-    }
-    if !configured.is_dir() {
-        return Err(format!(
-            "gateway-owned CA artifact location does not exist: {}",
-            configured.display()
-        ));
-    }
-
-    let mut artifacts = std::fs::read_dir(&configured)
-        .map_err(|error| {
-            format!(
-                "read gateway-owned CA artifact directory {}: {error}",
-                configured.display()
-            )
-        })?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.is_file()
-                && path.file_name().is_some_and(|name| {
-                    let name = name.to_string_lossy();
-                    name.starts_with("additional-ca-") && name.ends_with(".crt")
-                })
-        })
-        .collect::<Vec<_>>();
-    artifacts.sort();
-    let [artifact] = artifacts.as_slice() else {
-        return Err(format!(
-            "expected exactly one content-addressed CA artifact in {}, found {artifacts:?}",
-            configured.display()
-        ));
-    };
-    Ok(artifact.clone())
-}
-
-#[cfg(unix)]
-fn set_staged_artifact_mode(path: &std::path::Path, mode: u32) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-        .map_err(|error| format!("set gateway-owned CA artifact permissions: {error}"))
-}
-
-#[cfg(not(unix))]
-fn set_staged_artifact_mode(path: &std::path::Path, mode: u32) -> Result<(), String> {
-    let mut permissions = std::fs::metadata(path)
-        .map_err(|error| format!("read gateway-owned CA artifact permissions: {error}"))?
-        .permissions();
-    permissions.set_readonly(mode & 0o222 == 0);
-    std::fs::set_permissions(path, permissions)
-        .map_err(|error| format!("set gateway-owned CA artifact permissions: {error}"))
-}
-
-fn replace_staged_material(driver: &str, kubernetes_identity: Option<&str>) -> Result<(), String> {
-    if driver == "kubernetes" {
-        return replace_kubernetes_config_map_with_invalid_material(
-            kubernetes_identity.ok_or("Kubernetes staging identity missing")?,
-        );
-    }
-
-    let artifact = local_staged_artifact()?;
-    set_staged_artifact_mode(&artifact, 0o644)?;
-    std::fs::write(&artifact, b"not-a-certificate\n")
-        .map_err(|error| format!("replace gateway-owned CA artifact: {error}"))?;
-    set_staged_artifact_mode(&artifact, 0o444)
-}
-
-fn restore_staged_material(driver: &str, kubernetes_identity: Option<&str>) -> Result<(), String> {
-    if driver == "kubernetes" {
-        return delete_kubernetes_config_map(
-            kubernetes_identity.ok_or("Kubernetes staging identity missing")?,
-        );
-    }
-
-    let source = std::env::var("OPENSHELL_E2E_ADDITIONAL_CA_CERT")
-        .map_err(|error| format!("additional CA source path missing: {error}"))?;
-    let artifact = local_staged_artifact()?;
-    if !std::path::Path::new(&source).is_file() {
-        return Err(format!("additional CA source does not exist: {source}"));
-    }
-    set_staged_artifact_mode(&artifact, 0o644)?;
-    std::fs::copy(&source, &artifact)
-        .map_err(|error| format!("restore gateway-owned CA artifact from {source}: {error}"))?;
-    set_staged_artifact_mode(&artifact, 0o444)
-}
-
 async fn sandbox_id(sandbox_name: &str) -> String {
     let (output, code) = run_cli(&["sandbox", "get", sandbox_name, "--output", "json"]).await;
     assert_eq!(
@@ -528,35 +355,6 @@ async fn assert_kubernetes_invalid_staged_material_fails_closed(
     Ok(())
 }
 
-fn remove_additional_ca_section(config: &str) -> Result<String, String> {
-    const SECTION: &str = "[openshell.supervisor.network]";
-    let mut found = false;
-    let mut skipping = false;
-    let mut output = Vec::new();
-
-    for line in config.lines() {
-        let trimmed = line.trim();
-        if trimmed == SECTION {
-            if found {
-                return Err("gateway config contains duplicate supervisor network sections".into());
-            }
-            found = true;
-            skipping = true;
-            continue;
-        }
-        if skipping && trimmed.starts_with('[') {
-            skipping = false;
-        }
-        if !skipping {
-            output.push(line);
-        }
-    }
-    if !found {
-        return Err("gateway config does not contain the additional CA section".into());
-    }
-    Ok(format!("{}\n", output.join("\n")))
-}
-
 async fn restart_kubernetes_gateway_port_forward() -> Result<Option<PortForwardGuard>, String> {
     // Depending on kubectl and rollout timing, a Service port-forward may
     // survive and reconnect to the replacement pod. Keep it when the existing
@@ -608,10 +406,8 @@ async fn restart_kubernetes_gateway_port_forward() -> Result<Option<PortForwardG
     Ok(Some(PortForwardGuard { child }))
 }
 
-async fn remove_configuration_and_restart(
-    driver: &str,
-) -> Result<Option<PortForwardGuard>, String> {
-    let port_forward = if driver == "kubernetes" {
+async fn remove_configuration_and_restart() -> Result<Option<PortForwardGuard>, String> {
+    let port_forward = {
         let context = std::env::var("OPENSHELL_E2E_KUBE_CONTEXT_ACTIVE")
             .map_err(|error| format!("active Kubernetes context missing: {error}"))?;
         let namespace = std::env::var("OPENSHELL_E2E_ADDITIONAL_CA_HELM_NAMESPACE")
@@ -646,20 +442,6 @@ async fn remove_configuration_and_restart(
             ));
         }
         restart_kubernetes_gateway_port_forward().await?
-    } else {
-        let config_path = std::env::var("OPENSHELL_E2E_GATEWAY_CONFIG")
-            .map_err(|error| format!("gateway config path missing: {error}"))?;
-        let config = std::fs::read_to_string(&config_path)
-            .map_err(|error| format!("read gateway config: {error}"))?;
-        let without_additional_ca = remove_additional_ca_section(&config)?;
-        std::fs::write(&config_path, without_additional_ca)
-            .map_err(|error| format!("write gateway config without additional CA: {error}"))?;
-
-        let gateway = ManagedGateway::from_env()?
-            .ok_or_else(|| "managed gateway metadata disappeared".to_string())?;
-        gateway.stop()?;
-        gateway.start()?;
-        None
     };
 
     wait_for_healthy(Duration::from_secs(180)).await?;
@@ -759,8 +541,8 @@ fn delete_kubernetes_config_map(identity: &str) -> Result<(), String> {
 
 /// Exec argv that fetches `url` with the workload's default TLS verification
 /// and prints the body. Exits nonzero when validation fails, so a failed exec
-/// surfaces the verification error. Uses python3 because the Kubernetes and
-/// VM workload images do not ship curl.
+/// surfaces the verification error. Uses python3 because the Kubernetes
+/// workload image does not ship curl.
 fn python_fetch_argv(driver: &str, url: &str) -> Vec<String> {
     let script = format!(
         "import sys, urllib.request\ntry:\n    with urllib.request.urlopen({url:?}, timeout=30) as response:\n        sys.stdout.write(response.read().decode())\nexcept Exception as error:\n    sys.exit(str(error))\n"
@@ -772,8 +554,8 @@ fn python_fetch_argv(driver: &str, url: &str) -> Vec<String> {
     ]
 }
 
-// The Kubernetes and VM lanes run the uv-based workload image, where python3
-// lives under /usr/local/bin and curl is not present.
+// The Kubernetes lane runs the uv-based workload image, where python3 lives
+// under /usr/local/bin and curl is not present.
 fn python_binary_for_driver(_driver: &str) -> &'static str {
     "/usr/local/bin/python3"
 }
@@ -857,23 +639,10 @@ async fn additional_ca_trusts_matching_and_public_hosts_and_rejects_mismatch() {
     // Reaching the workload command and then using sandbox exec below requires
     // the supervisor's independently configured gateway callback mTLS path.
 
-    let kubernetes_identity = if driver == "kubernetes" {
-        Some(inspect_kubernetes_pod().expect("inspect Kubernetes ConfigMap and pod placement"))
-    } else if driver == "vm" {
-        #[cfg(feature = "e2e-vm")]
-        {
-            inspect_vm_overlay().expect("inspect VM overlay and guest-init delivery");
-            None
-        }
-        #[cfg(not(feature = "e2e-vm"))]
-        {
-            panic!("VM driver feature missing");
-        }
-    } else {
-        panic!("unsupported additional CA e2e driver: {driver}");
-    };
+    let kubernetes_identity =
+        inspect_kubernetes_pod().expect("inspect Kubernetes ConfigMap and pod placement");
 
-    replace_staged_material(driver, kubernetes_identity.as_deref())
+    replace_kubernetes_config_map_with_invalid_material(&kubernetes_identity)
         .expect("replace staged destination trust with invalid material");
     {
         let fetch_argv = python_fetch_argv(driver, &matching_url);
@@ -888,32 +657,16 @@ async fn additional_ca_trusts_matching_and_public_hosts_and_rejects_mismatch() {
         );
     }
 
-    if driver == "kubernetes" {
-        assert_kubernetes_invalid_staged_material_fails_closed(&sandbox.name)
-            .await
-            .expect("stopped Kubernetes sandbox rejects invalid staged trust on start");
-    } else {
-        let mut retained_snapshot_sandbox = SandboxGuard::create_keep_with_args(
-            &["--policy", policy_path],
-            &[python_binary_for_driver(driver), "-c", script.as_str()],
-            READY_MARKER,
-        )
+    assert_kubernetes_invalid_staged_material_fails_closed(&sandbox.name)
         .await
-        .expect("VM child uses its retained startup trust snapshot for later launches");
-        assert!(
-            retained_snapshot_sandbox
-                .create_output
-                .contains("matching-host-trusted")
-        );
-        retained_snapshot_sandbox.cleanup().await;
-    }
+        .expect("stopped Kubernetes sandbox rejects invalid staged trust on start");
 
     // Remove the sandbox whose startup trust and staged material were mutated
     // before restoring delivery. For Kubernetes, remove the deliberately
     // replaced immutable map so the driver's ensure path can recreate the
     // exact gateway startup snapshot for the next sandbox.
     sandbox.cleanup().await;
-    restore_staged_material(driver, kubernetes_identity.as_deref())
+    delete_kubernetes_config_map(&kubernetes_identity)
         .expect("restore destination trust after invalid-material check");
 
     // Use a neutral, long-running main process so stop/start is the only
@@ -965,7 +718,7 @@ async fn additional_ca_trusts_matching_and_public_hosts_and_rejects_mismatch() {
         .await
         .expect("lifecycle sandbox should be stopped before removing configuration");
 
-    let _gateway_port_forward = remove_configuration_and_restart(driver)
+    let _gateway_port_forward = remove_configuration_and_restart()
         .await
         .expect("remove additional CA configuration and restart gateway");
 

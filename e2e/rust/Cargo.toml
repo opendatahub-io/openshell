@@ -19,22 +19,15 @@ publish = false
 # Selects the common E2E suite.
 e2e = []
 # Selects tests that rely on `host.openshell.internal` (the sandbox's stable
-# alias to the host running test fixtures). docker, podman, and vm wire the
-# alias unconditionally; the kube driver only does so when
+# alias to the host running test fixtures). The kube driver only wires it when
 # `gatewayConfig.openshell.drivers.kubernetes.host_gateway_ip` is set, so
 # `e2e-kubernetes` does NOT imply this and the Helm wrapper opts in explicitly
 # when it has resolved an IP.
 e2e-host-gateway = ["e2e"]
-e2e-local-container-driver = ["e2e"]
 e2e-additional-ca = ["e2e", "e2e-host-gateway"]
-e2e-docker = ["e2e", "e2e-host-gateway", "e2e-local-container-driver"]
 e2e-gpu = ["e2e"]
-e2e-docker-gpu = ["e2e-docker", "e2e-gpu"]
 e2e-kubernetes = ["e2e"]
 e2e-kubernetes-ha = ["e2e-kubernetes"]
-e2e-kubernetes-credential-drivers = ["e2e-kubernetes"]
-e2e-kubernetes-workspace-managed = ["e2e-kubernetes"]
-e2e-kubernetes-workspace-operator = ["e2e-kubernetes"]
 # Trace export to the Jaeger fixture that `OPENSHELL_E2E_KUBE_JAEGER=1` deploys.
 e2e-kubernetes-tracing = ["e2e-kubernetes"]
 # One supervisor process shared by the gateway's sandboxes.
@@ -46,33 +39,11 @@ e2e-kubernetes-shared-supervisor-ha = ["e2e-kubernetes", "e2e-host-gateway"]
 # Scaling a one-member high-availability pool of shared supervisors to two
 # members and back. It upgrades the release, so it runs on its own release.
 e2e-kubernetes-shared-supervisor-scaling = ["e2e-kubernetes", "e2e-host-gateway"]
-e2e-podman = ["e2e", "e2e-host-gateway", "e2e-local-container-driver"]
-e2e-podman-gpu = ["e2e-podman", "e2e-gpu"]
-e2e-vm = ["e2e", "e2e-host-gateway"]
-# opendatahub-io fork: downstream-only ODH/RHOAI e2e tests (see
-# e2e/rust/tests/odh/ and TESTING-odh.md). Inherits e2e-kubernetes so
-# upstream harness improvements propagate automatically.
+# One shared supervisor per node on a cluster of at least two nodes.
+e2e-kubernetes-shared-supervisor-node = ["e2e-kubernetes", "e2e-host-gateway"]
+# ODH also runs the managed-workspace suite against an OpenShift deployment.
+e2e-kubernetes-workspace-managed = ["e2e-kubernetes"]
 e2e-odh = ["e2e-kubernetes", "e2e-kubernetes-workspace-managed"]
-
-[[test]]
-name = "policy_activation"
-path = "tests/policy_activation.rs"
-required-features = ["e2e-docker"]
-
-[[test]]
-name = "vm_overlay"
-path = "tests/vm_overlay.rs"
-required-features = ["e2e-vm"]
-
-[[test]]
-name = "rootfs_tar"
-path = "tests/rootfs_tar.rs"
-required-features = ["e2e-vm"]
-
-[[test]]
-name = "vm_bind_mount"
-path = "tests/vm_bind_mount.rs"
-required-features = ["e2e-vm"]
 
 [[test]]
 name = "additional_ca"
@@ -85,26 +56,6 @@ path = "tests/ephemeral_cleanup.rs"
 required-features = ["e2e"]
 
 [[test]]
-name = "provider_refresh_handles"
-path = "tests/provider_refresh_handles.rs"
-required-features = ["e2e-podman"]
-
-[[test]]
-name = "provider_github_app"
-path = "tests/provider_github_app.rs"
-required-features = ["e2e-podman"]
-
-[[test]]
-name = "provider_readiness"
-path = "tests/provider_readiness.rs"
-required-features = ["e2e-docker"]
-
-[[test]]
-name = "vm_corporate_proxy"
-path = "tests/vm_corporate_proxy.rs"
-required-features = ["e2e-vm"]
-
-[[test]]
 name = "kubernetes_ha_rebalancing"
 path = "tests/kubernetes_ha_rebalancing.rs"
 required-features = ["e2e-kubernetes-ha"]
@@ -115,34 +66,14 @@ path = "tests/kubernetes_corporate_proxy.rs"
 required-features = ["e2e-kubernetes"]
 
 [[test]]
-name = "kubernetes_runtime_reconcile"
-path = "tests/kubernetes_runtime_reconcile.rs"
-required-features = ["e2e-kubernetes"]
-
-[[test]]
 name = "kubernetes_tracing"
 path = "tests/kubernetes_tracing.rs"
 required-features = ["e2e-kubernetes-tracing"]
 
 [[test]]
-name = "credential_drivers"
-path = "tests/credential_drivers.rs"
-required-features = ["e2e-kubernetes-credential-drivers"]
-
-[[test]]
 name = "user_namespaces"
 path = "tests/user_namespaces.rs"
 required-features = ["e2e-kubernetes"]
-
-[[test]]
-name = "workspace_namespace_managed"
-path = "tests/workspace_namespace_managed.rs"
-required-features = ["e2e-kubernetes-workspace-managed"]
-
-[[test]]
-name = "workspace_namespace_operator"
-path = "tests/workspace_namespace_operator.rs"
-required-features = ["e2e-kubernetes-workspace-operator"]
 
 [[test]]
 name = "gpu"
@@ -151,6 +82,11 @@ required-features = ["e2e-gpu"]
 
 # opendatahub-io fork: downstream-only ODH/RHOAI e2e tests (see
 # e2e/rust/tests/odh/ and TESTING-odh.md).
+[[test]]
+name = "workspace_namespace_managed"
+path = "tests/workspace_namespace_managed.rs"
+required-features = ["e2e-kubernetes-workspace-managed"]
+
 [[test]]
 name = "odh"
 path = "tests/odh/main.rs"
