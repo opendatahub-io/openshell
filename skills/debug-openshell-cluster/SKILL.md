@@ -100,6 +100,10 @@ vulnerability findings, check the deployed image digest and package version;
 deploy a rebuilt gateway image with the patched base. Updating the gateway
 binary alone does not update the libraries supplied by its container image.
 
+The Open Data Hub Konflux gateway uses a UBI runtime and packages the gateway
+executable for Kubernetes. Check the deployed Konflux image digest when
+diagnosing its startup dependencies.
+
 For stable releases, inspect the version tag or deployed digest. Promotion
 preserves the qualified prerelease's commit-SHA image tags; those tags do not
 identify the stable rebuild. See [image contents verification](https://docs.nvidia.com/openshell/latest/security/verify-image-contents).

@@ -80,25 +80,6 @@ RUN VER="${OPENSHELL_VERSION#v}" \
         echo "openshell-gateway is missing cargo-auditable .dep-v0 metadata" >&2; exit 1; \
     fi
 
-# Since upstream v0.1.11 the gateway no longer drives Docker and Podman
-# sandboxes in-process: it launches openshell-driver-docker and
-# openshell-driver-podman as subprocesses and refuses to start without the
-# binary the configured compute_driver selects (NVIDIA/OpenShell#5914,
-# crates/openshell-gateway/src/launcher.rs). Build them in a separate
-# invocation so the driver crates' dependencies cannot unify features back
-# into the telemetry-free gateway build above. Mirrors the prebuilt binaries
-# deploy/docker/Dockerfile.gateway stages into the same directory.
-RUN VER="${OPENSHELL_VERSION#v}" \
-    && if [ -n "$VER" ]; then export OPENSHELL_GIT_VERSION="$VER"; fi \
-    && cargo auditable build --release \
-        --package openshell-driver-docker \
-        --package openshell-driver-podman \
-    && for bin in openshell-driver-docker openshell-driver-podman; do \
-        if ! readelf -S "/build/target/release/$bin" | grep -q '\.dep-v0'; then \
-            echo "$bin is missing cargo-auditable .dep-v0 metadata" >&2; exit 1; \
-        fi \
-    done
-
 # ---------------------------------------------------------------------------
 # Runtime
 # ---------------------------------------------------------------------------
@@ -116,14 +97,6 @@ RUN test "$(cat /etc/crypto-policies/config)" = "DEFAULT:PQ"
 COPY --from=builder --chmod=0555 \
     /build/target/release/openshell-gateway \
     /usr/local/bin/openshell-gateway
-
-# /usr/libexec/openshell is one of the directories the gateway searches for
-# driver binaries (crates/openshell-gateway/src/launcher.rs,
-# default_driver_search_dirs).
-COPY --from=builder --chmod=0555 \
-    /build/target/release/openshell-driver-docker \
-    /build/target/release/openshell-driver-podman \
-    /usr/libexec/openshell/
 
 LABEL com.redhat.component="odh-openshell-gateway-container" \
       description="gRPC/HTTP control-plane server for OpenShell sandboxed AI agent runtimes" \
