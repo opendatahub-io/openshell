@@ -26,7 +26,7 @@ ARG NEXTEST_VERSION=0.9.152
 # renovate: datasource=github-releases depName=astral-sh/uv
 ARG UV_VERSION=0.13.12
 
-FROM registry.redhat.io/rust-builder-image/rust-rhel9:1.100.0@sha256:95b6b76a3c7d6f830a11c6ccc14cdb088c554e6b263e75110e90f70aee7d76df AS builder
+FROM registry.redhat.io/rust-builder-image/rust-rhel9:1.100.1@sha256:78b6d1ec665f20abc6db003ea1ce93b34450ceac83d6b53bb02ca92559417655 AS builder
 
 # The builder image runs as 1001 and already ships gcc, gcc-c++, make,
 # cmake, openssl-devel, git and tar. Install Python for the locked E2E test
