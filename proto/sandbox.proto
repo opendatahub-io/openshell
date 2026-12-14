@@ -470,6 +470,7 @@ message SandboxConfigSnapshot {
   uint64 settings_revision = 17;
   // Explicit application ingress allowlist. Absent means no app routes.
   repeated SandboxServiceRoute service_routes = 18;
+  map<string, string> captured_labels = 19;
 }
 
 // Response containing effective sandbox settings and policy, projected from
@@ -521,6 +522,10 @@ message GetSandboxConfigResponse {
   // Monotonic revision of the sandbox-scoped settings row.
   uint64 settings_revision = 17;
   repeated SandboxServiceRoute service_routes = 18;
+  // Sandbox labels the gateway captures in OCSF records, which the
+  // supervisor records as tags of the sandbox container. Empty when it
+  // captures none.
+  map<string, string> captured_labels = 19;
 }
 
 // Experimental: gateway-declared service installed by a supervisor; this does

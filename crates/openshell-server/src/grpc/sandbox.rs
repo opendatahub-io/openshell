@@ -1915,6 +1915,7 @@ async fn handle_delete_sandbox_inner(
     if !result.sandbox_id.is_empty() {
         state.telemetry.end_sandbox_session(&result.sandbox_id);
     }
+    super::mutation_audit::record_deleted_sandbox_labels(&result.labels);
     info!(sandbox_name = %name, "DeleteSandbox request completed successfully");
     Ok(Response::new(DeleteSandboxResponse {
         outcome: result.outcome.into(),

@@ -1809,6 +1809,24 @@ fn validate_shape(file: &ConfigFile) -> Result<(), ConfigFileError> {
         };
         return Err(ConfigFileError::InvalidValue { field, message });
     }
+    if let Some(audit) = &file.openshell.gateway.audit {
+        let keys = &audit.capture_sandbox_labels;
+        if keys.len() > openshell_core::config::MAX_CAPTURED_SANDBOX_LABELS {
+            return Err(ConfigFileError::InvalidValue {
+                field: "openshell.gateway.audit.capture_sandbox_labels",
+                message: "must name at most 16 label keys",
+            });
+        }
+        if keys
+            .iter()
+            .any(|key| crate::grpc::validation::validate_label_key(key).is_err())
+        {
+            return Err(ConfigFileError::InvalidValue {
+                field: "openshell.gateway.audit.capture_sandbox_labels",
+                message: "must name valid sandbox label keys",
+            });
+        }
+    }
     if let Some((name, _)) = file
         .openshell
         .drivers
@@ -2305,14 +2323,32 @@ service_name = "openshell-gateway-dev"
     #[test]
     fn gateway_audit_capture_is_opt_in() {
         let tmp = write_tmp(
-            "[openshell.gateway.audit]\ncapture_setting_values = true\ncapture_exec_command = true\n",
+            "[openshell.gateway.audit]\ncapture_setting_values = true\ncapture_exec_command = true\n\
+             capture_sandbox_labels = ['team', 'example.com/run']\n",
         );
         let audit = load(tmp.path()).unwrap().openshell.gateway.audit.unwrap();
         assert!(audit.capture_setting_values);
         assert!(audit.capture_exec_command);
+        assert_eq!(audit.capture_sandbox_labels, ["team", "example.com/run"]);
         let defaults = GatewayAuditConfig::default();
         assert!(!defaults.capture_setting_values);
         assert!(!defaults.capture_exec_command);
+        assert!(defaults.capture_sandbox_labels.is_empty());
+    }
+
+    #[test]
+    fn gateway_rejects_unbounded_or_invalid_label_capture() {
+        let keys: Vec<String> = (0..17).map(|n| format!("'key{n}'")).collect();
+        for value in [format!("[{}]", keys.join(", ")), "['Team ']".to_string()] {
+            let tmp = write_tmp(&format!(
+                "[openshell.gateway.audit]\ncapture_sandbox_labels = {value}\n"
+            ));
+            let error = load(tmp.path()).unwrap_err().to_string();
+            assert!(
+                error.contains("openshell.gateway.audit.capture_sandbox_labels"),
+                "{error}"
+            );
+        }
     }
 
     #[test]
