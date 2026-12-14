@@ -1,14 +1,18 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Exercise the public image-update RPC in both Agent Sandbox API-version lanes.
-//! Kubernetes checks are scoped to test-owned resources.
+//! A stopped sandbox's image, command, environment, labels and annotations
+//! can be updated through the public update RPC, keeping its identity and
+//! PVC-backed workspace. Kubernetes checks are scoped to test-owned resources.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use k8s_openapi::api::core::v1::{PersistentVolumeClaim, Pod};
+use kube_support::kube::Api;
+use kube_support::kube::api::{DynamicObject, ListParams, Patch, PatchParams, PostParams};
+use kube_support::{Cluster, k8s_openapi, kube};
 use serde_json::Value;
-use std::sync::LazyLock;
 use testkit::sdk::raw::{AuthedGrpcClient, AuthedSandboxUpdatesClient, proto};
 use testkit::{Context, Sandbox};
 
@@ -17,19 +21,9 @@ fn main() -> std::process::ExitCode {
 }
 
 // Multi-platform release manifests; no test-local tags or cluster image loads.
-const ORIGINAL_IMAGE_DEFAULT: &str = "mirror.gcr.io/library/alpine:3.21@sha256:ce64758a109eb420d874a118f87920e625e12d3634e03b4a5573fd9f6e5d3507";
-const UPDATED_IMAGE_DEFAULT: &str = "mirror.gcr.io/library/alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8";
+const ORIGINAL_IMAGE: &str = "mirror.gcr.io/library/alpine:3.21@sha256:ce64758a109eb420d874a118f87920e625e12d3634e03b4a5573fd9f6e5d3507";
+const UPDATED_IMAGE: &str = "mirror.gcr.io/library/alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8";
 const SENTINEL_PATH: &str = "/sandbox/.image-update-sentinel";
-
-// CI can use a private mirror without changing the tested image versions.
-static ORIGINAL_IMAGE: LazyLock<String> = LazyLock::new(|| {
-    std::env::var("OPENSHELL_E2E_UPDATE_ORIGINAL_IMAGE")
-        .unwrap_or_else(|_| ORIGINAL_IMAGE_DEFAULT.into())
-});
-static UPDATED_IMAGE: LazyLock<String> = LazyLock::new(|| {
-    std::env::var("OPENSHELL_E2E_UPDATE_TARGET_IMAGE")
-        .unwrap_or_else(|_| UPDATED_IMAGE_DEFAULT.into())
-});
 
 fn request_id() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -117,139 +111,103 @@ async fn update_stopped_sandbox(
     unreachable!("final conflict fails the test")
 }
 
-async fn kubectl_mutation(args: &[&str]) -> std::process::Output {
-    let namespace = std::env::var("OPENSHELL_E2E_SANDBOX_NAMESPACE").expect("test namespace");
-    let context = std::env::var("OPENSHELL_E2E_KUBE_CONTEXT_ACTIVE").expect("test context");
-    tokio::process::Command::new("kubectl")
-        .args([
-            "--context",
-            &context,
-            "--namespace",
-            &namespace,
-            "--request-timeout=30s",
-        ])
-        .args(args)
-        .kill_on_drop(true)
-        .output()
+fn json(object: &impl serde::Serialize) -> Value {
+    serde_json::to_value(object).expect("serialize Kubernetes object")
+}
+
+/// Delete `name` and wait until the API server no longer has it.
+async fn delete_and_wait(sandboxes: &Api<DynamicObject>, name: &str) {
+    kube_support::delete_ignoring_missing(sandboxes, name)
         .await
-        .expect("kubectl mutation")
+        .expect("delete test Sandbox object");
+    for _ in 0..120 {
+        if sandboxes
+            .get_opt(name)
+            .await
+            .expect("get test Sandbox object")
+            .is_none()
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    panic!("Sandbox object {name} still exists after 60s");
 }
 
 /// Exercise real API-server immutable UID validation independently of the
 /// resourceVersion condition, after deleting and recreating the named resource.
-async fn assert_recreated_resource_rejects_stale_patch(template: &Value, name: &str) {
-    use std::io::Write as _;
-    let resource = serde_json::json!({
+async fn assert_recreated_resource_rejects_stale_patch(
+    cx: &Context,
+    cluster: &Cluster,
+    template: &Value,
+    name: &str,
+) {
+    let sandboxes = cluster.sandbox_api_in(cluster.namespace());
+    // The object lives in the shared release namespace: remove it even if an
+    // assertion below fails.
+    let cleanup = sandboxes.clone();
+    let owned = name.to_owned();
+    cx.on_cleanup(format!("delete Sandbox object {name}"), async move || {
+        kube_support::delete_ignoring_missing(&cleanup, &owned).await
+    });
+    let resource: DynamicObject = serde_json::from_value(serde_json::json!({
         "apiVersion": template["apiVersion"], "kind": "Sandbox",
         "metadata": {"name": name}, "spec": template["spec"],
-    });
-    let mut file = tempfile::NamedTempFile::new().expect("test manifest");
-    file.write_all(serde_json::to_string(&resource).unwrap().as_bytes())
-        .unwrap();
-    let path = file.path().to_str().unwrap();
-    let create = kubectl_mutation(&["create", "-f", path, "-o", "json"]).await;
-    assert!(
-        create.status.success(),
-        "{}",
-        String::from_utf8_lossy(&create.stderr)
+    }))
+    .expect("test Sandbox object");
+    let create = PostParams::default();
+    let original = json(
+        &sandboxes
+            .create(&create, &resource)
+            .await
+            .expect("create test Sandbox object"),
     );
-    let original: Value = serde_json::from_slice(&create.stdout).unwrap();
-    let delete = kubectl_mutation(&[
-        "delete",
-        "sandboxes.agents.x-k8s.io",
-        name,
-        "--wait=true",
-        "--timeout=60s",
-    ])
-    .await;
-    assert!(
-        delete.status.success(),
-        "{}",
-        String::from_utf8_lossy(&delete.stderr)
+    delete_and_wait(&sandboxes, name).await;
+    let replacement = json(
+        &sandboxes
+            .create(&create, &resource)
+            .await
+            .expect("recreate test Sandbox object"),
     );
-    let create = kubectl_mutation(&["create", "-f", path, "-o", "json"]).await;
-    assert!(
-        create.status.success(),
-        "{}",
-        String::from_utf8_lossy(&create.stderr)
-    );
-    let replacement: Value = serde_json::from_slice(&create.stdout).unwrap();
     let patch = serde_json::json!({"metadata": {
         "uid": original["metadata"]["uid"],
         "annotations": {"example.com/stale-patch": "must-not-apply"},
-    }})
-    .to_string();
-    let rejected = kubectl_mutation(&[
-        "patch",
-        "sandboxes.agents.x-k8s.io",
-        name,
-        "--type=merge",
-        "-p",
-        &patch,
-    ])
-    .await;
-    let after = kubectl_get("sandboxes.agents.x-k8s.io", &[name]).await;
-    let cleanup = kubectl_mutation(&[
-        "delete",
-        "sandboxes.agents.x-k8s.io",
-        name,
-        "--wait=true",
-        "--timeout=60s",
-    ])
-    .await;
-    assert!(
-        cleanup.status.success(),
-        "{}",
-        String::from_utf8_lossy(&cleanup.stderr)
-    );
+    }});
+    let rejected = sandboxes
+        .patch(name, &PatchParams::default(), &Patch::Merge(&patch))
+        .await;
+    let after = json(&sandboxes.get(name).await.expect("get test Sandbox object"));
+    delete_and_wait(&sandboxes, name).await;
     assert_ne!(original["metadata"]["uid"], replacement["metadata"]["uid"]);
-    assert!(!rejected.status.success(), "stale UID patch must fail");
-    assert!(
-        String::from_utf8_lossy(&rejected.stderr).contains("metadata.uid"),
-        "{}",
-        String::from_utf8_lossy(&rejected.stderr)
-    );
+    match rejected {
+        Err(kube::Error::Api(status)) => assert!(
+            status.message.contains("metadata.uid"),
+            "stale UID patch rejected for another reason: {status:?}"
+        ),
+        other => panic!("stale UID patch must fail: {other:?}"),
+    }
     assert!(after["metadata"]["annotations"]["example.com/stale-patch"].is_null());
 }
 
-async fn kubectl_get(resource: &str, selector: &[&str]) -> Value {
-    let namespace = std::env::var("OPENSHELL_E2E_SANDBOX_NAMESPACE")
-        .expect("Kubernetes E2E wrapper must provide the sandbox namespace");
-    let context = std::env::var("OPENSHELL_E2E_KUBE_CONTEXT_ACTIVE")
-        .expect("Kubernetes E2E wrapper must provide its active context");
-    assert!(!namespace.trim().is_empty() && !context.trim().is_empty());
-    let output = tokio::process::Command::new("kubectl")
-        .args([
-            "--context",
-            &context,
-            "--namespace",
-            &namespace,
-            "--request-timeout=30s",
-            "get",
-            resource,
-        ])
-        .args(selector)
-        .args(["--output=json"])
-        .kill_on_drop(true)
-        .output()
+/// The `Sandbox` object the driver keeps for sandbox `id`, with its type.
+async fn sandbox_resource(cluster: &Cluster, id: &str) -> Value {
+    let sandboxes = cluster.sandbox_api_in(cluster.namespace());
+    let selector = format!("{}={id}", kube_support::SANDBOX_ID_LABEL);
+    let list = sandboxes
+        .list(&ListParams::default().labels(&selector))
         .await
-        .expect("run scoped kubectl get");
-    assert!(
-        output.status.success(),
-        "kubectl get {resource} {selector:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).expect("parse kubectl JSON")
-}
-
-async fn sandbox_resource(id: &str) -> Value {
-    let selector = format!("openshell.ai/sandbox-id={id}");
-    let list = kubectl_get("sandboxes.agents.x-k8s.io", &["--selector", &selector]).await;
-    let [resource] = list["items"].as_array().expect("Sandbox items").as_slice() else {
-        panic!("expected exactly one Sandbox resource for {id}: {list}");
+        .expect("list Sandbox objects");
+    let [resource] = list.items.as_slice() else {
+        panic!(
+            "expected exactly one Sandbox resource for {id}, found {}",
+            list.items.len()
+        );
     };
+    // A read by name carries the apiVersion and kind a list item may omit.
+    let name = resource.metadata.name.as_deref().expect("Sandbox name");
+    let resource = json(&sandboxes.get(name).await.expect("get Sandbox object"));
     assert_eq!(
-        resource["metadata"]["labels"]["openshell.ai/sandbox-id"],
+        resource["metadata"]["labels"][kube_support::SANDBOX_ID_LABEL],
         id
     );
     assert!(
@@ -257,16 +215,22 @@ async fn sandbox_resource(id: &str) -> Value {
             .as_str()
             .is_some_and(|uid| !uid.is_empty())
     );
-    resource.clone()
+    resource
 }
 
 /// Read claims by their exact names from the actual workload Pod. Do not rely
 /// on controller-version-dependent PVC names or labels, or inspect other PVCs.
-async fn claim_uids(resource: &Value) -> BTreeMap<String, String> {
+async fn claim_uids(cluster: &Cluster, resource: &Value) -> BTreeMap<String, String> {
     let pod_name = resource["metadata"]["annotations"]["agents.x-k8s.io/pod-name"]
         .as_str()
         .unwrap_or_else(|| resource["metadata"]["name"].as_str().expect("Sandbox name"));
-    let pod = kubectl_get("pod", &[pod_name]).await;
+    let pod = json(
+        &cluster
+            .api::<Pod>()
+            .get(pod_name)
+            .await
+            .expect("get workload Pod"),
+    );
     assert!(
         pod["metadata"]["ownerReferences"]
             .as_array()
@@ -302,7 +266,13 @@ async fn claim_uids(resource: &Value) -> BTreeMap<String, String> {
         let Some(name) = volume["persistentVolumeClaim"]["claimName"].as_str() else {
             continue;
         };
-        let claim = kubectl_get("persistentvolumeclaim", &[name]).await;
+        let claim = json(
+            &cluster
+                .api::<PersistentVolumeClaim>()
+                .get(name)
+                .await
+                .expect("get workspace PVC"),
+        );
         let uid = claim["metadata"]["uid"]
             .as_str()
             .filter(|uid| !uid.is_empty())
@@ -373,11 +343,12 @@ fn assert_update_completed(original: &proto::Sandbox, updated: &proto::Sandbox) 
             .as_ref()
             .expect("template")
             .image,
-        *UPDATED_IMAGE
+        UPDATED_IMAGE
     );
 }
 
 async fn assert_replay(
+    cluster: &Cluster,
     client: &mut AuthedSandboxUpdatesClient,
     update: proto::UpdateSandboxRequest,
     updated: &proto::Sandbox,
@@ -385,7 +356,7 @@ async fn assert_replay(
     // Replay restores current resource state, not a captured transient status.
     // Use retained driver evidence to prove that no new image operation ran.
     let id = &updated.metadata.as_ref().expect("updated metadata").id;
-    let before = sandbox_resource(id).await;
+    let before = sandbox_resource(cluster, id).await;
     let evidence = before["metadata"]["annotations"]["openshell.ai/sandbox-image-update"].clone();
     let operation: Value =
         serde_json::from_str(evidence.as_str().expect("image operation evidence"))
@@ -414,7 +385,7 @@ async fn assert_replay(
     let replayed = replay.into_inner().sandbox.expect("replayed Sandbox");
     assert_update_completed(updated, &replayed);
     assert_eq!(replayed.spec, updated.spec);
-    let after = sandbox_resource(id).await;
+    let after = sandbox_resource(cluster, id).await;
     assert_eq!(after["metadata"]["uid"], before["metadata"]["uid"]);
     assert_eq!(
         after["metadata"]["annotations"]["openshell.ai/sandbox-image-update"], evidence,
@@ -452,6 +423,8 @@ async fn assert_image_update_supported(client: &mut AuthedGrpcClient) {
 /// Updating a stopped sandbox retains storage and identity and changes the next workload.
 #[testkit::test]
 async fn image_update_retains_workspace_and_identity(cx: &mut Context) -> testkit::Result {
+    cx.expect_compute_driver("kubernetes").await?;
+    let cluster = Cluster::from_env().await?;
     let selected = testkit::Gateway::from_env()?;
     let workspace = selected.workspace.as_str();
     let gateway = selected.connect().await?;
@@ -462,7 +435,7 @@ async fn image_update_retains_workspace_and_identity(cx: &mut Context) -> testki
     let sandbox = cx
         // The testkit's unique prefix leaves five characters of the name limit.
         .sandbox("image")
-        .image(ORIGINAL_IMAGE.as_str())
+        .image(ORIGINAL_IMAGE)
         .create_ready()
         .await?;
     let original = get_sandbox(&mut client, workspace, sandbox.name()).await;
@@ -482,8 +455,8 @@ async fn image_update_retains_workspace_and_identity(cx: &mut Context) -> testki
         ])
         .await
         .expect("write workspace sentinel");
-    let before = sandbox_resource(id).await;
-    let original_claims = claim_uids(&before).await;
+    let before = sandbox_resource(&cluster, id).await;
+    let original_claims = claim_uids(&cluster, &before).await;
 
     let running_update = proto::UpdateSandboxRequest {
         workspace_scope: Some(proto::workspace_selector(workspace)),
@@ -502,7 +475,11 @@ async fn image_update_retains_workspace_and_identity(cx: &mut Context) -> testki
         .await
         .expect_err("running update must be rejected");
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    assert_resource_retained(&before, &sandbox_resource(id).await, &ORIGINAL_IMAGE);
+    assert_resource_retained(
+        &before,
+        &sandbox_resource(&cluster, id).await,
+        ORIGINAL_IMAGE,
+    );
 
     sandbox.stop().await?;
     let stopped = get_sandbox(&mut client, workspace, sandbox.name()).await;
@@ -526,11 +503,17 @@ async fn image_update_retains_workspace_and_identity(cx: &mut Context) -> testki
     let (updated, update) =
         update_stopped_sandbox(&mut client, &mut image_client, workspace, update).await;
     assert_update_completed(&original, &updated);
-    assert_resource_retained(&before, &sandbox_resource(id).await, &UPDATED_IMAGE);
+    assert_resource_retained(
+        &before,
+        &sandbox_resource(&cluster, id).await,
+        UPDATED_IMAGE,
+    );
 
-    assert_replay(&mut image_client, update, &updated).await;
+    assert_replay(&cluster, &mut image_client, update, &updated).await;
     assert_recreated_resource_rejects_stale_patch(
-        &sandbox_resource(id).await,
+        cx,
+        &cluster,
+        &sandbox_resource(&cluster, id).await,
         &cx.name("uid-race"),
     )
     .await;
@@ -578,10 +561,10 @@ async fn image_update_retains_workspace_and_identity(cx: &mut Context) -> testki
     );
     let current = get_sandbox(&mut client, workspace, sandbox.name()).await;
     assert_identity_retained(&original, &current);
-    let after = sandbox_resource(id).await;
-    assert_resource_retained(&before, &after, &UPDATED_IMAGE);
+    let after = sandbox_resource(&cluster, id).await;
+    assert_resource_retained(&before, &after, UPDATED_IMAGE);
     assert_eq!(
-        claim_uids(&after).await,
+        claim_uids(&cluster, &after).await,
         original_claims,
         "all mounted PVC names and UIDs must survive image replacement"
     );
@@ -592,6 +575,8 @@ async fn image_update_retains_workspace_and_identity(cx: &mut Context) -> testki
 /// A terminal command can be stopped and repaired without replacing its storage.
 #[testkit::test]
 async fn terminal_workload_can_stop_update_and_restart(cx: &mut Context) -> testkit::Result {
+    cx.expect_compute_driver("kubernetes").await?;
+    let cluster = Cluster::from_env().await?;
     let selected = testkit::Gateway::from_env()?;
     let workspace = selected.workspace.as_str();
     let gateway = selected.connect().await?;
@@ -600,12 +585,12 @@ async fn terminal_workload_can_stop_update_and_restart(cx: &mut Context) -> test
     let sandbox = cx
         .sandbox("term")
         .restart_policy(testkit::sdk::SandboxRestartPolicy::Never)
-        .image(ORIGINAL_IMAGE.as_str())
+        .image(ORIGINAL_IMAGE)
         .create_ready()
         .await?;
     let original = get_sandbox(&mut client, workspace, sandbox.name()).await;
-    let before = sandbox_resource(sandbox.id()).await;
-    let original_claims = claim_uids(&before).await;
+    let before = sandbox_resource(&cluster, sandbox.id()).await;
+    let original_claims = claim_uids(&cluster, &before).await;
     let sentinel = request_id();
     sandbox
         .exec([
@@ -688,9 +673,9 @@ async fn terminal_workload_can_stop_update_and_restart(cx: &mut Context) -> test
             sandbox.exec(["cat", SENTINEL_PATH]).await?.stdout.trim(),
             sentinel
         );
-        let after = sandbox_resource(sandbox.id()).await;
-        assert_resource_retained(&before, &after, &ORIGINAL_IMAGE);
-        assert_eq!(claim_uids(&after).await, original_claims);
+        let after = sandbox_resource(&cluster, sandbox.id()).await;
+        assert_resource_retained(&before, &after, ORIGINAL_IMAGE);
+        assert_eq!(claim_uids(&cluster, &after).await, original_claims);
     }
     sandbox.delete().await?;
     Ok(())

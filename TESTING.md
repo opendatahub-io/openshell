@@ -599,12 +599,14 @@ suites live in `ai-openshell/desktop` (`tests/suites/drivers`), which runs them
 on the tmachine environments defined here. The Kubernetes driver suite
 (`tests/suites/drivers/kubernetes`) checks the objects the driver keeps for a
 sandbox. Each of its packages needs one way of installing the chart: `runtime`
-runs on the `k3s` and `k3s-ha` installers, `workspace-managed`,
-`workspace-operator` and `workspace-empty-dir` on `k3s-workspace-managed`,
-`k3s-workspace-operator` and `k3s-workspace-empty-dir`, `credential-drivers` on
-`k3s-credentials-secrets` and `k3s-credentials-vault`, and `spire` on
-`k3s-spire`. Conformance doesn't run on these installers. Every k3s installer
-publishes the cluster's kubeconfig and the release namespace for
+runs on the `k3s` and `k3s-ha` installers and on the Agent Sandbox v1 and
+v1alpha1 installers (`k3s-agent-sandbox-v1`, `k3s-agent-sandbox-v1alpha1`),
+`workspace-managed`, `workspace-operator` and `workspace-empty-dir` on
+`k3s-workspace-managed`, `k3s-workspace-operator` and
+`k3s-workspace-empty-dir`, `credential-drivers` on `k3s-credentials-secrets`
+and `k3s-credentials-vault`, and `spire` on `k3s-spire`. Conformance runs on
+the `k3s`, `k3s-ha` and Agent Sandbox installers, not the others. Every k3s
+installer publishes the cluster's kubeconfig and the release namespace for
 `tests/support/kube`.
 
 A k3s installer is a `k3sInstaller` in `tests/tmachine/config.nix`: fixture
@@ -613,7 +615,8 @@ depends on, such as PostgreSQL or OpenBao, then Helm values files applied in
 order, mTLS, and variables published to tests. Add a variant there rather than
 a new playbook. CI rebuilds installer layers on every run but caches the
 `ubuntu-k3s` setup layer, so `ansible/playbooks/k3s.yaml` stages the Agent
-Sandbox manifest, the fixture charts and the images they use. A fixture that
+Sandbox manifests, the fixture charts and the images they use. An installer
+picks a non-baseline Agent Sandbox release with `agentSandbox`. A fixture that
 deploys a new image adds its manifest or chart there, so installers need no
 network.
 

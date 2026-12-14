@@ -246,10 +246,13 @@ push-triggered workflow jobs themselves.
 
 ### K3s conformance version baseline
 
-The `ubuntu-k3s` conformance lanes pin Agent Sandbox v0.5.0 as the
-compatibility baseline for the v1beta1 Sandbox API. They do not track the local
-K3s development default, currently v1.0.3. OpenShell also supports v0.4.6 through
-its v1alpha1 fallback, so v0.5.0 is not the overall minimum supported version.
+The `ubuntu-k3s` installers pin Agent Sandbox v0.5.0 as the compatibility
+baseline for the v1beta1 Sandbox API. OpenShell also supports v0.4.6 through its
+v1alpha1 fallback, so v0.5.0 is not the overall minimum supported version.
+
+Two more installers run conformance and the Kubernetes `runtime` suite on other
+releases: `k3s-agent-sandbox-v1` on v1.0.3, the local development default, and
+`k3s-agent-sandbox-v1alpha1` on v0.4.6.
 
 The `ubuntu-k3s` lanes register the gateway's ClusterIP Service directly, so
 recreating the Service requires reprovisioning the fixture. The `k3s` lane runs

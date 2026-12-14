@@ -77,9 +77,22 @@ let
     }}";
     # What k3s installers deploy besides OpenShell, staged in the cached setup
     # layer with the images it uses (ansible/playbooks/k3s.yaml).
+    # Agent Sandbox v0.5.0 is the v1beta1 baseline every installer uses
+    # unless it picks another release (k3sInstaller's agentSandbox).
     agent_sandbox_manifest = "${pkgs.fetchurl {
       url = "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v0.5.0/manifest.yaml";
       sha256 = "ccfe3649de8b33f0ee0ec635e2c7b40e1c468ad9fde6aac7c7379501327d9c4c";
+    }}";
+    # The last release that serves only v1alpha1, for the driver's fallback.
+    agent_sandbox_manifest_v1alpha1 = "${pkgs.fetchurl {
+      url = "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v0.4.6/manifest.yaml";
+      sha256 = "db8424b2901cef57f71757b5ae5499eda0b6ef0dfd71a50dffeeb44326517967";
+    }}";
+    # The newest v1 release, also the local development default
+    # (tasks/scripts/install-agent-sandbox.sh).
+    agent_sandbox_manifest_v1 = "${pkgs.fetchurl {
+      url = "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.3/sandbox.yaml";
+      sha256 = "725fafdabe6aac202a89dc57f1cfe0e2e92f3164c8c2bd343fffca52f7039d96";
     }}";
     openbao_chart = "${pkgs.fetchurl {
       url = "https://github.com/openbao/openbao-helm/releases/download/openbao-0.28.3/openbao-0.28.3.tgz";
@@ -124,17 +137,21 @@ let
   # playbook, ansible/playbooks/k3s-<fixture>.yaml, that stages something the
   # gateway depends on first. `values` are Helm values files applied in order
   # after the base values, `tls` serves the gateway over mTLS, and `testEnv`
-  # is published to tests. Each installer is one disk layer, so installers
-  # share playbooks, not work.
+  # is published to tests. `agentSandbox` names a staged Agent Sandbox
+  # release other than the baseline (`v1alpha1` or `v1`, after
+  # k3sSetupInputs' agent_sandbox_manifest_<name>). Each installer is one disk
+  # layer, so installers share playbooks, not work.
   k3sInstaller =
     {
       name,
       fixtures ? [ ],
       values ? [ ],
       tls ? false,
+      agentSandbox ? null,
       testEnv ? { },
       inputs ? { },
     }:
+    assert agentSandbox == null || k3sSetupInputs ? "agent_sandbox_manifest_${agentSandbox}";
     {
       inherit name;
       use_galaxy = false;
@@ -145,6 +162,9 @@ let
         k3sInputs
         // inputs
         // pkgs.lib.optionalAttrs tls { openshell_k3s_tls = "true"; }
+        // pkgs.lib.optionalAttrs (agentSandbox != null) {
+          openshell_k3s_agent_sandbox = agentSandbox;
+        }
         // builtins.listToAttrs (
           pkgs.lib.imap0 (index: file: {
             name = "openshell_k3s_values_${pkgs.lib.fixedWidthNumber 2 index}";
@@ -285,6 +305,15 @@ let
         fixtures = [ "postgres" ];
         values = [ "ansible/playbooks/files/k3s-values-ha.yaml" ];
         tls = true;
+      })
+      # The default install on the other Agent Sandbox releases CI tests.
+      (k3sInstaller {
+        name = "k3s-agent-sandbox-v1alpha1";
+        agentSandbox = "v1alpha1";
+      })
+      (k3sInstaller {
+        name = "k3s-agent-sandbox-v1";
+        agentSandbox = "v1";
       })
       # A six-member shared supervisor pool behind the HA gateway. The shared
       # supervisor requires gateway TLS.

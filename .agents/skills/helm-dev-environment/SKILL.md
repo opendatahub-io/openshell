@@ -496,14 +496,15 @@ above) instead of relying only on `OPENSHELL_GATEWAY_ENDPOINT`; some tests call
 ### Kubernetes E2E Notes
 
 Use `mise run e2e:kubernetes` for the standard Helm-backed Kubernetes suite.
-Set `OPENSHELL_E2E_KUBE_TEST=kubernetes_image_update` to scope the Rust suite to
-combined image, command, environment, and metadata updates with retained sandbox,
-SSH, and PVC identities. The next start verifies the new argv and environment. This target is
-included in both existing Agent Sandbox API-version lanes. Docker separately
-supports image-only updates on stopped, opt-in persistent `/sandbox` workspaces;
-this Kubernetes lane does not qualify that path. Docker requires locally cached
-images, a matching numeric target `USER UID:GID`, and no image-declared volumes.
-Do not treat a skipped Docker lane as live image-replacement coverage.
+The `kubernetes-image-update` test in the `drivers/kubernetes/runtime` suite
+covers combined image, command, environment, and metadata updates with retained
+sandbox, SSH, and PVC identities, and checks the new argv and environment on the
+next start. It runs on the `ubuntu-k3s` rows in `tests/suites/ci-matrix.yaml`.
+Docker separately supports image-only updates on stopped, opt-in persistent
+`/sandbox` workspaces; this Kubernetes test does not qualify that path. Docker
+requires locally cached images, a matching numeric target `USER UID:GID`, and no
+image-declared volumes. Do not treat a skipped Docker lane as live
+image-replacement coverage.
 
 The Docker driver's own image-update checks (container replacement, workspace volume,
 runtime descriptor and deletion) live in the `drivers/docker` suite of the desktop
@@ -722,13 +723,14 @@ for dependencies still declared in `Chart.yaml`.
 
 ## Sandbox update regression lane
 
-Run `mise run e2e:kubernetes:updates` for the testkit update suite against both
-supported Agent Sandbox APIs with the combined Helm chart and its bundled
-workspace resources. It verifies stopped-only updates, retained CR/PVC
-identity and contents, command/environment changes, and request replay.
-`OPENSHELL_E2E_UPDATE_ORIGINAL_IMAGE` and `OPENSHELL_E2E_UPDATE_TARGET_IMAGE` can
-select mirrored Alpine 3.21 and 3.22 manifests. Defaults use the public registry
-cache; keep immutable digests when overriding them.
+The `kubernetes-image-update` test verifies stopped-only updates, retained
+CR/PVC identity and contents, command/environment changes, and request replay.
+Run it the way CI does:
+
+```shell
+nix run .#openshell-test-runner -- run --matrix tests/suites/ci-matrix.yaml \
+  --suite drivers/kubernetes/runtime --environment ubuntu-k3s --installer k3s
+```
 
 ## App listener fixture
 

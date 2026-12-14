@@ -3154,7 +3154,11 @@ version = "0.0.0"
 dependencies = [
  "kube-support",
  "openshell-testkit",
+ "serde",
  "serde_json",
+ "tokio",
+ "tonic",
+ "uuid",
 ]
 
 [[package]]
