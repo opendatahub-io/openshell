@@ -22,11 +22,15 @@
 installers:
   binaries:                   {}
   k3s:                        {}
+  k3s-additional-ca:          {}
+  k3s-corporate-proxy:        {}
   k3s-agent-sandbox-v1:       {}
   k3s-agent-sandbox-v1alpha1: {}
   k3s-credentials-secrets:    {}
   k3s-credentials-vault:      {}
   k3s-ha:                     {}
+  k3s-otlp:                   {}
+  k3s-shared-supervisor:      {}
   k3s-shared-supervisor-ha:   {}
   k3s-shared-supervisor-node: {}
   k3s-shared-supervisor-scaling: {}
@@ -49,9 +53,12 @@ suites:
   destructive/kubernetes-spire:       { family: destructive, package: kubernetes-spire, test_threads: 1, test_timeout: 300 }
   destructive/kubernetes-spire-node-local: { family: destructive, package: kubernetes-spire-node-local, test_threads: 1, test_timeout: 300 }
   destructive/kubernetes-warm-pool:   { family: destructive, package: kubernetes-warm-pool, test_threads: 1, test_timeout: 300 }
+  drivers/kubernetes/additional-ca:   { family: drivers/kubernetes, package: additional-ca }
   drivers/kubernetes/credential-drivers: { family: drivers/kubernetes, package: credential-drivers }
   drivers/kubernetes/runtime:         { family: drivers/kubernetes, package: runtime, test_timeout: 300 }
+  drivers/kubernetes/shared-supervisor: { family: drivers/kubernetes, package: shared-supervisor, test_timeout: 300 }
   drivers/kubernetes/spire:           { family: drivers/kubernetes, package: spire, test_timeout: 300 }
+  drivers/kubernetes/trace-export:    { family: drivers/kubernetes, package: trace-export }
   drivers/kubernetes/workspace-empty-dir: { family: drivers/kubernetes, package: workspace-empty-dir }
   drivers/kubernetes/workspace-managed: { family: drivers/kubernetes, package: workspace-managed }
   drivers/kubernetes/workspace-operator: { family: drivers/kubernetes, package: workspace-operator }
@@ -87,6 +94,9 @@ rows:
   - { suite: features/host-gateway,              environment: ubuntu-k3s,                                  installer: k3s }
   - { suite: features/resource-limits,           environment: ubuntu-k3s,                                  installer: k3s }
   - { suite: features/routable-host-ip,          environment: ubuntu-k3s,                                  installer: k3s }
+  - { suite: drivers/kubernetes/additional-ca,   environment: ubuntu-k3s,                                  installer: k3s-additional-ca }
+  - { suite: features/additional-ca,             environment: ubuntu-k3s,                                  installer: k3s-additional-ca }
+  - { suite: features/corporate-proxy,           environment: ubuntu-k3s,                                  installer: k3s-corporate-proxy }
   # Agent Sandbox v0.5.0 is the baseline; these rows cover the newest v1
   # release and the driver's v1alpha1 fallback (v0.4.6).
   - { suite: conformance,                        environment: ubuntu-k3s,                                  installer: k3s-agent-sandbox-v1 }
@@ -101,6 +111,8 @@ rows:
   - { suite: drivers/kubernetes/runtime,         environment: ubuntu-k3s,                                  installer: k3s-ha }
   - { suite: features/host-gateway,              environment: ubuntu-k3s,                                  installer: k3s-ha }
   - { suite: features/routable-host-ip,          environment: ubuntu-k3s,                                  installer: k3s-ha }
+  - { suite: drivers/kubernetes/trace-export,    environment: ubuntu-k3s,                                  installer: k3s-otlp }
+  - { suite: drivers/kubernetes/shared-supervisor, environment: ubuntu-k3s,                                installer: k3s-shared-supervisor }
   - { suite: destructive/kubernetes-shared-supervisor, environment: ubuntu-k3s,                            installer: k3s-shared-supervisor-ha }
   # The k3s-shared-supervisor-node, k3s-spire-node-local, k3s-warm-pool and
   # k3s-warm-pool-shared-supervisor rows run no tests until #6249 (several

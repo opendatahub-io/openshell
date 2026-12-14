@@ -100,17 +100,10 @@ and the listener uses the IP address from `--runtime-listen`. Set
 Build the gateway, supervisor, and sandbox images from the same branch so all
 three support the routed runtime connection and the assignment stream.
 `workspace` is reserved and rejected.
-Omit the field to disable it. `mise run
-e2e:kubernetes:shared-supervisor` runs the focused e2e
-(`ci/values-supervisor.yaml`). The task prepends that overlay to any
-colon-separated `OPENSHELL_E2E_KUBE_EXTRA_VALUES` list, so layer a
-workspace-mode overlay to cover managed namespaces:
-
-```bash
-OPENSHELL_E2E_KUBE_EXTRA_VALUES=deploy/helm/openshell/ci/values-workspace-managed.yaml \
-OPENSHELL_E2E_KUBE_IMAGE_PULL_SECRET=e2e-regcred \
-  mise run e2e:kubernetes:shared-supervisor
-```
+Omit the field to disable it. The `k3s-shared-supervisor` installer
+(`ci/values-supervisor.yaml`) runs the `drivers/kubernetes` `shared-supervisor`
+package: sandbox instances on the one supervisor keep their own credentials,
+policy and routes.
 
 The `k3s-spire` installer stages pinned SPIRE charts
 (`ci/values-spire-broker-stack.yaml`) and the `openshell.gateway.spiffe_broker`

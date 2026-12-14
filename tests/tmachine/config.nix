@@ -109,6 +109,7 @@ let
     }}";
     spire_fixture_values = "../../deploy/helm/openshell/ci/values-spire-broker-stack.yaml";
     postgres_fixture = "../support/kube/fixtures/postgres.yaml";
+    otlp_collector_fixture = "../support/kube/fixtures/otlp-collector.yaml";
   };
   # The setup of an environment built on `parent`: its playbooks and inputs,
   # then `extra`'s. A parent with a compute driver also passes it as
@@ -326,6 +327,32 @@ let
           "ansible/playbooks/files/k3s-values-supervisor-spread.yaml"
         ];
         tls = true;
+      })
+      # A one-member shared supervisor pool behind one gateway.
+      (k3sInstaller {
+        name = "k3s-shared-supervisor";
+        values = [ (chartValues "values-supervisor.yaml") ];
+        tls = true;
+      })
+      # Sandbox egress through an authenticated, TLS-intercepting corporate
+      # proxy on the node, for the corporate-proxy feature suite.
+      (k3sInstaller {
+        name = "k3s-corporate-proxy";
+        fixtures = [ "corporate-proxy" ];
+        values = [ (chartValues "values-corporate-proxy.yaml") ];
+      })
+      # A gateway trusting an additional destination CA whose key the tests
+      # read.
+      (k3sInstaller {
+        name = "k3s-additional-ca";
+        fixtures = [ "additional-ca" ];
+        values = [ "ansible/playbooks/files/k3s-values-additional-ca.yaml" ];
+      })
+      # A gateway exporting traces to an OTLP collector.
+      (k3sInstaller {
+        name = "k3s-otlp";
+        fixtures = [ "otlp" ];
+        values = [ (chartValues "values-otlp.yaml") ];
       })
       # A one-member shared supervisor pool that tests scale with Helm.
       (k3sInstaller {

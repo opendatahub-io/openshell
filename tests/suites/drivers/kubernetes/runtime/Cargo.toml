@@ -16,6 +16,11 @@ path = "tests/reconcile.rs"
 harness = false
 
 [[test]]
+name = "kubernetes-ephemeral-cleanup"
+path = "tests/ephemeral_cleanup.rs"
+harness = false
+
+[[test]]
 name = "kubernetes-image-update"
 path = "tests/image_update.rs"
 harness = false

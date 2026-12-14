@@ -111,6 +111,8 @@
           src: "{{ openbao_fixture_values }}"
         - name: postgres.yaml
           src: "{{ postgres_fixture }}"
+        - name: otlp-collector.yaml
+          src: "{{ otlp_collector_fixture }}"
         - name: spire-crds.tgz
           src: "{{ spire_crds_chart }}"
         - name: spire.tgz
@@ -149,6 +151,7 @@
           {{ lookup('ansible.builtin.file', lookup('ansible.builtin.vars', release)) }}
           {% endfor %}
           {{ lookup('ansible.builtin.file', postgres_fixture) }}
+          {{ lookup('ansible.builtin.file', otlp_collector_fixture) }}
           {{ k3s_openbao_render.stdout }}
           {{ k3s_spire_render.stdout }}
         k3s_image_pattern: 'image:[ \t]*"?([^\s"]+)'
