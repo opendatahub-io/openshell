@@ -61,6 +61,7 @@ Some fields depend on the event class:
 - SSH Activity records name the supervisor's SSH server as `dst_endpoint`, with `svc_name: "ssh"` and the listen socket path in `name`, because the server listens on a Unix socket rather than a network address.
 - Process Activity records from the sandbox name the `openshell-sandbox` launcher as `actor.process`, except a denied signal or scheduling call, which names the workload process that made it and the target as `process`. The supervisor records a `Launch` and a `Terminate` for the sandbox entrypoint and for the process each exec or SSH session starts. `Terminate` carries `exit_code`, which is 128 plus the signal number when a signal ended the process, and `status` `Failure` when `exit_code` is not 0. `time` is when the sandbox observed the launch or exit. A replacement supervisor can report a launch or exit again with the same `metadata.uid`, so deduplicate Process Activity on that field. `process.pid` and `process.created_time` match the network events from the same process.
 - Network and HTTP Activity records for connections the sandbox runtime mediates name the process that opened the connection as `actor.process`, with its `pid` as the sandbox sees it and its start time in `created_time`. When the parent process is identified, `parent_process` carries its `pid`. A `pid` can be reused after its process exits; `pid` and `created_time` together identify one process.
+- In Process, Network, and HTTP Activity records from the supervisor, each sandbox process the supervisor identified by `pid`, and each `parent_process` above it, carries `user`: the account the sandbox runs its workload as. `uid` is the numeric uid, and `groups` lists the primary gid with `type` `Primary` and each supplementary gid with `type` `Supplementary`. Every process in one sandbox runs as that account, which the workload cannot change. Groups a GPU runtime adds for device access are not listed.
 - `connection_info` carries `direction_id` and `direction`. OpenShell reports Unknown (`0`) where it does not track the direction.
 
 Each JSONL file line, payload after the stderr marker, and OTLP log record body is a complete OCSF v1.8.0 JSON object. Supervisor records identify the sandbox under `device.container` and validate against OCSF v1.8.0 without a top-level `container` exception. Here is an example of a network connection event:
@@ -106,9 +107,21 @@ Each JSONL file line, payload after the stderr marker, and OTLP log record body 
       "name": "/usr/bin/curl",
       "pid": 57,
       "created_time": 1775014138702,
+      "user": {
+        "uid": "1000",
+        "type_id": 1,
+        "type": "User",
+        "groups": [{ "uid": "1000", "type": "Primary" }]
+      },
       "parent_process": {
         "name": "/usr/bin/bash",
-        "pid": 42
+        "pid": 42,
+        "user": {
+          "uid": "1000",
+          "type_id": 1,
+          "type": "User",
+          "groups": [{ "uid": "1000", "type": "Primary" }]
+        }
       }
     }
   },
@@ -181,7 +194,13 @@ And a denied connection, produced when `curl https://github.com` runs in a sandb
     "process": {
       "name": "/usr/bin/curl",
       "pid": 2187,
-      "cmd_line": "curl https://github.com"
+      "cmd_line": "curl https://github.com",
+      "user": {
+        "uid": "1000",
+        "type_id": 1,
+        "type": "User",
+        "groups": [{ "uid": "1000", "type": "Primary" }]
+      }
     }
   },
   "firewall_rule": {

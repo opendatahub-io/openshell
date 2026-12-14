@@ -115,12 +115,12 @@ pub use process::ProcessActivityBuilder;
 pub use ssh::SshActivityBuilder;
 
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::OCSF_VERSION;
 use crate::enums::StatusId;
 use crate::events::base_event::BaseEventData;
-use crate::objects::{Container, Device, Endpoint, Image, Metadata, Product};
+use crate::objects::{Container, Device, Endpoint, Image, Metadata, Process, Product, User};
 
 /// Which `OpenShell` component produced an event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,6 +158,8 @@ pub struct EventContext {
     pub proxy_port: u16,
     /// Which component is emitting.
     pub origin: EventOrigin,
+    /// The account sandbox processes run as. Clones share it.
+    pub workload_user: Arc<OnceLock<User>>,
 }
 
 /// Event context borrowed from the caller or shared by a hosted sandbox
@@ -262,6 +264,31 @@ impl EventContext {
         Endpoint::from_ip(self.proxy_ip, self.proxy_port)
     }
 
+    /// Returns false if one is already set.
+    pub fn set_workload_user(&self, user: User) -> bool {
+        self.workload_user.set(user).is_ok()
+    }
+
+    /// Skips processes without a pid, which were never identified.
+    pub(crate) fn attribute_process(&self, process: &mut Process) {
+        let Some(user) = self.workload_user.get() else {
+            return;
+        };
+        let mut next = Some(process);
+        while let Some(process) = next {
+            if process.pid > 0 {
+                process.user.get_or_insert_with(|| user.clone());
+            }
+            next = process.parent_process.as_deref_mut();
+        }
+    }
+
+    pub(crate) fn attribute_actor(&self, actor: &mut Option<crate::objects::Actor>) {
+        if let Some(process) = actor.as_mut().and_then(|actor| actor.process.as_mut()) {
+            self.attribute_process(process);
+        }
+    }
+
     /// Apply the fields common to every builder's `build()` method onto `base`:
     /// optional status, optional message, device info, and container info.
     pub fn apply_common_fields(
@@ -308,6 +335,7 @@ pub(crate) fn test_sandbox_context() -> EventContext {
         proxy_ip: "10.42.0.1".parse().unwrap(),
         proxy_port: 3128,
         origin: EventOrigin::Supervisor,
+        workload_user: Arc::default(),
     }
 }
 
@@ -433,12 +461,125 @@ pub(crate) fn test_gateway_context() -> EventContext {
         origin: EventOrigin::Gateway {
             name: "openshell".to_string(),
         },
+        workload_user: Arc::default(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn process_users(json: &serde_json::Value) -> Vec<(String, serde_json::Value)> {
+        let mut users = Vec::new();
+        for (path, process) in [
+            ("process", &json["process"]),
+            ("actor.process", &json["actor"]["process"]),
+        ] {
+            let mut path = path.to_string();
+            let mut process = process;
+            while !process.is_null() {
+                users.push((path.clone(), process["user"].clone()));
+                path.push_str(".parent_process");
+                process = &process["parent_process"];
+            }
+        }
+        users
+    }
+
+    #[test]
+    fn workload_user_attributes_every_sandbox_process() {
+        let ctx = test_sandbox_context();
+        // Dedicated supervisors copy the context before the user is known.
+        let shared = ctx.clone();
+        assert!(ctx.set_workload_user(User::workload(1000, 1000, [44])));
+        assert!(!ctx.set_workload_user(User::workload(1001, 1001, [])));
+        let expected = serde_json::json!({
+            "uid": "1000",
+            "type_id": 1,
+            "type": "User",
+            "groups": [
+                {"uid": "1000", "type": "Primary"},
+                {"uid": "44", "type": "Supplementary"},
+            ],
+        });
+        let chained = ProcessActivityBuilder::new(&shared)
+            .activity(crate::ActivityId::Open)
+            .severity(crate::SeverityId::Informational)
+            .process(
+                Process::new("/usr/bin/true", 80).with_parent(Process::new("/usr/bin/dash", 78)),
+            )
+            .actor_process(
+                Process::new("/usr/bin/dash", 80).with_parent(Process::new("/usr/bin/bash", 77)),
+            )
+            .build();
+        let mut seen = std::collections::BTreeSet::new();
+        for (class, event) in sample_events(&shared)
+            .into_iter()
+            .chain([("process_activity", chained)])
+        {
+            let json = event.to_json().unwrap();
+            openshell_ocsf_validate::validate_event(&json)
+                .unwrap_or_else(|error| panic!("{class}: {error}"));
+            for (path, user) in process_users(&json) {
+                // API Activity's actor is the supervisor.
+                if class == "api_activity" {
+                    assert!(user.is_null(), "{class} {path}");
+                } else {
+                    assert_eq!(user, expected, "{class} {path}");
+                    seen.insert(class);
+                }
+            }
+        }
+        assert_eq!(
+            seen,
+            ["http_activity", "network_activity", "process_activity"].into()
+        );
+    }
+
+    #[test]
+    fn unidentified_processes_carry_no_user() {
+        let ctx = test_sandbox_context();
+        ctx.set_workload_user(User::workload(1000, 1000, []));
+        let unnamed = ProcessActivityBuilder::new(&ctx)
+            .activity(crate::ActivityId::Open)
+            .severity(crate::SeverityId::Informational)
+            .actor_process(Process::new("/usr/bin/dash", 78))
+            .build();
+        let unresolved = NetworkActivityBuilder::new(&ctx)
+            .activity(crate::ActivityId::Open)
+            .severity(crate::SeverityId::Medium)
+            .dst_endpoint(Endpoint::from_domain("example.com", 443))
+            .actor_process(Process::from_bypass("-", "-", "-"))
+            .build();
+        let unresolved_parent = NetworkActivityBuilder::new(&ctx)
+            .activity(crate::ActivityId::Open)
+            .severity(crate::SeverityId::Medium)
+            .dst_endpoint(Endpoint::from_domain("example.com", 443))
+            .actor_process(Process::from_bypass("/usr/bin/curl", "42", "-"))
+            .build();
+        for event in [unnamed, unresolved, unresolved_parent] {
+            let json = event.to_json().unwrap();
+            for (path, user) in process_users(&json) {
+                let pid = path
+                    .split('.')
+                    .try_fold(&json, |value, key| value.get(key))
+                    .and_then(|process| process["pid"].as_i64());
+                assert_eq!(user.is_null(), pid == Some(0), "{path}: {user}");
+            }
+        }
+    }
+
+    #[test]
+    fn processes_carry_no_user_without_a_workload_user() {
+        for ctx in [test_sandbox_context(), test_gateway_context()] {
+            for (class, event) in sample_events(&ctx) {
+                let json = event.to_json().unwrap();
+                for (path, user) in process_users(&json) {
+                    assert!(user.is_null(), "{class} {path}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn image_identity_preserves_references_and_omits_missing_names() {

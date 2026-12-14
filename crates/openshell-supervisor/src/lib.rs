@@ -709,6 +709,7 @@ pub async fn run_network_proxy(
         sandbox_name: "network-proxy".to_string(),
         container_image: String::new(),
         container_image_uid: None,
+        workload_user: Arc::default(),
         hostname,
         product_version: openshell_core::VERSION.to_string(),
         proxy_ip: listen.ip(),
@@ -892,6 +893,7 @@ pub fn sandbox_instance_event_context(
         sandbox_name: sandbox.unwrap_or_default().to_string(),
         container_image,
         container_image_uid: None,
+        workload_user: Arc::default(),
         hostname,
         product_version: openshell_core::VERSION.to_string(),
         proxy_ip: std::net::IpAddr::from([127, 0, 0, 1]),
@@ -1142,9 +1144,10 @@ pub async fn run_sandbox_instance(
         otlp_agent_protocol,
     } = config;
     // The owner binds the event context and log sink to the instance's
-    // threads; the instance itself uses the rest.
+    // threads.
     let SandboxInstanceBindings {
         gateway_credentials,
+        event_context,
         ocsf_json,
         denial_log,
         ..
@@ -1183,6 +1186,16 @@ pub async fn run_sandbox_instance(
         sandbox_id.as_deref(),
         &auth_bundle,
     )?;
+    let identity = selected_backend.workload_identity();
+    let recorded = event_context.set_workload_user(openshell_ocsf::User::workload(
+        identity.uid,
+        identity.gid,
+        identity.supplementary_gids.iter().copied(),
+    ));
+    debug_assert!(
+        recorded,
+        "a sandbox instance records its workload user once"
+    );
     let sandbox_bearer = gateway_credentials.sandbox_bearer().ok_or_else(|| {
         miette::miette!("supervisor gateway credentials carry no Sandbox Protocol credential")
     })?;
