@@ -70,6 +70,14 @@ pub(crate) async fn inspect_graphql_request<C: AsyncRead + Unpin>(
 ) -> Result<GraphqlRequestInfo> {
     let header_str = header_str(request)?;
     reject_unsupported_headers(header_str)?;
+    if request.action.eq_ignore_ascii_case("POST")
+        && let Err(detail) = validate_post_content_type(header_str)
+    {
+        return Ok(GraphqlRequestInfo {
+            operations: Vec::new(),
+            error: Some(detail.to_owned()),
+        });
+    }
     let body = crate::l7::http::read_body_for_inspection(client, request, max_body_bytes).await?;
     Ok(classify_request(request, &body))
 }
@@ -111,7 +119,7 @@ fn classify_request_inner(
 ) -> std::result::Result<Vec<GraphqlOperationInfo>, String> {
     match request.action.to_ascii_uppercase().as_str() {
         "GET" => classify_get(request),
-        "POST" => classify_post(body),
+        "POST" => classify_post(request, body),
         method => Err(format!("unsupported GraphQL HTTP method {method}")),
     }
 }
@@ -155,7 +163,22 @@ fn classify_get(request: &L7Request) -> std::result::Result<Vec<GraphqlOperation
     )
 }
 
-fn classify_post(body: &[u8]) -> std::result::Result<Vec<GraphqlOperationInfo>, String> {
+fn classify_post(
+    request: &L7Request,
+    body: &[u8],
+) -> std::result::Result<Vec<GraphqlOperationInfo>, String> {
+    // Some upstreams give URL parameters precedence over the POST body.
+    for key in request.query_params.keys() {
+        if key.eq_ignore_ascii_case("variables")
+            || REQUEST_FIELDS
+                .iter()
+                .any(|name| key.eq_ignore_ascii_case(name))
+        {
+            return Err(format!(
+                "GraphQL POST parameter {key:?} must be in the JSON body"
+            ));
+        }
+    }
     if body.is_empty() {
         return Err("GraphQL POST body is empty".to_string());
     }
@@ -394,6 +417,72 @@ fn header_str(request: &L7Request) -> Result<&str> {
         .map_err(|_| miette!("GraphQL HTTP headers contain invalid UTF-8"))
 }
 
+pub(super) fn validate_post_content_type(headers: &str) -> std::result::Result<(), &'static str> {
+    const INVALID: &str = "GraphQL POST Content-Type must specify UTF-8 JSON";
+    let mut values = headers.lines().skip(1).filter_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("content-type")
+            .then(|| value.trim_matches([' ', '\t']))
+    });
+    let value = values.next().ok_or(INVALID)?;
+    if values.next().is_some() {
+        return Err("GraphQL POST must have at most one Content-Type");
+    }
+    let (essence, params) = value.split_once(';').unwrap_or((value, ""));
+    let media: mime::Mime = essence
+        .trim_end_matches([' ', '\t'])
+        .parse()
+        .map_err(|_| INVALID)?;
+    let json = media.essence_str() == "application/json"
+        || (media.type_() == mime::APPLICATION && media.suffix() == Some(mime::JSON));
+    if !json || params.contains("\\\"") {
+        return Err(INVALID);
+    }
+
+    // Inspect the actual HTTP parameter boundaries. In particular, an empty
+    // quoted value ends immediately. A backslash before a quote is rejected
+    // above because upstream parsers can disagree about whether it ends the value.
+    let mut quoted = false;
+    let mut parts = params.split(|ch| {
+        if ch == '"' {
+            quoted = !quoted;
+        }
+        ch == ';' && !quoted
+    });
+    if parts.all(|part| valid_post_parameter(part.trim_matches([' ', '\t']))) {
+        Ok(())
+    } else {
+        Err(INVALID)
+    }
+}
+
+fn valid_post_parameter(param: &str) -> bool {
+    if param.is_empty() {
+        return true; // RFC 9110 permits empty elements between semicolons.
+    }
+    let Some((name, raw)) = param.split_once('=') else {
+        return false;
+    };
+    if !crate::l7::rest::is_http_token(name)
+        || name
+            .split_once('*')
+            .is_some_and(|(base, _)| base.eq_ignore_ascii_case("charset"))
+    {
+        return false;
+    }
+    let value = if let Some(inner) = raw.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
+        if inner.contains('"') || !inner.bytes().all(crate::l7::rest::is_http_field_value_byte) {
+            return false;
+        }
+        inner
+    } else if crate::l7::rest::is_http_token(raw) {
+        raw
+    } else {
+        return false;
+    };
+    !name.eq_ignore_ascii_case("charset") || value.eq_ignore_ascii_case("utf-8")
+}
+
 fn reject_unsupported_headers(headers: &str) -> Result<()> {
     for line in headers.lines().skip(1) {
         let lower = line.to_ascii_lowercase();
@@ -429,7 +518,7 @@ mod tests {
             action: method.to_string(),
             target: target.to_string(),
             query_params: crate::l7::rest::parse_target_query(target).unwrap().1,
-            raw_header: format!("{method} {target} HTTP/1.1\r\nHost: example.com\r\n\r\n")
+            raw_header: format!("{method} {target} HTTP/1.1\r\nHost: example.com\r\nContent-Type: application/json\r\n\r\n")
                 .into_bytes(),
             body_length: BodyLength::None,
         }
@@ -437,6 +526,111 @@ mod tests {
 
     fn post(body: &str) -> GraphqlRequestInfo {
         classify_request(&request("POST", "/graphql"), body.as_bytes())
+    }
+
+    #[tokio::test]
+    async fn graphql_post_checks_the_declared_body_format() {
+        let body = br#"{"query":"{ viewer }","extra":"&query=mutation%7BdeleteAll%7D&unused="}"#;
+        for (headers, allowed) in [
+            ("Content-Type: application/x-www-form-urlencoded\r\n", false),
+            ("", false),
+            (
+                "Content-Type: Application/JSON; charset=\"UTF-8\"\r\n",
+                true,
+            ),
+            (
+                "Content-Type: application/json; charset=\"utf-8\"; profile=example\r\n",
+                true,
+            ),
+            ("Content-Type: application/vnd.api+json\r\n", true),
+            ("Content-Type: application/json; charset=utf-7\r\n", false),
+            (
+                "Content-Type: application/json\r\nContent-Type: text/plain\r\n",
+                false,
+            ),
+        ] {
+            let mut req = request("POST", "/graphql");
+            req.raw_header =
+                format!("POST /graphql HTTP/1.1\r\nHost: example.com\r\n{headers}Content-Length: {}\r\n\r\n", body.len())
+                    .into_bytes();
+            req.body_length = BodyLength::ContentLength(body.len() as u64);
+            let info =
+                inspect_graphql_request(&mut body.as_slice(), &mut req, DEFAULT_MAX_BODY_BYTES)
+                    .await
+                    .unwrap();
+            assert_eq!(info.error.is_none(), allowed, "{headers}");
+        }
+    }
+
+    #[test]
+    fn graphql_post_rejects_extended_charset_selectors() {
+        for params in [
+            "charset*=UTF-8''utf-7",
+            "CHARSET*=UTF-8''utf-8",
+            "charset*0=utf; charset*1=-7",
+            "charset*1=7; ChArSeT*0*=us-ascii''utf-",
+            "charset=utf-8; charset*=utf-8''utf-7",
+            "charset*12*=utf-8''utf-7",
+            r#"profile="a\"; x=";charset*=utf-8''utf-7;p=u""#,
+        ] {
+            let head =
+                format!("POST / HTTP/1.1\r\nContent-Type: application/json; {params}\r\n\r\n");
+            assert!(validate_post_content_type(&head).is_err(), "{params}");
+        }
+    }
+
+    #[test]
+    fn graphql_post_empty_quoted_parameter_cannot_hide_the_charset() {
+        for (params, allowed) in [
+            (r#"a="";charset*=UTF-8''utf-7;""#, false),
+            (r#"a=""";charset=utf-8;b=";charset=utf-7;""#, false),
+            (r#"a="";charset=utf-7""#, false),
+            (r#"profile=""; charset=utf-8"#, true),
+            (r#"profile="""#, true),
+            (r#"profile=""; charset="UTF-8"; note="""#, true),
+            (r#"profile=""; charset=utf-7; note=""#, false),
+            (r#"profile=""; charset*=UTF-8''utf-7; note=""#, false),
+            (r#"profile=""; charset*0=utf; charset*1=-7; note=""#, false),
+            (r#"profile=""; charset=UTF-8; note="unterminated"#, false),
+            (r#"profile="a"junk; charset=utf-8"#, false),
+        ] {
+            let header =
+                format!("POST / HTTP/1.1\r\nContent-Type: application/json; {params}\r\n\r\n");
+            assert_eq!(
+                validate_post_content_type(&header).is_ok(),
+                allowed,
+                "{params}"
+            );
+        }
+    }
+
+    #[test]
+    fn graphql_post_accepts_ows_only_at_parameter_separators() {
+        for (value, allowed) in [
+            ("application/json ; charset=utf-8", true),
+            ("application/json;\tcharset=utf-8", true),
+            (
+                "application/json; profile=\"one\ttwo\"; charset=utf-8",
+                true,
+            ),
+            (
+                "application/vendor+json\t; profile=\"a ; charset*=data\" \t;\tcharset=\"UTF-8\"",
+                true,
+            ),
+            ("application/json; profile=foo \t;\tcharset=utf-8", true),
+            ("application/json \t;\tCHARSET*=utf-8''utf-7", false),
+            ("application/json \t; charset=utf-7", false),
+            ("application/json; charset =utf-8", false),
+            ("application/json; charset= utf-8", false),
+            ("application /json;\tcharset=utf-8", false),
+        ] {
+            let head = format!("POST / HTTP/1.1\r\nContent-Type: {value}\r\n\r\n");
+            assert_eq!(
+                validate_post_content_type(&head).is_ok(),
+                allowed,
+                "{value}"
+            );
+        }
     }
 
     #[track_caller]
@@ -770,7 +964,7 @@ mod tests {
     async fn chunked_graphql_post_is_normalized_after_inspection() {
         let body = br#"{"query":"query Viewer { viewer { login } }"}"#;
         let mut raw_header =
-            b"POST /graphql HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\nTrailer: X-Sig\r\nX-Test: yes\r\n\r\n"
+            b"POST /graphql HTTP/1.1\r\nHost: example.com\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nTrailer: X-Sig\r\nX-Test: yes\r\n\r\n"
                 .to_vec();
         raw_header.extend_from_slice(format!("{:x}\r\n", body.len()).as_bytes());
         raw_header.extend_from_slice(body);

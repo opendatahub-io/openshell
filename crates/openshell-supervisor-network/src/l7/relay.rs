@@ -917,6 +917,9 @@ where
             request_id: Some(request_id),
             resolver: ctx.secret_resolver.as_deref(),
             body_classifier: ctx.body_classifier.as_deref(),
+            graphql_post_policy: (config.protocol == L7Protocol::Graphql
+                && request.action.eq_ignore_ascii_case("POST"))
+            .then_some(ctx.policy_name.as_str()),
             mcp_request_validation: (config.protocol == L7Protocol::Mcp).then_some(
                 crate::l7::rest::McpRequestValidation {
                     config,

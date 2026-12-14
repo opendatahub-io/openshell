@@ -346,6 +346,20 @@ and `queryId` in HTTP and WebSocket operations. The WebSocket wrapper uses
 `type`, `id`, and `payload`. A nonempty GET `extensions` parameter must contain
 one JSON value. Apollo APQ uses `extensions.persistedQuery.sha256Hash`.
 
+For GraphQL POST requests, put `query`, `operationName`, `variables`,
+`extensions`, `id`, `documentId`, and `queryId` in the JSON body. OpenShell
+rejects these names in the URL query string regardless of ASCII casing.
+Other URL parameters are forwarded on allowed requests.
+
+OpenShell inspects POST bodies as UTF-8 JSON. Use `Content-Type: application/json`
+or an application media type with a `+json` suffix. If you specify a charset,
+use `charset=utf-8`. OpenShell rejects requests with a missing or duplicate
+`Content-Type` or a non-JSON media type such as `application/x-www-form-urlencoded`.
+Use the plain `charset` parameter. OpenShell rejects parameter names starting
+with `charset*`, including numbered continuations. It also rejects a backslash
+immediately before a double quote in this header because servers can disagree
+about where the quoted parameter ends.
+
 OpenShell denies repeated protocol fields and case aliases, including in audit
 mode. A second `extensions` key in one object or a lone `Query` field causes a
 denial. OpenShell rejects ASCII case variants in GET parameter names and also

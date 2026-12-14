@@ -13,7 +13,7 @@ enum ExpectedAdmission {
 
 enum Request<'a> {
     GraphqlGet(&'a str),
-    GraphqlPost(&'a str),
+    GraphqlPost(&'a str, &'a str),
     McpPost(&'a str),
 }
 
@@ -24,7 +24,7 @@ async fn assert_http_admission(
 ) {
     let (method, target, headers, body) = match request {
         GraphqlGet(target) => ("GET", target, "", ""),
-        GraphqlPost(body) => ("POST", "/graphql", "", body),
+        GraphqlPost(target, body) => ("POST", target, "", body),
         McpPost(body) => ("POST", "/mcp", "MCP-Protocol-Version: 2025-11-25\r\n", body),
     };
     for route_selected in [false, true] {
@@ -197,7 +197,7 @@ network_policies:
     ] {
         assert_http_admission(
             || graphql_relay_context_from_data(policy),
-            GraphqlPost(body),
+            GraphqlPost("/graphql", body),
             expected,
         )
         .await;
@@ -230,7 +230,12 @@ async fn ghsa_l7_graphql_http_aliases_never_reach_upstream() {
             r#"[{"query":"{ viewer }"},{"query":"{ viewer }","Query":"mutation { deleteAll }"}]"#,
         ),
     ] {
-        assert_http_admission(graphql_test_relay_context, GraphqlPost(body), expected).await;
+        assert_http_admission(
+            graphql_test_relay_context,
+            GraphqlPost("/graphql", body),
+            expected,
+        )
+        .await;
     }
 
     for (expected, target) in [
@@ -242,5 +247,53 @@ async fn ghsa_l7_graphql_http_aliases_never_reach_upstream() {
         ),
     ] {
         assert_http_admission(graphql_test_relay_context, GraphqlGet(target), expected).await;
+    }
+}
+
+#[tokio::test]
+async fn graphql_post_requires_protocol_parameters_in_the_body() {
+    let body =
+        r#"{"query":"query Read { viewer } mutation Delete { deleteAll }","operationName":"Read"}"#;
+    for target in [
+        "/graphql?query=mutation%20%7BdeleteAll%7D",
+        "/graphql?operationName=Delete",
+        "/graphql?trace=1&%4FperationName=Delete",
+        "/graphql?query=&query=",
+        "/graphql?variables",
+        "/graphql?Extensions=%7B%7D",
+        "/graphql?id=A",
+        "/graphql?documentId=A",
+        "/graphql?queryId=A",
+    ] {
+        assert_http_admission(
+            graphql_test_relay_context,
+            GraphqlPost(target, body),
+            Malformed(403, "must be in the JSON body"),
+        )
+        .await;
+    }
+    assert_http_admission(
+        graphql_test_relay_context,
+        GraphqlPost("/graphql?trace=1&trace=2", body),
+        Allowed,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn graphql_relays_reject_a_stripped_content_type_before_writing_upstream() {
+    for route_selected in [false, true] {
+        let (response, forwarded) = run_http_method_relay_case(
+            graphql_test_relay_context(),
+            route_selected,
+            "POST",
+            "/graphql",
+            "Connection: Content-Type\r\n",
+            r#"{"query":"{ viewer }"}"#,
+            NO_CONTENT_RESPONSE,
+        )
+        .await;
+        assert!(response.starts_with("HTTP/1.1 415 "), "{response}");
+        assert!(forwarded.is_empty());
     }
 }
