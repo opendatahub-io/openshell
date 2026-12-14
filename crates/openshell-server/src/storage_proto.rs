@@ -256,11 +256,11 @@ mod tests {
     // The unused legacy lease message and envelope field are deprecated.
     // Peer discovery notifications now carry an explicit workspace selector.
     const PUBLIC_RPC_SCHEMA_SHA256: &str =
-        "2f980a92c00081b0166a8f157d859256f0d98777cc17d14cba93f40006c0d065";
+        "bfd0073058b1e99ec4f8ede5a6c39e2a79047fe11bd160d69b005ee5115f3feb";
     // The storage.v2 refresh root adds retired handles and the first mint's
     // provider revision. All fields from the prior root retain their wire tags.
     const DURABLE_SCHEMA_SHA256: &str =
-        "ca31950286327bc385fae933bbb9e34d3c9191214f9b549c558bba40957fcc65";
+        "124aabb3b06bda5a35d247d0d052a6ff9204eda6affb281e19cd2548ff2cdf63";
     const PUBLIC_DURABLE_OVERLAP_SHA256: &str =
         "d0eead2cd403f6f52ecd9b7df73ca7db15e84dd847e11bc9d50469970204e589";
     // Encoded with the schema that omitted stable_placeholder. Keep these
@@ -833,6 +833,20 @@ mod tests {
             ),
             "the public/durable schema inventory changed; review API and storage ownership, preserve prior-payload decoding, and update the reviewed fingerprints"
         );
+    }
+
+    #[test]
+    fn legacy_network_endpoint_keeps_upstream_propagation_disabled() {
+        // Encoded with c930a6d3 before NetworkEndpoint fields 28 and 29 existed.
+        let bytes = legacy_bytes("0a0f6170692e6578616d706c652e636f6d10bb031a0472657374");
+        let endpoint = openshell_core::proto::NetworkEndpoint::decode(bytes.as_slice())
+            .expect("stored network endpoint must decode");
+
+        assert_eq!(endpoint.host, "api.example.com");
+        assert_eq!(endpoint.port, 443);
+        assert_eq!(endpoint.protocol, "rest");
+        assert!(!endpoint.forward_request_id);
+        assert!(!endpoint.forward_trace_context);
     }
 
     #[test]
