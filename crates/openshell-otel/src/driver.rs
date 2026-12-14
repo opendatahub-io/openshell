@@ -184,6 +184,8 @@ pub struct DriverTracingConfig<'a> {
     pub ca_file: Option<&'a std::path::Path>,
     pub cert_file: Option<&'a std::path::Path>,
     pub key_file: Option<&'a std::path::Path>,
+    /// How often the PEM files are read again, if ever.
+    pub tls_reload_interval: Option<std::time::Duration>,
     pub gateway_name: Option<&'a str>,
     pub service_version: &'static str,
     pub log_level: &'a str,
@@ -203,14 +205,35 @@ impl Drop for DriverTracingHandle {
 }
 
 impl DriverTracingConfig<'_> {
-    /// The collector transport, with headers from the environment only.
-    pub fn transport(&self) -> Result<crate::CollectorTransport, crate::TlsFileError> {
+    /// The collector transport, with headers from the environment only. Its
+    /// TLS files are read again every `tls_reload_interval` from now on.
+    pub fn transport(&self) -> Result<crate::CollectorTransport, SetupError> {
         Ok(crate::CollectorTransport {
             protocol: self.protocol,
             headers: http::HeaderMap::new(),
-            tls: crate::OtlpTls::from_files(self.ca_file, self.cert_file, self.key_file)?,
+            tls: reloading_tls(
+                [self.ca_file, self.cert_file, self.key_file],
+                self.tls_reload_interval,
+            )?,
         })
     }
+}
+
+/// TLS settings read from `files`, the CA, certificate, and key, and read
+/// again every `interval`.
+fn reloading_tls(
+    [ca_file, cert_file, key_file]: [Option<&std::path::Path>; 3],
+    interval: Option<std::time::Duration>,
+) -> Result<crate::ReloadableTls, SetupError> {
+    let tls = crate::ReloadableTls::from_files(crate::TlsFiles {
+        ca_file: ca_file.map(std::path::Path::to_path_buf),
+        cert_file: cert_file.map(std::path::Path::to_path_buf),
+        key_file: key_file.map(std::path::Path::to_path_buf),
+    })?;
+    if let Some(interval) = interval {
+        tls.reload_every(interval, report_tls_reload)?;
+    }
+    Ok(tls)
 }
 
 /// Install standalone compute-driver logging and OTLP tracing.
@@ -227,7 +250,7 @@ pub fn install_driver_tracing(
             config.gateway_name,
             Some(descriptor.compute_driver()),
         ),
-        Err(error) => (None, config.endpoint.map(|_| error.into())),
+        Err(error) => (None, config.endpoint.map(|_| error)),
     };
     tracing_subscriber::registry()
         .with(
@@ -260,10 +283,40 @@ pub struct DeferredExportConfig<'a> {
     pub ca_file: Option<&'a std::path::Path>,
     pub cert_file: Option<&'a std::path::Path>,
     pub key_file: Option<&'a std::path::Path>,
+    /// How often the PEM files are read again, if ever.
+    pub tls_reload_interval: Option<std::time::Duration>,
     pub gateway_name: Option<&'a str>,
     pub service_version: &'static str,
     /// Collector request headers in `OTEL_EXPORTER_OTLP_HEADERS` format.
     pub headers: &'a str,
+}
+
+impl DeferredExportConfig<'_> {
+    /// The collector transport. Its TLS files are read again every
+    /// `tls_reload_interval` from now on.
+    pub fn transport(&self) -> Result<crate::CollectorTransport, SetupError> {
+        Ok(crate::CollectorTransport {
+            protocol: self.protocol,
+            headers: crate::parse_otlp_headers(self.headers),
+            tls: reloading_tls(
+                [self.ca_file, self.cert_file, self.key_file],
+                self.tls_reload_interval,
+            )?,
+        })
+    }
+}
+
+fn report_tls_reload(reload: crate::TlsReload) {
+    match reload {
+        crate::TlsReload::Applied => tracing::info!("OTLP collector TLS files reloaded"),
+        crate::TlsReload::Failed(error) => tracing::warn!(
+            %error,
+            "OTLP collector TLS files could not be reloaded; keeping the last valid settings"
+        ),
+        crate::TlsReload::Recovered => {
+            tracing::info!("OTLP collector TLS files can be reloaded again");
+        }
+    }
 }
 
 /// A tracing layer whose OpenTelemetry export is installed once, later.
@@ -409,11 +462,7 @@ impl DeferredDriverTracing {
         if provider_slot.is_some() {
             return Ok(());
         }
-        let transport = crate::CollectorTransport {
-            protocol: config.protocol,
-            headers: crate::parse_otlp_headers(config.headers),
-            tls: crate::OtlpTls::from_files(config.ca_file, config.cert_file, config.key_file)?,
-        };
+        let transport = config.transport()?;
         let descriptor = self.inner.descriptor;
         let (provider, error) = descriptor.provider_for(
             Some(config.endpoint),
@@ -482,6 +531,38 @@ pub fn install_deferred_driver_tracing(
 mod tests {
     use super::*;
 
+    #[tokio::test(start_paused = true)]
+    async fn a_deferred_export_reads_its_tls_files_again_every_interval() {
+        let (old, new) = (
+            openshell_otel_test_support::TestPki::generate(),
+            openshell_otel_test_support::TestPki::generate(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let ca = dir.path().join("ca.pem");
+        std::fs::write(&ca, &old.ca_pem).unwrap();
+        let interval = std::time::Duration::from_mins(1);
+        let transport = DeferredExportConfig {
+            endpoint: "https://traces:4317",
+            protocol: crate::Protocol::Grpc,
+            ca_file: Some(&ca),
+            cert_file: None,
+            key_file: None,
+            tls_reload_interval: Some(interval),
+            gateway_name: None,
+            service_version: "1.0",
+            headers: "",
+        }
+        .transport()
+        .unwrap();
+
+        std::fs::write(&ca, &new.ca_pem).unwrap();
+        tokio::time::sleep(interval + interval / 2).await;
+        assert!(
+            transport.tls.current().ca_pem() == Some(new.ca_pem.as_bytes()),
+            "the CA file was not read again"
+        );
+    }
+
     #[test]
     fn tracing_macro_derives_identity_from_the_calling_crate() {
         const TRACING: ComputeDriverTracing = crate::compute_driver_tracing!();
@@ -506,7 +587,7 @@ mod tests {
                     &crate::CollectorTransport {
                         protocol: crate::Protocol::HttpProtobuf,
                         headers: crate::parse_otlp_headers("authorization=driver"),
-                        tls: crate::OtlpTls::default(),
+                        tls: crate::ReloadableTls::default(),
                     },
                     "1.2.3",
                     Some("test-gateway"),
@@ -537,6 +618,7 @@ mod tests {
             ca_file,
             cert_file: None,
             key_file,
+            tls_reload_interval: None,
             gateway_name: None,
             service_version: "1.2.3",
             log_level: "info",
@@ -544,11 +626,47 @@ mod tests {
         };
 
         let transport = config(Some(&ca), None).transport().unwrap();
-        assert_eq!(transport.tls.ca_pem(), Some(pki.ca_pem.as_bytes()));
+        assert_eq!(
+            transport.tls.current().ca_pem(),
+            Some(pki.ca_pem.as_bytes())
+        );
         assert!(matches!(
             config(None, Some(&ca)).transport(),
-            Err(crate::TlsFileError::KeyWithoutCert)
+            Err(SetupError::TlsFiles(crate::TlsFileError::KeyWithoutCert))
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_standalone_driver_reads_its_tls_files_again_every_interval() {
+        let (old, new) = (
+            openshell_otel_test_support::TestPki::generate(),
+            openshell_otel_test_support::TestPki::generate(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let ca = dir.path().join("ca.pem");
+        std::fs::write(&ca, &old.ca_pem).unwrap();
+        let interval = std::time::Duration::from_mins(1);
+        let transport = DriverTracingConfig {
+            endpoint: Some("https://collector:4317"),
+            protocol: crate::Protocol::Grpc,
+            ca_file: Some(&ca),
+            cert_file: None,
+            key_file: None,
+            tls_reload_interval: Some(interval),
+            gateway_name: None,
+            service_version: "1.2.3",
+            log_level: "info",
+            ansi: false,
+        }
+        .transport()
+        .unwrap();
+
+        std::fs::write(&ca, &new.ca_pem).unwrap();
+        tokio::time::sleep(interval + interval / 2).await;
+        assert!(
+            transport.tls.current().ca_pem() == Some(new.ca_pem.as_bytes()),
+            "the CA file was not read again"
+        );
     }
 
     #[tokio::test]

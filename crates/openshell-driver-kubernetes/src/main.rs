@@ -248,6 +248,7 @@ async fn main() -> Result<()> {
             ca_file: args.otlp.ca_file.as_deref(),
             cert_file: args.otlp.cert_file.as_deref(),
             key_file: args.otlp.key_file.as_deref(),
+            tls_reload_interval: args.otlp.tls_reload_interval(),
             gateway_name: args.gateway_name.as_deref(),
             service_version: VERSION,
             log_level: &args.log_level,

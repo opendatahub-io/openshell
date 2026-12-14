@@ -7,7 +7,7 @@ mod http;
 mod tls;
 
 pub use http::{HttpExport, OtlpHttpTestServer};
-pub use tls::{PemIdentity, ServerTls, TestPki};
+pub use tls::{AlpnRecorder, PemIdentity, ServerTls, SilentTlsListener, TestPki};
 
 /// Helpers for tests that exercise the supervisor's agent trace relay from
 /// the agent side: the attribution keys the relay sets and a builder for the
@@ -505,5 +505,52 @@ impl OtlpTestServer {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+}
+
+/// Loopback OTLP/gRPC trace collector that accepts each export and never
+/// answers it.
+pub struct UnansweringCollector {
+    endpoint: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+#[derive(Clone)]
+struct Unanswering;
+
+#[tonic::async_trait]
+impl TraceService for Unanswering {
+    async fn export(
+        &self,
+        _request: tonic::Request<ExportTraceServiceRequest>,
+    ) -> Result<tonic::Response<ExportTraceServiceResponse>, tonic::Status> {
+        std::future::pending().await
+    }
+}
+
+impl UnansweringCollector {
+    pub async fn start() -> Self {
+        let listener = tokio::net::TcpListener::bind(LOOPBACK_EPHEMERAL)
+            .await
+            .expect("OTLP test collector should bind a loopback listener");
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let _ = tonic::transport::Server::builder()
+                .add_service(TraceServiceServer::new(Unanswering))
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+                .await;
+        });
+        Self { endpoint, task }
+    }
+
+    #[must_use]
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+}
+
+impl Drop for UnansweringCollector {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }

@@ -1075,7 +1075,8 @@ fn target(
             .tls
             .map(OtlpTlsMaterial::otlp_tls)
             .transpose()?
-            .unwrap_or_default(),
+            .unwrap_or_default()
+            .into(),
     };
     Ok(openshell_otel::OtlpTarget::new(config)?.with_transport(&transport))
 }

@@ -979,6 +979,12 @@ pub(crate) async fn run_server(
             .as_ref()
             .and_then(|file| file.openshell.gateway.otlp.as_ref()),
     ));
+    if let Some(otlp) = config_file
+        .as_ref()
+        .and_then(|file| file.openshell.gateway.otlp.as_ref())
+    {
+        otel_tracing::reload_collector_tls(otlp).map_err(|error| Error::tls(error.to_string()))?;
+    }
     compute.configure_supervisor_otlp_tls(otel_tracing::supervisor_otlp_tls(
         config_file
             .as_ref()

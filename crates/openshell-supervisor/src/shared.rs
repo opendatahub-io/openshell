@@ -106,7 +106,7 @@ from sandbox runtimes)",
                         .map_or_else(http::HeaderMap::new, |headers| {
                             parse_otlp_headers(headers.expose_secret())
                         }),
-                    tls,
+                    tls: tls.into(),
                 },
                 gateway_name: args.gateway_name.as_deref(),
                 instance_id: &instance_id,
