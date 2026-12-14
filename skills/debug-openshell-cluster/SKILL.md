@@ -442,7 +442,12 @@ compute stop alone does not confirm that session cleanup finished.
 
 For a sandbox with `--restart-policy on-failure` or `always`, inspect
 `openshell sandbox get <name>` for the policy, exit code, restart count, and
-next restart time. `Starting` can mean the gateway is waiting for backoff or
+next restart time. `Last termination` keeps the latest result, such as an
+`OOMKilled` workload container, after a restart. On Kubernetes, `Error` with
+`PodFailed` resolves 30 seconds after the supervisor disconnects when
+Kubernetes reported that the agent container stopped; gateway logs show
+`Sandbox runtime terminated without a main-process result`.
+`Starting` can mean the gateway is waiting for backoff or
 for a replacement supervisor. Check gateway logs for stop or start errors if
 the deadline passes without a transition to `Ready`. Docker, Podman,
 Kubernetes, and VM native restart policies remain disabled; the gateway owns
