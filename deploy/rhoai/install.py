@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import agent_telemetry
 import yaml
 
 OWNER = "openshell.ai/installer"
@@ -94,6 +95,51 @@ EXTRA_VALUES = {
         "openshiftRoute": {"annotations": None},
     },
 }
+
+
+def telemetry_enabled(config):
+    """Return True/False/None for gateway.telemetry.agent.enabled.
+
+    True  -> explicitly enabled
+    False -> explicitly disabled
+    None  -> absent (attempt setup using installer-provided defaults)
+    """
+    try:
+        return config["gateway"]["telemetry"]["agent"]["enabled"]
+    except (KeyError, TypeError):
+        return None
+
+
+def gateway_supports_agent_relay(config):
+    return agent_telemetry.gateway_supports_agent_relay(config["gateway"]["version"])
+
+
+def inject_telemetry_values(gateway_values, telemetry_values):
+    """Merge the fixed installer-owned telemetry values into the gateway chart."""
+    if not telemetry_values:
+        return
+    chart_values = gateway_values.setdefault("gatewayConfig", {})
+    telemetry_values_config = telemetry_values["gatewayConfig"]
+    require(
+        set(telemetry_values_config) == {"openshell.gateway.otlp.agent"},
+        "Unexpected installer-generated agent telemetry configuration",
+    )
+    chart_values.update(copy.deepcopy(telemetry_values_config))
+
+    server_values = gateway_values.setdefault("server", {})
+    for key in ("extraVolumes", "extraVolumeMounts"):
+        existing = server_values.setdefault(key, [])
+        for resource in telemetry_values["server"][key]:
+            name = resource["name"]
+            collision = next(
+                (item for item in existing if item.get("name") == name), None
+            )
+            require(
+                collision is None or collision == resource,
+                f"Installer telemetry {key} conflicts with existing {name}",
+            )
+            if collision is None:
+                existing.append(copy.deepcopy(resource))
 
 
 def merge_values(target, overlay, allowed, prefix=""):
@@ -301,9 +347,18 @@ def load_config(path, namespace=None):
             )
     for name in ("gateway", "dashboard"):
         item = config[name]
+        require(isinstance(item, dict), "Configuration sections must be JSON objects")
+        # Explicitly reject installer-owned chart keys supplied via typed config.
+        # Helm values_files are also restricted via EXTRA_VALUES, but typed config
+        # must be rejected directly even if EXTRA_VALUES were to change.
+        if name == "gateway" and "gatewayConfig" in item:
+            raise ValueError(
+                "gateway.gatewayConfig is managed by the installer and cannot be set by the user"
+            )
         optional = ["host", "images", "values_files"]
         if name == "gateway":
             optional.append("database")
+            optional.append("telemetry")
         fields(item, ("chart", "version"), tuple(optional))
         require(
             isinstance(item["chart"], str) and item["chart"].startswith("oci://"),
@@ -393,6 +448,41 @@ def load_config(path, namespace=None):
                 database["uri_file"] = str(source)
             database["mode"] = mode
             item["database"] = database
+            telemetry = item.get("telemetry", {})
+            require(isinstance(telemetry, dict), "gateway.telemetry must be a mapping")
+            fields(telemetry, (), ("agent",))
+            agent = telemetry.get("agent", {})
+            require(
+                isinstance(agent, dict), "gateway.telemetry.agent must be a mapping"
+            )
+            fields(agent, (), ("enabled", "endpoint", "workspace", "experiment_name"))
+            enabled = agent.get("enabled")
+            require(
+                enabled is None or isinstance(enabled, bool),
+                "gateway.telemetry.agent.enabled must be a boolean",
+            )
+            require(
+                enabled is not True or gateway_supports_agent_relay(config),
+                "gateway.telemetry.agent.enabled requires OpenShell 0.1.6-rhaiv.3 "
+                "or later, which supports the supervisor agent trace relay",
+            )
+            for key in ("endpoint", "workspace", "experiment_name"):
+                if key in agent:
+                    require(
+                        isinstance(agent[key], str) and agent[key].strip(),
+                        f"gateway.telemetry.agent.{key} must be a non-empty string",
+                    )
+            telemetry_settings = agent_telemetry.validate_settings(
+                agent, config["namespace"]
+            )
+            normalized_agent = {
+                "enabled": enabled,
+                **{
+                    key: telemetry_settings[key]
+                    for key in ("endpoint", "workspace", "experiment_name")
+                },
+            }
+            item["telemetry"] = {"agent": normalized_agent}
     oidc = config["oidc"]
     fields(
         oidc,
@@ -545,7 +635,21 @@ def warn_if_images_unpinned(images):
     )
 
 
-def chart_values(config):
+def chart_values(config, telemetry_overlay=None):
+    """Build Helm values for gateway and dashboard.
+
+    telemetry_overlay, when provided, is the installer-generated gateway
+    telemetry overlay from agent_telemetry.gateway_telemetry_values. It is
+    merged internally via inject_telemetry_values, bypassing the EXTRA_VALUES
+    allowlist so user-supplied values_files cannot set mounts arbitrarily.
+    The overlay contains only endpoint + fixed paths (no secret values); secrets
+    stay in Secret/ConfigMap volumes.
+
+    The installer does not enable content capture; that is controlled by the
+    workload image/config. This installer configures the direct relay only. A
+    collector is a separately deployed and explicitly configured optional
+    intermediary, not an automatic fallback.
+    """
     ns, oidc = config["namespace"], config["oidc"]
     require(
         config["gateway"].get("host") and config["dashboard"].get("host"),
@@ -624,6 +728,16 @@ def chart_values(config):
         merge_values(values, config[name].get("values", {}), EXTRA_VALUES[name])
         for component, image in config[name].get("images", {}).items():
             values.setdefault(component, {})["image"] = image
+    # Inject installer-generated telemetry overlay internally, bypassing the
+    # user allowlist. The Helm _toml.tpl path renders gatewayConfig.* as TOML.
+    # The dotted top-level key "openshell.gateway.otlp.agent" is rendered as
+    # nested TOML tables by _toml.tpl, which splits dotted keys on ".".
+    # Secret values are never injected here — only paths (headers_file/ca_file)
+    # and endpoint/protocol. Headers/CA live in Secret/ConfigMap volumes mounted
+    # via server.extraVolumes (readOnly, gateway container only) and are passed
+    # to supervisors via the protected launch channel, never to workloads.
+    if telemetry_overlay:
+        inject_telemetry_values(gateway, telemetry_overlay)
     return gateway, dashboard
 
 
@@ -752,6 +866,9 @@ class Installer:
             "context must be a nonempty string",
         )
         self.ns = config["namespace"]
+        self.agent_telemetry_gateway_rollout_permissions_available = True
+        self.agent_telemetry_inventory_available = True
+        self.agent_telemetry_install_lock_available = True
 
     @property
     def context(self):
@@ -1055,6 +1172,132 @@ class Installer:
                     f"Preflight permission check failed: {verb} {resource}"
                     + (f" in {self.ns}" if namespaced else " cluster-wide")
                 ) from None
+        self.check_agent_telemetry_permissions()
+
+    def check_agent_telemetry_permissions(self):
+        """Warn when optional agent trace bootstrap permissions are missing."""
+        trace_lock_resource = "leases.coordination.k8s.io"
+        trace_lock_checks = {
+            (verb, trace_lock_resource, self.ns) for verb in ("get", "create", "patch")
+        }
+        delegated_permission_checks = set()
+        checks = [
+            (verb, resource, None, self.ns)
+            for resource in (
+                "roles",
+                "rolebindings",
+                "serviceaccounts",
+                "secrets",
+                "configmaps",
+            )
+            for verb in ("get", "delete")
+        ]
+        checks.extend(
+            (verb, trace_lock_resource, None, self.ns)
+            for verb in ("get", "create", "patch")
+        )
+        gateway_rollout_checks = set()
+        if telemetry_enabled(self.config) is not False and gateway_supports_agent_relay(
+            self.config
+        ):
+            delegated_permission_checks = {
+                (verb, "experiments.mlflow.kubeflow.org", self.ns)
+                for verb in ("get", "create", "update")
+            } | {
+                (verb, "roles.rbac.authorization.k8s.io", self.ns)
+                for verb in ("bind", "escalate")
+            }
+            checks.extend(
+                (verb, resource, None, namespace)
+                for verb, resource, namespace in delegated_permission_checks
+            )
+            gateway_resource = f"{agent_telemetry.gateway_workload_kind(self)}s.apps"
+            gateway_rollout_checks = {
+                (verb, gateway_resource, self.ns) for verb in ("get", "list", "watch")
+            }
+            checks.extend(
+                (verb, gateway_resource, None, self.ns)
+                for verb in ("get", "list", "watch")
+            )
+            checks.extend(
+                (
+                    ("create", "serviceaccounts", "token", self.ns),
+                    ("get", "services", None, agent_telemetry.MLFLOW_NAMESPACE),
+                    ("get", "endpoints", None, agent_telemetry.MLFLOW_NAMESPACE),
+                    ("get", "pods", None, agent_telemetry.MLFLOW_NAMESPACE),
+                    ("list", "pods", None, agent_telemetry.MLFLOW_NAMESPACE),
+                    ("create", "pods", "portforward", agent_telemetry.MLFLOW_NAMESPACE),
+                )
+            )
+        missing = []
+        gateway_rollout_permissions_available = True
+        trace_lock_permissions_available = True
+        delegation_answers = {}
+        for verb, resource, subresource, namespace in checks:
+            command = [*self.kube, "auth", "can-i", verb, resource]
+            if subresource:
+                command.extend(["--subresource", subresource])
+            command.extend(["-n", namespace])
+            try:
+                answer = self.run(command)
+            except RuntimeError:
+                answer = ""
+            if answer.strip() != "yes":
+                if (verb, resource, namespace) in gateway_rollout_checks:
+                    gateway_rollout_permissions_available = False
+                if (verb, resource, namespace) in trace_lock_checks:
+                    trace_lock_permissions_available = False
+                if (verb, resource, namespace) in delegated_permission_checks:
+                    delegation_answers[(verb, resource, namespace)] = False
+                permission = f"{verb} {resource}"
+                if subresource:
+                    permission += f"/{subresource}"
+                if (verb, resource, namespace) not in delegated_permission_checks:
+                    missing.append(f"{permission} in {namespace}")
+            elif (verb, resource, namespace) in delegated_permission_checks:
+                delegation_answers[(verb, resource, namespace)] = True
+
+        if delegated_permission_checks:
+            direct_permissions = {
+                (verb, "experiments.mlflow.kubeflow.org", self.ns)
+                for verb in ("get", "create", "update")
+            }
+            rbac_delegation = {
+                (verb, "roles.rbac.authorization.k8s.io", self.ns)
+                for verb in ("bind", "escalate")
+            }
+            if not (
+                all(
+                    delegation_answers.get(permission, False)
+                    for permission in direct_permissions
+                )
+                or all(
+                    delegation_answers.get(permission, False)
+                    for permission in rbac_delegation
+                )
+            ):
+                missing.append(
+                    "authority to grant the tenant-scoped MLflow experiment "
+                    "permissions (get/create/update), via those permissions or "
+                    "explicit Role bind/escalate delegation"
+                )
+
+        self.agent_telemetry_gateway_rollout_permissions_available = (
+            gateway_rollout_permissions_available
+        )
+        self.agent_telemetry_install_lock_available = trace_lock_permissions_available
+        if missing:
+            details = "; ".join(missing)
+            print(
+                colorize(
+                    "Agent trace relay preflight warning: missing permission(s): "
+                    f"{details}. Installation will continue; missing permissions "
+                    "may prevent trace setup or cleanup.",
+                    "33",
+                ),
+                file=sys.stderr,
+                flush=True,
+            )
 
     def namespace_owned(self, namespace):
         """Whether the installer can prove it owns this namespace.
@@ -1193,12 +1436,35 @@ class Installer:
         # reuse and make the administrator vouch for them when this installer
         # cannot prove it created the namespace.
         pre_existing = []
+        inventory_error = None
         if namespace:
             if state:
                 pre_existing.append(f"configmap/{INSTALL_STATE}")
             for secret in (*PKI_SECRETS, CREDENTIAL_KEK_SECRET, OIDC_SECRET):
                 if self.get("secret", secret):
                     pre_existing.append(f"secret/{secret}")
+            try:
+                for kind, name in (
+                    *agent_telemetry.TRACE_RESOURCES,
+                    ("lease", agent_telemetry.INSTALL_LOCK_LEASE),
+                ):
+                    if self.get(kind, name):
+                        pre_existing.append(f"{kind}/{name}")
+            except (RuntimeError, ValueError) as error:
+                inventory_error = error
+        self.agent_telemetry_inventory_available = inventory_error is None
+        if inventory_error:
+            print(
+                colorize(
+                    "Agent trace resources could not be inspected: "
+                    f"{inventory_error}. Trace setup and cleanup "
+                    "will be skipped; core installation will continue.",
+                    "33",
+                    sys.stderr,
+                ),
+                file=sys.stderr,
+                flush=True,
+            )
         # The namespace marker alone is not enough: require the state record it
         # should accompany, so a deleted state ConfigMap cannot leave orphaned
         # key material that a rerun would silently reuse.
@@ -1385,42 +1651,235 @@ class Installer:
                     "data": self.identity_state(),
                 }
             )
-        self.database()
-        self.credentials()
-        for index, release in enumerate(("openshell", "openshell-dashboard")):
+        if (
+            self.agent_telemetry_install_lock_available
+            and self.agent_telemetry_inventory_available
+        ):
+            with agent_telemetry.trace_install_lock(self) as trace_lock:
+                self._install_releases(charts, values, trace_lock)
+        else:
             print(
-                f"{colorize(f'Installing {release}', '1')} in {self.ns}...",
+                colorize(
+                    "Agent trace setup and cleanup are skipped because the "
+                    "installer cannot safely coordinate or inspect tenant trace "
+                    "resources. Core installation will continue.",
+                    "33",
+                    sys.stderr,
+                ),
+                file=sys.stderr,
                 flush=True,
             )
-            self.run(
-                [
-                    "helm",
-                    "upgrade",
-                    "--install",
-                    release,
-                    str(charts[index]),
-                    "--kube-context",
-                    self.context,
-                    "--namespace",
-                    self.ns,
-                    "--values",
-                    str(values[index]),
-                    "--reset-values",
-                    "--wait",
-                    "--wait-for-jobs",
-                    "--timeout",
-                    self.timeout,
-                    "--history-max",
-                    "5",
-                ]
-            )
-            if index == 0:
-                ca = self.get("secret", "openshell-client-tls")
-                require(
-                    ca and ca.get("data", {}).get("ca.crt"),
-                    "Gateway did not create its CA Secret",
+            self._install_releases(charts, values, None)
+
+    def _install_releases(self, charts, values, trace_lock):
+        telemetry_overlay = None
+        gateway_restart_required = False
+        gateway_restart_pending = False
+        gateway_token_fingerprint = None
+        gateway_ca_fingerprint = None
+        if telemetry_enabled(self.config) is not False and trace_lock is not None:
+            if not gateway_supports_agent_relay(self.config):
+                print(
+                    colorize(
+                        "Agent trace relay skipped: Gateway "
+                        f"{self.config['gateway']['version']} does not support "
+                        "the agent relay configuration; no trace resources were "
+                        "provisioned.",
+                        "33",
+                        sys.stderr,
+                    ),
+                    file=sys.stderr,
+                    flush=True,
                 )
-            self.wait_for_route(release)
+            elif not self.agent_telemetry_inventory_available:
+                print(
+                    colorize(
+                        "Agent trace relay skipped because existing trace resources "
+                        "could not be inspected safely.",
+                        "33",
+                        sys.stderr,
+                    ),
+                    file=sys.stderr,
+                    flush=True,
+                )
+            elif not self.agent_telemetry_gateway_rollout_permissions_available:
+                print(
+                    colorize(
+                        "Agent trace relay disabled before bootstrap: the installer "
+                        "identity lacks get, list, or watch permission for the "
+                        "configured Gateway workload; no trace credentials were "
+                        "provisioned.",
+                        "33",
+                        sys.stderr,
+                    ),
+                    file=sys.stderr,
+                    flush=True,
+                )
+            else:
+                try:
+                    trace_lock.assert_held()
+                    (
+                        telemetry_overlay,
+                        gateway_restart_required,
+                        gateway_token_fingerprint,
+                        gateway_ca_fingerprint,
+                    ) = agent_telemetry.bootstrap_agent_telemetry(self)
+                except (
+                    RuntimeError,
+                    ValueError,
+                    OSError,
+                    KeyError,
+                    TypeError,
+                ) as error:
+                    print(
+                        colorize(
+                            f"Agent trace relay disabled: {error}", "33", sys.stderr
+                        ),
+                        file=sys.stderr,
+                        flush=True,
+                    )
+        gateway_was_installed = False
+        if telemetry_overlay is not None and gateway_restart_required:
+            gateway_was_installed = bool(
+                self.get(agent_telemetry.gateway_workload_kind(self), "openshell")
+            )
+
+        temporary_values = None
+        try:
+            if telemetry_overlay is not None:
+                gateway_values, _ = chart_values(self.config, telemetry_overlay)
+                target = Path(values[0])
+                if target.is_file():
+                    target.write_text(json.dumps(gateway_values))
+                else:
+                    with tempfile.NamedTemporaryFile(
+                        mode="w",
+                        suffix=".json",
+                        prefix="openshell-gateway-values-",
+                        delete=False,
+                    ) as value_file:
+                        json.dump(gateway_values, value_file)
+                        temporary_values = Path(value_file.name)
+                    values = [str(temporary_values), *values[1:]]
+            self.database()
+            self.credentials()
+            for index, release in enumerate(("openshell", "openshell-dashboard")):
+                if trace_lock is not None:
+                    trace_lock.assert_held()
+                print(
+                    f"{colorize(f'Installing {release}', '1')} in {self.ns}...",
+                    flush=True,
+                )
+                self.run(
+                    [
+                        "helm",
+                        "upgrade",
+                        "--install",
+                        release,
+                        str(charts[index]),
+                        "--kube-context",
+                        self.context,
+                        "--namespace",
+                        self.ns,
+                        "--values",
+                        str(values[index]),
+                        "--reset-values",
+                        "--wait",
+                        "--wait-for-jobs",
+                        "--timeout",
+                        self.timeout,
+                        "--history-max",
+                        "5",
+                    ]
+                )
+                if index == 0:
+                    if trace_lock is not None:
+                        trace_lock.assert_held()
+                    if (
+                        telemetry_overlay is None
+                        and self.agent_telemetry_inventory_available
+                        and trace_lock is not None
+                    ):
+                        try:
+                            agent_telemetry.cleanup_trace_resources(self)
+                        except (RuntimeError, ValueError) as error:
+                            print(
+                                colorize(
+                                    "Could not remove all disabled agent trace "
+                                    f"resources: {error}",
+                                    "33",
+                                    sys.stderr,
+                                ),
+                                file=sys.stderr,
+                                flush=True,
+                            )
+                    ca = self.get("secret", "openshell-client-tls")
+                    require(
+                        ca and ca.get("data", {}).get("ca.crt"),
+                        "Gateway did not create its CA Secret",
+                    )
+                if index == 0 and gateway_restart_required and gateway_was_installed:
+                    try:
+                        if trace_lock is not None:
+                            trace_lock.assert_held()
+                        agent_telemetry.restart_gateway(self)
+                    except agent_telemetry.GatewayRestartRequestError as error:
+                        gateway_restart_pending = True
+                        print(
+                            colorize(
+                                "Gateway rollout restart was rejected; continuing "
+                                "the installation with tracing degraded. The loaded "
+                                "credential fingerprint was not updated; rerun the "
+                                f"installer to retry. {error}",
+                                "33",
+                                sys.stderr,
+                            ),
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                self.wait_for_route(release)
+            if telemetry_overlay is not None and not gateway_restart_pending:
+                try:
+                    if trace_lock is not None:
+                        trace_lock.assert_held()
+                    refreshed_fingerprint, token_refreshed = (
+                        agent_telemetry.refresh_gateway_token_if_expiring(self)
+                    )
+                    if (
+                        token_refreshed
+                        or refreshed_fingerprint != gateway_token_fingerprint
+                    ):
+                        agent_telemetry.restart_gateway(self)
+                        gateway_token_fingerprint = refreshed_fingerprint
+                    # When no refresh occurred, keep the fingerprint that this
+                    # install actually rendered and rolled out. A concurrent
+                    # writer Secret update must remain a mismatch for the next
+                    # rerun rather than being recorded as already loaded.
+                    agent_telemetry.mark_gateway_token_loaded(
+                        self, gateway_token_fingerprint, gateway_ca_fingerprint
+                    )
+                except (
+                    RuntimeError,
+                    ValueError,
+                    OSError,
+                    KeyError,
+                    TypeError,
+                ) as error:
+                    print(
+                        colorize(
+                            "Agent trace relay degraded after installation: "
+                            f"{error}. The OpenShell releases were installed, but "
+                            "trace delivery may need repair; rerun the installer "
+                            "after resolving the issue.",
+                            "33",
+                            sys.stderr,
+                        ),
+                        file=sys.stderr,
+                        flush=True,
+                    )
+        finally:
+            if temporary_values:
+                temporary_values.unlink(missing_ok=True)
         print(
             f"{colorize('Dashboard:', '1')} https://{self.config['dashboard']['host']}"
         )
@@ -1455,6 +1914,11 @@ def main():
         action="store_true",
         help="Render charts and check cluster prerequisites without installing",
     )
+    mode.add_argument(
+        "--rotate-agent-trace-token",
+        action="store_true",
+        help="Rotate the agent trace writer token: emit a new bounded token, update the Secret, restart the gateway Deployment/StatefulSet and wait until ready. Active supervisors retain the old token; check renewal or restart/recreate sandboxes before expiry. Does not delete sandboxes.",
+    )
     parser.add_argument(
         "--gateway-chart-directory",
         type=Path,
@@ -1488,7 +1952,14 @@ def main():
         re.fullmatch(r"[1-9][0-9]*[smh]", args.timeout),
         "Timeout must be a positive duration such as 10m",
     )
-    for tool in ["helm"] if args.check else ["helm", "kubectl"]:
+    required_tools = (
+        ["helm"]
+        if args.check
+        else ["kubectl"]
+        if args.rotate_agent_trace_token
+        else ["helm", "kubectl"]
+    )
+    for tool in required_tools:
         require(shutil.which(tool), f"Required tool not found: {tool}")
     config = load_config(args.config.resolve(), args.namespace)
     installer = Installer(
@@ -1498,6 +1969,11 @@ def main():
         args.config.resolve().parent,
         adopt_existing=args.adopt_existing,
     )
+    if args.rotate_agent_trace_token:
+        # Rotate the bounded writer token and restart the gateway workload.
+        os.umask(0o077)
+        agent_telemetry.rotate_agent_trace_token(installer)
+        return
     placeholders = resolve_main_hosts(
         config, args.check, args.apps_domain, installer.apps_domain
     )
@@ -1515,13 +1991,28 @@ def main():
     os.umask(0o077)
     total_steps = 1 if args.check else 2 if args.preflight else 3
     step(1, total_steps, "Rendering the gateway and dashboard charts")
+    # --check renders a structural template with configured/default values,
+    # without touching Kubernetes. During install, the installer validates the
+    # managed MLflow Service and bootstraps its experiment before the final render.
+    check_overlay = None
+    if (
+        args.check
+        and telemetry_enabled(config) is not False
+        and gateway_supports_agent_relay(config)
+    ):
+        check_overlay = agent_telemetry.fake_telemetry_values(
+            config["gateway"]["telemetry"]["agent"]
+        )
+    # Structural render for validation (Phase 1). Final values are generated in
+    # Installer.install after preflight and namespace/state creation.
+    _gateway_render, _dashboard_render = chart_values(config, check_overlay)
     with tempfile.TemporaryDirectory(prefix="openshell-install-") as temporary:
         root = Path(temporary)
         charts, files, unpinned = [], [], set()
         for index, (name, values, local) in enumerate(
             zip(
                 ("gateway", "dashboard"),
-                chart_values(config),
+                (_gateway_render, _dashboard_render),
                 (args.gateway_chart_directory, args.dashboard_chart_directory),
                 strict=True,
             )
