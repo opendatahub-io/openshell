@@ -10,15 +10,16 @@ use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
-use miette::{IntoDiagnostic as _, Result};
+use miette::Result;
 use russh_sftp::protocol::{
     Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Status, StatusCode,
 };
 use rustix::fs::{
     AtFlags, Dir, FileType, Gid, Mode, OFlags, RenameFlags, ResolveFlags, Timestamps, Uid, fchmod,
-    fchown, fstat, futimens, mkdirat, openat, openat2, readlinkat, renameat_with, statat,
-    symlinkat, unlinkat,
+    fchown, fstat, futimens, mkdirat, openat2, readlinkat, renameat_with, statat, symlinkat,
+    unlinkat,
 };
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 
@@ -28,9 +29,29 @@ const MAX_READ_SIZE: usize = MAX_PACKET_SIZE as usize;
 const MAX_DIRECTORY_ENTRIES: usize = 128;
 const SAFE_MODE_MASK: u32 = 0o777;
 
+pub(crate) struct WorkspaceRoot {
+    fd: OwnedFd,
+    path: PathBuf,
+}
+
+impl WorkspaceRoot {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        let fd = openat2(
+            rustix::fs::CWD,
+            path,
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::NO_SYMLINKS,
+        )?;
+        Ok(Self {
+            fd,
+            path: path.to_owned(),
+        })
+    }
+}
+
 struct SftpHandler {
-    root: OwnedFd,
-    root_path: PathBuf,
+    root: Arc<WorkspaceRoot>,
     files: HashMap<String, tokio::fs::File>,
     directories: HashMap<String, Dir>,
     done: Option<tokio::sync::oneshot::Sender<()>>,
@@ -45,29 +66,20 @@ impl Drop for SftpHandler {
 }
 
 impl SftpHandler {
-    fn new(root: &Path, done: tokio::sync::oneshot::Sender<()>) -> io::Result<Self> {
-        let root_path = std::fs::canonicalize(root)?;
-        let root = openat(
-            rustix::fs::CWD,
-            &root_path,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-            Mode::empty(),
-        )
-        .map_err(io::Error::from)?;
-        Ok(Self {
+    fn new(root: Arc<WorkspaceRoot>, done: tokio::sync::oneshot::Sender<()>) -> Self {
+        Self {
             root,
-            root_path,
             files: HashMap::new(),
             directories: HashMap::new(),
             done: Some(done),
-        })
+        }
     }
 
     fn path(&self, path: &str) -> Result<PathBuf, StatusCode> {
         let supplied = Path::new(path);
-        let supplied = if supplied.is_absolute() && supplied.starts_with(&self.root_path) {
+        let supplied = if supplied.is_absolute() && supplied.starts_with(&self.root.path) {
             supplied
-                .strip_prefix(&self.root_path)
+                .strip_prefix(&self.root.path)
                 .map_err(|_| StatusCode::PermissionDenied)?
         } else {
             supplied
@@ -111,7 +123,7 @@ impl SftpHandler {
 
     fn open_path(&self, path: &Path, flags: OFlags, mode: Mode) -> Result<OwnedFd, StatusCode> {
         openat2(
-            &self.root,
+            &self.root.fd,
             path,
             flags,
             mode,
@@ -330,7 +342,7 @@ impl russh_sftp::server::Handler for SftpHandler {
 
     async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
         if self.path(&path)? == Path::new(".") {
-            let stat = fstat(&self.root).map_err(status_code)?;
+            let stat = fstat(&self.root.fd).map_err(status_code)?;
             return Ok(Attrs {
                 id,
                 attrs: attributes(&stat),
@@ -536,12 +548,12 @@ impl russh_sftp::server::Handler for SftpHandler {
     }
 }
 
-pub(crate) async fn serve<S>(stream: S, root: PathBuf) -> Result<()>
+pub(crate) async fn serve<S>(stream: S, root: Arc<WorkspaceRoot>) -> Result<()>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
 {
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-    let handler = SftpHandler::new(&root, done_tx).into_diagnostic()?;
+    let handler = SftpHandler::new(root, done_tx);
     russh_sftp::server::run_with_config(
         stream,
         handler,
@@ -563,7 +575,7 @@ mod tests {
 
     async fn client(root: &Path) -> SftpSession {
         let (done_tx, _done_rx) = tokio::sync::oneshot::channel();
-        let handler = SftpHandler::new(root, done_tx).unwrap();
+        let handler = SftpHandler::new(Arc::new(WorkspaceRoot::open(root).unwrap()), done_tx);
         let (client_stream, server_stream) = tokio::io::duplex(1024 * 1024);
         russh_sftp::server::run_with_config(
             server_stream,
@@ -668,7 +680,7 @@ mod tests {
 
         let result = tokio::time::timeout(Duration::from_secs(1), client.open("fifo")).await;
         if result.is_err() {
-            let _ = openat(
+            let _ = rustix::fs::openat(
                 rustix::fs::CWD,
                 &fifo,
                 OFlags::WRONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
@@ -692,7 +704,7 @@ mod tests {
         )
         .await;
         if result.is_err() {
-            let _ = openat(
+            let _ = rustix::fs::openat(
                 rustix::fs::CWD,
                 &fifo,
                 OFlags::WRONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
