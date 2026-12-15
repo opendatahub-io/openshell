@@ -8,9 +8,8 @@ on:
     paths:
       - ".github/workflows/odh-infra.yml"
       - "odh/scripts/**"
-      - "e2e/support/gateway-common.sh"
-      - "e2e/rust/tests/odh/tier_plan.py"
-      - "e2e/rust/tests/odh/tiers.toml"
+      - "odh/e2e/**"
+      - "odh/scripts/image-references.sh"
       - "deploy/helm/openshell/**"
       - "tasks/test-odh.toml"
       - "mise.toml"
@@ -20,9 +19,8 @@ on:
     paths:
       - ".github/workflows/odh-infra.yml"
       - "odh/scripts/**"
-      - "e2e/support/gateway-common.sh"
-      - "e2e/rust/tests/odh/tier_plan.py"
-      - "e2e/rust/tests/odh/tiers.toml"
+      - "odh/e2e/**"
+      - "odh/scripts/image-references.sh"
       - "deploy/helm/openshell/**"
       - "tasks/test-odh.toml"
       - "mise.toml"

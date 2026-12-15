@@ -48,5 +48,5 @@ quay.io/opendatahub/odh-openshell-e2e:e2e-3.6
 ## Use
 
 Pass that image to the same `podman run` as in the
-[e2e container image](../e2e/rust/tests/odh/README.md#e2e-container-image)
+[e2e container image](e2e/README.md#e2e-container-image)
 section, in place of `:odh-stable`.

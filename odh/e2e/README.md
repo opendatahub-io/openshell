@@ -1,87 +1,24 @@
 # ODH Downstream E2E Tests
 
-Downstream-only integration tests for running OpenShell on OpenShift with
-Open Data Hub (ODH) / OpenShift AI (RHOAI) workloads. These are complementary
-to the upstream `e2e:kubernetes` suite: they cover ODH/RHOAI-specific
-behavior that upstream does not, and do not duplicate upstream coverage.
+Downstream-only integration tests and gate configuration for running OpenShell
+on OpenShift with Open Data Hub (ODH) / OpenShift AI (RHOAI) workloads. The
+active ODH Rust qualification suite lives in `tests/suites/odh`. Gate
+configuration and this runbook live under `odh/e2e/`; its phase runner and
+deployment helpers live under `odh/scripts/`.
 
-This directory is fork-only and does not currently overlap upstream files.
-The ODH feature and test binary are appended to `e2e/rust/Cargo.toml` in the
-fork. The e2e image also changes shared build and documentation files; review
-those changes after each upstream sync.
+## Rust test ownership
 
-## Directory layout
+ODH-specific Rust qualification lives in the downstream-owned
+tests/suites/odh workspace. Add or change those tests there, using its
+[suite README](../../tests/suites/odh/README.md) for test layout and commands.
+The legacy e2e/rust target registration has been removed so upstream can
+remove that tree without carrying ODH-only manifest changes.
 
-```
-e2e/rust/tests/odh/
-├── README.md                  # this file
-├── main.rs                    # crate root, declares helper + tier modules, gated on feature "e2e-odh"
-├── odh_harness/               # fork-local shared test helpers (see "Shared test helpers")
-│   ├── mod.rs
-│   ├── oc.rs                   # `oc` command builder (honors active kube context) + runners
-│   └── sandbox.rs              # Sandbox custom-resource → pod-selector lookup
-├── smoke/                     # Smoke tier: component-level critical tests
-│   ├── mod.rs
-│   ├── gateway.rs              # gateway reachability
-│   ├── image_provenance.rs     # deployed-image provenance: requested digests vs running pods, registry allowlist, pull-policy check, JSON evidence
-│   └── sandbox.rs              # sandbox create/exec/delete + supervisor presence check
-├── tier1/                     # Tier 1: high-priority tests, excluding Smoke
-│   ├── mod.rs
-│   └── selinux.rs              # combined/sidecar process-supervisor SELinux label
-├── tier2/                     # Tier 2: medium/low priority positive tests
-│   ├── mod.rs
-│   └── managed_identity.rs    # managed namespace UID/GID and process MCS isolation
-│   └── network_policy.rs       # NetworkPolicy and proxy-pod boundary coverage
-├── tier3/                      # Tier 3: negative and destructive tests
-│   └── mod.rs                    # empty — no scenarios yet
-├── nextest.toml                # ODH profile and lifecycle serialization group
-├── tiers.toml                  # data-only gateway modes and ordered tier phases
-├── tier_plan.py                # validates modes, overlays, and test selectors
-└── run-odh-test-tier.sh        # runs one resolved phase against its gateway
-```
-
-All ODH test functions compile into a single `odh` test binary
-(`[[test]] name = "odh"` in `Cargo.toml`). Cargo generates test names that
-include the full module path, e.g. `smoke::gateway::test_reachable`, which is
-what enables tier-based nextest filters (`test(~smoke::)`, `test(~tier1::)`, ...).
-
-Adding a new test area within a tier is just adding a `.rs` file and a `mod`
-line in that tier's `mod.rs` — no file grows unbounded, and no other tier is
-affected.
-
-## Shared test helpers
-
-Fork-local test code shared across tiers lives in `odh_harness/`, declared with
-`mod odh_harness;` in `main.rs` and used as `crate::odh_harness::...` from any
-tier module. Because all ODH tests compile into the single `odh` test binary, a
-plain module is enough — no new crate and no workspace change.
-
-- `odh_harness::oc` — the `oc` CLI helpers. `oc_command()` builds a
-  `tokio::process::Command` for `oc`, injecting `--context` from
-  `OPENSHELL_E2E_KUBE_CONTEXT_ACTIVE` (exported by `e2e/with-kube-gateway.sh`)
-  when it is set, so every ODH test targets the same cluster the upstream
-  harness does. `oc_json()` runs a query and parses `-o json` output, panicking
-  with a descriptive message on any failure.
-- `odh_harness::selinux::SelinuxAudit` — an opt-in scenario guard that detects
-  OpenShift, checks every Ready worker's enforcement mode, records node-local
-  audit cutoffs, and rejects OpenShell AVCs on completion. `begin()` requires
-  enforcement; `begin_if_enforcing()` skips known non-enforcing modes. Both
-  discover workers and check enforcement once, and fail on discovery/access errors.
-- `odh_harness::sandbox` — resolves a sandbox custom resource to the pod
-  selector reported by its status. The controller does not propagate the
-  OpenShell sandbox-name label to the pod, so downstream checks must use this
-  selector rather than querying pods by sandbox name.
-
-Put ODH-specific shared helpers here (the `oc` builder and node-level SELinux
-checks), and reuse them rather than
-duplicating logic across tier files. Two rules keep this rebase-safe:
-
-- **Do not** add ODH helpers to the upstream harness library
-  (`e2e/rust/src/harness/`, `openshell_e2e::harness`). That is an upstream file
-  tree; editing it breaks the fork-only guarantee. Keep consuming it for
-  generic, non-ODH helpers (e.g. `openshell_e2e::harness::sandbox::SandboxGuard`).
-- The module is named `odh_harness` (not `harness`) precisely so `use`
-  statements never collide with the upstream `openshell_e2e::harness`.
+Generic Kubernetes managed-workspace behavior remains covered by the upstream
+package at `tests/suites/drivers/kubernetes/workspace-managed`. The ODH gate
+runs that package as a separate runner in the managed phase; it does not copy
+or modify upstream tests. Keep ODH-specific helpers and gate plumbing in
+downstream-owned paths such as `odh/scripts/` and `odh/e2e/`.
 
 ## Test tiers
 
@@ -90,7 +27,7 @@ duplicating logic across tier files. Two rules keep this rebase-safe:
 | Smoke | Component-level critical tests | 5 min or less |
 | Tier 1 | High-priority tests, excluding Smoke | 15 min or less |
 | Tier 2 | Medium/low priority positive tests | No limit |
-| Tier 3 | Negative and destructive tests | No limit |
+| Tier 3 | Reserved for negative/destructive tests; currently image provenance only | No limit |
 
 `tiers.toml` keeps the familiar top-level tier tables. Shared is the default,
 so each tier lists only its shared tests. A nested `[tier.managed]` table adds
@@ -102,12 +39,11 @@ runner executes the base shared phase and then the managed extension:
 expected_helm_values = { server = { drivers = { kubernetes = { workspaceMode = "shared" } } } }
 
 [tier2]
-upstream_tests = []
 odh_filter = "tier2::"
 
 [tier2.managed]
-upstream_tests = []
 odh_filter = "tier2::managed_identity::"
+runners = ["nextest", "workspace-managed"]
 ```
 
 Smoke covers gateway reachability, sandbox lifecycle, and image provenance.
@@ -116,19 +52,16 @@ Its former upstream lifecycle selections have moved to testkit conformance:
 [#5431](https://github.com/NVIDIA/OpenShell/pull/5431) moved the environment
 coverage, and [#5442](https://github.com/NVIDIA/OpenShell/pull/5442) moved the
 CLI exec, attached-create, attach, and SSH-supervision coverage.
-Tier 2 runs ODH Tier 2 and image provenance in shared mode, then runs
-`tier2::managed_identity::` against a separate managed-mode deployment.
-`workspace_namespace_managed` is no longer part of `e2e/rust`, so this phase
-does not select it.
-The legacy runner no longer runs workspace lifecycle coverage; it moved to the
-testkit conformance suite.
-The shared phase excludes that prefix through `excluded_odh_filters`, so the
-managed-only scenarios do not appear as passes without running isolation checks.
-The validated prefix exclusions apply after all test selections are combined.
-Image provenance runs once in each nextest-backed tier's shared phase. Smoke
-and Tier 1/3 use only shared mode. Add Rust scenarios by creating a `.rs` file
-under the tier's directory and declaring it with a `mod` line in that tier's
-`mod.rs`; add its selector to the corresponding tier table or mode extension.
+Tier 2 runs the standalone ODH Tier 2 and image-provenance selections in shared
+mode. Its managed phase runs the managed-identity tests from the ODH suite and
+the upstream workspace-managed package against one managed-mode deployment.
+This preserves both downstream identity checks and upstream namespace lifecycle
+coverage. The shared phase excludes the ODH managed-identity prefix, so those
+scenarios cannot appear as passes without running isolation checks. The
+workspace-managed runner is restricted to managed mode. Image provenance runs
+once in each nextest-backed tier's shared phase. Smoke and Tier 1/3 use only
+shared mode. Add ODH Rust scenarios in the appropriate tier of the standalone
+suite and add its filter to the corresponding tier table.
 
 To add a Helm-overlay mode, define its validated values paths and expected
 deployed values under `[modes.<name>]`. Shared is implicit; add a named mode
@@ -143,10 +76,13 @@ ODH defaults; repository configuration takes precedence.
 The nextest `e2e-odh` profile runs the serial sandbox lifecycle tests and
 `tier1::selinux` tests in one group with `max-threads = 1`, preserving
 serialization across nextest's separate test processes.
-The entrypoint still defaults the gateway namespace and Helm release to
-`openshell`.
+The entrypoint temporarily defaults the gateway namespace and Helm release to
+openshell for compatibility with the managed-mode setup. The upstream runner
+maps the active kubeconfig, namespace, and release to the environment expected
+by kube-support and sets the managed-mode image-pull Secret to e2e-regcred. Do
+not run ODH E2E invocations concurrently against the same cluster.
 
-`tier2::network_policy` creates a probe Pod and applies the workload boundary
+The ODH network-policy test creates a probe Pod and applies the workload boundary
 labels to verify that the namespace-wide workload egress fence is enforced. The
 test reads Services and NetworkPolicies, so the test identity needs the
 following RBAC permissions in the sandbox namespace:
@@ -182,9 +118,8 @@ example, a ClusterRole rule with
 `nonResourceURLs: ["/apis/route.openshift.io", "/apis/route.openshift.io/*"]`
 and `verbs: ["get"]`).
 
-Tier 3 is an empty module today. Running it executes 0 ODH tests (a
-legitimate `ok` result, not a failure) plus whatever its mapped upstream
-tests and the image provenance test (see below).
+Tier 3 is an empty module today. Running it executes no Tier 3-specific tests
+plus the image provenance test (see below).
 
 ## Prerequisites
 
@@ -227,12 +162,12 @@ context you happen to have active elsewhere. This means:
 
 | Command | What runs |
 |---|---|
-| `mise run e2e:odh:smoke` | Smoke tier: mapped upstream tests + ODH `smoke::` (includes image provenance) |
-| `mise run e2e:odh:tier1` | Tier 1: mapped upstream tests + ODH `tier1::` + image provenance |
-| `mise run e2e:odh:tier2` | Tier 2: mapped upstream tests + ODH `tier2::` + supported Python gateway E2E + image provenance |
-| `mise run e2e:odh:tier3` | Tier 3: mapped upstream tests + ODH `tier3::` + image provenance |
+| `mise run e2e:odh:smoke` | Standalone ODH Smoke tier (includes image provenance) |
+| `mise run e2e:odh:tier1` | Standalone ODH Tier 1 plus image provenance |
+| `mise run e2e:odh:tier2` | Standalone ODH Tier 2, supported Python gateway E2E, and image provenance |
+| `mise run e2e:odh:tier3` | ODH Tier 3 image provenance gate |
 | `mise run e2e:odh:python` | Supported upstream Python gateway E2E in the shared OpenShift mode |
-| `cargo nextest run --config-file "$PWD/.config/nextest.toml" --tool-config-file "odh:$PWD/e2e/rust/tests/odh/nextest.toml" --profile e2e-odh --manifest-path e2e/rust/Cargo.toml --features e2e-odh --test odh -E 'test(=module::test_name)'` | A single ODH test function |
+| `cargo nextest run --config-file "$PWD/.config/nextest.toml" --tool-config-file "odh:$PWD/odh/e2e/nextest.toml" --profile e2e-odh --manifest-path tests/suites/odh/Cargo.toml --test odh -E 'test(=module::test_name)'` | A single ODH test function |
 
 ### Python gateway E2E
 
@@ -354,10 +289,14 @@ are rejected, and the fixture Pods do not mount a service-account token.
 
 ### How tier phases run
 
-`e2e-odh` activates the upstream `e2e-kubernetes`, `e2e`, and managed-workspace
-features. The shared entrypoint reads the same tier plan locally and in the
-image, deploying and running one phase at a time. Tier 2 runs its shared phase,
-then its managed-workspace phase. Phase JUnit files are named
+The ODH Rust tests build from the standalone `tests/suites/odh` Cargo workspace;
+the standalone `odh` target has no required feature. The shared entrypoint reads
+the same tier plan locally and in the image, deploying and running one phase at
+a time. Tier 2 runs its shared phase, then its managed phase. The managed phase
+runs the upstream `workspace-managed` package from a separate nextest archive
+alongside the ODH managed-identity tests. Other upstream conformance, SSH, and
+workspace lifecycle selections removed during the filter migration are not yet
+restored and need a separate follow-up. Phase JUnit files are named
 `e2e-odh-<tier>-<phase>.xml`; the entrypoint merges them into
 `agent-ops_xunit.xml` with one `agent-ops` suite for Jenkins discovery and
 `e2e-odh-<tier>.html` in `results/`.
@@ -396,8 +335,8 @@ failure to persist the evidence fails the test.
 
 ```bash
 ALLOWED_IMAGE_REGISTRY_PREFIXES="quay.io/opendatahub/,ghcr.io/astral-sh/" \
-  cargo test --manifest-path e2e/rust/Cargo.toml --features e2e-odh --test odh \
-  -- smoke::image_provenance::
+  cargo nextest run --manifest-path tests/suites/odh/Cargo.toml --test odh \
+  -E 'test(/^smoke::image_provenance::/)'
 ```
 
 ### Digest-pinning inputs
@@ -453,11 +392,11 @@ verifies whichever are requested:
 
 ## E2E container image
 
-The Konflux `odh-openshell-e2e` image builds the OpenShell CLI and the
-`e2e-odh` nextest archive from this checkout. It includes `cargo`,
-`cargo-nextest`, `oc`, `kubectl`, Helm, Python 3.11, `xsltproc`, Git, and the SSH
-client used by sandbox lifecycle tests.
-See [the ODH image build overview](../../../../deploy/konflux/e2e-odh/README.md)
+The ODH Konflux e2e image builds the OpenShell CLI plus separate nextest
+archives for the downstream ODH suite and the upstream workspace-managed
+package. It includes cargo, cargo-nextest, oc, kubectl, Helm, Python 3.11,
+xsltproc, Git, and the SSH client used by sandbox lifecycle tests.
+See [the ODH image build overview](../../deploy/konflux/e2e-odh/README.md)
 for its build and runtime boundaries.
 The image is built for x86_64 and aarch64 from pinned Cargo, RPM, and generic
 artifacts. On Linux with Hermeto, `rpm`, and Podman installed, build it
@@ -490,7 +429,7 @@ podman run --rm \
 ```
 
 Versioned RHOAI releases use `quay.io/opendatahub/odh-openshell-e2e:e2e-3.6`
-(and matching branch tags). See [odh/e2e-images.md](../../../../odh/e2e-images.md).
+(and matching branch tags). See [e2e-images.md](../e2e-images.md).
 
 The image runs as UID/GID `1001:1001` and owns `/home/odh`, including the
 OpenShell CLI configuration directory. Keep the pipeline's `--user` setting
@@ -637,23 +576,15 @@ Konflux automation creates the Tekton YAML files for the e2e image.
 
 ## Rebase guidance
 
-- **Fork-only paths:** this directory (`e2e/rust/tests/odh/`),
-  `tasks/test-odh.toml`, the new e2e image files under
-  `deploy/konflux/e2e-odh/`, `deploy/docker/`, and `odh/scripts/`.
-- **Shared files:** the image adds to `deploy/konflux/build-local.sh` and
-  `.dockerignore`. Keep ODH Nextest settings in this directory's `nextest.toml`
-  and leave upstream `.config/nextest.toml` unchanged. Review these edits
-  whenever upstream changes those files. The fork also carries the
-  `e2e-odh` feature and `odh` test entry in `e2e/rust/Cargo.toml`; preserve
-  those entries when syncing upstream changes to that file.
-- **Shared harness dependency:** ODH tests use the upstream test harness
-  library (`e2e/rust/src/`, e.g. `openshell_e2e::harness::binary::openshell_cmd`,
-  `openshell_e2e::harness::sandbox::SandboxGuard`). If upstream changes those
-  signatures, the ODH test modules need the same adaptation during rebase.
-- **Upstream test inventory changes:** if upstream adds, removes, or renames
-  `[[test]]` binaries, update the `upstream_tests` lists in `tiers.toml`
-  accordingly.
+- **Downstream-owned paths:** this directory (`odh/e2e/`),
+  `tasks/test-odh.toml`, the e2e image files under `deploy/konflux/e2e-odh/`,
+  `deploy/docker/`, and `odh/scripts/`.
+- **Shared files:** do not add ODH-specific target registrations or gate logic
+  to upstream-owned files. The downstream build-local helper must keep Hermeto
+  inputs and both archive paths aligned with the ODH Dockerfile.
+- **Upstream test inventory changes:** generic managed-workspace tests remain
+  upstream-owned. Build and run the package from its upstream location; do not
+  copy or patch those tests in this repository.
 - If upstream adds OpenShift auto-detection to `e2e:kubernetes`, this suite
-  stays additive — it exercises ODH/RHOAI-specific behavior beyond what
-  upstream covers, and `e2e-odh`'s dependency on `e2e-kubernetes` means
-  upstream harness improvements propagate automatically.
+  stays additive and continues to cover ODH/RHOAI-specific behavior through
+  its own testkit workspace.

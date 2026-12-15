@@ -1,41 +1,41 @@
 # ODH E2E Image Build
 
 The ODH Konflux e2e image is a separate test artifact. Its
-multi-stage UBI9 build compiles the CLI and a nextest archive from two
-independent Cargo lockfiles on the Red Hat rust-builder image, with crates,
-RPMs, and cluster tools prefetched by Hermeto for a network-isolated build. The runtime image carries the compiled
-archive, Cargo and nextest executables, cluster tools, the SSH client needed
-by sandbox lifecycle tests, and Git for repository workloads.
+multi-stage UBI9 build compiles the CLI and separate nextest archives for the
+standalone ODH suite and upstream Kubernetes workspace-managed package. Hermeto
+prefetches the root and `tests/suites/odh` Cargo lockfiles, plus RPMs and cluster
+tools, for a network-isolated build. A contract check verifies that the
+workspace-managed package's registry dependencies remain covered by those Cargo
+lockfiles. The runtime image carries
+both compiled archives, Cargo and nextest executables, cluster tools, the SSH
+client needed by sandbox lifecycle tests, and Git for repository workloads.
 
 At runtime, the image entrypoint reads the fork-local tier plan, deploys each
 phase's gateway mode through the shared Quay deployment script, runs the
-phase's configured runners (the precompiled nextest selection and, when
-selected, the Python gateway E2E), and tears down that deployment before moving
-to the next phase. Local `mise run e2e:odh*` tasks use the same plan,
-entrypoint, and deployment path. Tier 2 runs shared mode followed by
-managed-workspace mode; its shared phase also runs the Python
-gateway E2E. Each nextest-backed tier runs image provenance once in the shared phase.
-The entrypoint preserves
-cleanup on failures and signals, continues after a test-phase failure, and
-merges the ordered JUnit files into `agent-ops_xunit.xml` with one `agent-ops`
-suite for Jenkins discovery, plus `e2e-odh-<tier>.html`. A missing or empty phase report
-becomes a failure testcase, including when deployment fails before tests start.
-Phase reports remain available as
-`e2e-odh-<tier>-<phase>.xml`. The no-deploy option is supported only for
-single-phase tiers. Extracted client mTLS material is stored in a mode `0700`
-directory with mode `0600` files. The runtime image owns its home and workspace
-as UID/GID `1001:1001`, matching the Shift-Left pipeline's
-`podman run --userns=keep-id --user 1001:1001`.
+phase's configured ODH Rust, upstream managed-workspace, and Python runners,
+then tears down that deployment before moving to the next phase. Local
+mise e2e:odh tasks use the same plan, entrypoint, and deployment path. Tier 2
+runs shared mode followed by managed-workspace mode; its shared phase also runs
+the Python gateway E2E, and its managed phase runs both Rust packages. The
+entrypoint preserves cleanup on failures and signals, continues after a
+test-phase failure, and merges ordered JUnit files into agent-ops_xunit.xml
+with one agent-ops suite for Jenkins discovery, plus a tier-specific HTML report. A
+missing or empty phase report becomes a failure testcase, including when
+deployment fails before tests start. Phase reports remain available as
+e2e-odh-<tier>-<phase>.xml. The no-deploy option is supported only for
+single-phase tiers. Extracted client mTLS material is stored in a mode 0700
+directory with mode 0600 files. The runtime image owns its home and workspace
+as UID/GID 1001:1001, matching the Shift-Left pipeline's Podman user and
+namespace settings.
 
-Each deployed invocation has a DNS-safe run ID. During the temporary upstream
-managed-test compatibility period, the default namespace and Helm release are
-both `openshell`; the gateway registration and Route host remain run-scoped.
+Each deployed invocation has a DNS-safe run ID. The default namespace and Helm
+release are both `openshell`; the gateway registration and Route host remain
+run-scoped.
 Do not run ODH E2E invocations concurrently against the same cluster. Explicit
 resource-name overrides remain exact. The entrypoint pins phase CLI commands to
 that invocation's gateway and exports the run identity for follow-up test modes.
 
-Gateway modes and tier phases are data in
-`e2e/rust/tests/odh/tiers.toml`. Mode overlays are validated repository paths,
+Gateway modes and tier phases are data in `odh/e2e/tiers.toml`. Mode overlays are validated repository paths,
 and the deploy script checks the deployed Helm values before the tests start.
 Image repository, tag, and digest overrides can vary between local and image
 runs; phase selection and gateway configuration come from the shared plan.
@@ -47,7 +47,7 @@ transient query failures up to three attempts and stops before deployment
 if a query still fails. Discovered images must come from the expected registry
 (`registry.redhat.io/rhoai/` for RHOAI, `quay.io/opendatahub/` for ODH) and
 match `^[a-z0-9._/-]+@sha256:[0-9a-f]{64}$`. Per-image environment overrides
-take precedence. See [runtime image selection](../../../e2e/rust/tests/odh/README.md#runtime-image-selection)
+take precedence. See [runtime image selection](../../../odh/e2e/README.md#runtime-image-selection)
 for selection rules, permissions, and fallback behavior.
 
 The image also carries a fully prefetched Python 3.11 test environment. The
@@ -57,9 +57,9 @@ Python SDK itself comes from the locked `odh/requirements.txt` (the published
 `openshell` package from ai-openshell/sdk-python) and ships with generated
 protobuf bindings.
 
-Konflux onboarding must use the `linux-m2xlarge/*` builders and retain the
-three Hermeto prefetch inputs: Cargo at `.` and `e2e/rust`, plus the locked
-Python dependencies at `odh`:
+Konflux onboarding must use the linux-m2xlarge/* builders and retain Hermeto
+prefetch inputs for Cargo at the root and `tests/suites/odh`, the locked Python
+dependencies at `odh`, RPMs, and the generic artifacts:
 
 ```json
 {
@@ -79,8 +79,10 @@ Python dependencies at `odh`:
 The image name is `odh-openshell-e2e`. Pushes to `main` publish `:odh-stable`.
 Pushes to versioned `e2e-*` branches are documented in
 [odh/e2e-images.md](../../../odh/e2e-images.md).
-Before merging, validate the local hermetic build on both `linux/amd64` and
-`linux/arm64` using `PLATFORM` with `deploy/konflux/build-local.sh e2e-odh`.
+The pull-request Konflux build validates the hermetic image on both
+linux/amd64 and linux/arm64. The downstream-owned build-local helper follows
+the same Cargo inputs, vendor sources, archives, and workspace remaps as the
+image build.
 
 `sync-generic-fetcher.py` keeps the Dockerfile tool versions and the Hermeto
 generic artifacts consistent. `--check` (offline) verifies that the URLs and

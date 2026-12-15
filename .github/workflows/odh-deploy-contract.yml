@@ -9,9 +9,8 @@ on:
   pull_request:
     paths:
       - odh/scripts/**
-      - e2e/support/gateway-common.sh
-      - e2e/rust/tests/odh/tier_plan.py
-      - e2e/rust/tests/odh/tiers.toml
+      - odh/e2e/**
+      - odh/scripts/image-references.sh
       - deploy/helm/openshell/ci/values-openshift-e2e.yaml
       - odh/values-openshift-e2e.yaml
       - deploy/docker/Dockerfile.konflux.e2e-odh

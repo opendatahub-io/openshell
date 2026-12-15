@@ -188,10 +188,11 @@ discover_e2e_images() {
 	printf '%s' "${resolved}"
 }
 
-PLAN_RESOLVER="${ROOT}/e2e/rust/tests/odh/tier_plan.py"
-TIERS_FILE="${ROOT}/e2e/rust/tests/odh/tiers.toml"
+PLAN_RESOLVER="${ROOT}/odh/e2e/tier_plan.py"
+TIERS_FILE="${ROOT}/odh/e2e/tiers.toml"
 DEPLOY_SCRIPT="${OPENSHELL_E2E_DEPLOY_SCRIPT:-${SCRIPT_DIR}/openshell-deploy-from-quay.sh}"
-TEST_SCRIPT="${OPENSHELL_E2E_PHASE_RUNNER:-${ROOT}/e2e/rust/tests/odh/run-odh-test-tier.sh}"
+TEST_SCRIPT="${OPENSHELL_E2E_PHASE_RUNNER:-${ROOT}/odh/scripts/run-odh-test-tier.sh}"
+WORKSPACE_MANAGED_TEST_SCRIPT="${OPENSHELL_E2E_WORKSPACE_MANAGED_RUNNER:-${SCRIPT_DIR}/run-workspace-managed-tests.sh}"
 MERGE_SCRIPT="${OPENSHELL_E2E_REPORT_MERGER:-${SCRIPT_DIR}/merge-e2e-odh-reports.py}"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 TIER="${1:-}"
@@ -276,6 +277,7 @@ runner_report_path() {
 	case "${runner}" in
 		nextest) printf '%s/e2e-odh-%s-%s.xml\n' "${results_dir}" "${TIER}" "${phase}" ;;
 		python) printf '%s/e2e-odh-%s-%s-python.xml\n' "${results_dir}" "${TIER}" "${phase}" ;;
+		workspace-managed) printf '%s/e2e-odh-%s-%s-workspace-managed.xml\n' "${results_dir}" "${TIER}" "${phase}" ;;
 		*)
 			echo "ERROR: unknown runner ${runner} for ${TIER}/${phase}" >&2
 			return 1
@@ -520,8 +522,7 @@ for phase_line in ${phase_lines}; do
 		fi
 		if [[ "${phase_test_status}" == 0 ]]; then
 			# The runners come from the tier plan in execution order: the
-			# nextest selection writes the phase report, and the python
-			# runner shares the phase's deployment and appends its own
+			# Each runner shares the phase deployment and writes its own
 			# report (the merge skips missing reports, so include it even
 			# on failure to surface what ran).
 			IFS=',' read -r -a phase_runners <<< "${runners}"
@@ -541,7 +542,10 @@ for phase_line in ${phase_lines}; do
 					python)
 						run_child "${SCRIPT_DIR}/run-python-e2e.sh" "${report_path}" || phase_test_status=$?
 						;;
-						*)
+					workspace-managed)
+						run_child "${WORKSPACE_MANAGED_TEST_SCRIPT}" "${report_path}" || phase_test_status=$?
+						;;
+					*)
 						echo "ERROR: unknown runner ${runner} for ${TIER}/${phase}" >&2
 						phase_test_status=1
 						;;
