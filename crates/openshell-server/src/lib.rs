@@ -38,6 +38,8 @@ mod ocsf_log;
 mod otel_tracing;
 mod pagination;
 mod persistence;
+#[cfg(feature = "experimental")]
+mod policy_analysis;
 pub(crate) mod policy_store;
 mod provider_profile_sources;
 mod provider_refresh;
@@ -337,6 +339,10 @@ pub struct ServerState {
 
     /// Persistence store.
     pub store: Arc<Store>,
+
+    /// Symbolic analysis of Cedar policies.
+    #[cfg(feature = "experimental")]
+    pub(crate) policy_analysis: policy_analysis::PolicyAnalysis,
 
     /// Compute orchestration over the configured driver.
     pub compute: ComputeRuntime,
@@ -706,6 +712,8 @@ impl ServerState {
         Ok(Self {
             config,
             store,
+            #[cfg(feature = "experimental")]
+            policy_analysis: policy_analysis::PolicyAnalysis::discover(),
             compute,
             credentials,
             refresh,
@@ -1266,6 +1274,11 @@ pub(crate) async fn run_server(
 
     let state = Arc::new(state);
     state.configure_lifecycle_notifications();
+    #[cfg(feature = "experimental")]
+    {
+        let analysis = state.policy_analysis.clone();
+        tokio::spawn(async move { analysis.log_availability().await });
+    }
 
     // Install the recorder before the endpoint-status startup reconciliation so
     // the lock waits and timeouts recorded there are exported. Its listener

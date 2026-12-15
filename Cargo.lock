@@ -320,6 +320,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "async-recursion"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f8abc12baad266b1c8cec146854c195b5864b4221d4b2ca7296a7ae82d9e451"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.5",
+]
+
+[[package]]
 name = "async-stream"
 version = "0.3.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1132,6 +1143,26 @@ dependencies = [
  "pretty",
  "regex",
  "smol_str",
+]
+
+[[package]]
+name = "cedar-policy-symcc"
+version = "0.7.0"
+source = "git+https://github.com/ai-openshell/cedar.git?rev=3cba25c85a1aca0cfb74f9a59426122c11c18280#3cba25c85a1aca0cfb74f9a59426122c11c18280"
+dependencies = [
+ "async-recursion",
+ "cedar-policy",
+ "cedar-policy-core",
+ "chrono",
+ "itertools 0.15.0",
+ "miette",
+ "nonempty",
+ "num-bigint 0.5.1",
+ "num-traits",
+ "ref-cast",
+ "smol_str",
+ "thiserror 2.0.20",
+ "tokio",
 ]
 
 [[package]]
@@ -5014,6 +5045,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "openshell-policy-cedar-analysis"
+version = "0.0.0"
+dependencies = [
+ "cedar-policy",
+ "cedar-policy-symcc",
+ "miette",
+ "openshell-policy-cedar",
+ "openshell-policy-cedar-schema",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "openshell-policy-cedar-runtime"
 version = "0.0.0"
 dependencies = [
@@ -5287,6 +5332,7 @@ dependencies = [
  "openshell-otel",
  "openshell-otel-test-support",
  "openshell-policy",
+ "openshell-policy-cedar-analysis",
  "openshell-prover",
  "openshell-providers",
  "openshell-sdk",

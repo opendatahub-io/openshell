@@ -260,6 +260,7 @@ jobs:
       checkout-ref: ${{ needs.pr_metadata.outputs.sha }}
       image-tag: ${{ needs.pr_metadata.outputs.sha }}
       push-images: false
+      experimental: true
 
   # Built here, in parallel with the other builds, instead of in
   # prepare-integration.

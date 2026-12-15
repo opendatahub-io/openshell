@@ -1198,8 +1198,10 @@ For vulnerability reports, record the running image digest and check the SBOM
 for that digest and platform. The gateway and supervisor both pin Distroless
 Debian 13 bases. Check the installed `libc6` revision in both images and
 `libssl3t64` in the gateway. The binary's glibc compatibility floor does not
-identify the installed version. A base update reaches running containers
-after the images are rebuilt, published, and redeployed.
+identify the installed version. Experimental gateway builds also carry a cvc5
+solver built from source at `/usr/libexec/openshell/cvc5`, with its libraries
+in `cvc5-lib/`. A base update reaches running containers after the images are
+rebuilt, published, and redeployed.
 
 For plaintext local evaluation, confirm the chart has:
 

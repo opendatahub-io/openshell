@@ -451,6 +451,7 @@ These are the primary `mise` tasks for day-to-day development:
 | `crates/openshell-policy-cedar-schema/` | Canonical Cedar schema and entity, action, and context names, linked only with the `experimental` feature |
 | `crates/openshell-policy-cedar-adapter/` | Cedar analysis adapted to policy messages for gateway and runtime composition |
 | `crates/openshell-policy-cedar-runtime/` | Cedar implementation of the shared runtime contracts, selected by supervisor composition |
+| `crates/openshell-policy-cedar-analysis/` | Symbolic analysis of Cedar policies with the cvc5 solver, linked only with the gateway `experimental` feature |
 | `crates/openshell-policy-runtime-interface/` | Shared policy decisions, request metadata, snapshots, and staged reload contracts; no engine implementations |
 | `crates/openshell-prover-cli/` | Standalone local policy boundary checker |
 | `proto/`        | Protocol buffer definitions and [public API conventions](proto/README.md) |

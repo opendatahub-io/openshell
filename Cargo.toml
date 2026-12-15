@@ -105,6 +105,7 @@ regex = "1"
 # cedar-policy/rfcs#115) are developed there with the Cedar team. The Lean
 # specification is ai-openshell/cedar-spec.
 cedar-policy = { git = "https://github.com/ai-openshell/cedar.git", rev = "3cba25c85a1aca0cfb74f9a59426122c11c18280" }
+cedar-policy-symcc = { git = "https://github.com/ai-openshell/cedar.git", rev = "3cba25c85a1aca0cfb74f9a59426122c11c18280" }
 # Runs Cedar parsing, analysis, and evaluation on a grown stack; Cedar
 # recurses once per expression level and per character of a delimited `like`.
 # Keep the version Cedar uses: its own stack checks read the same

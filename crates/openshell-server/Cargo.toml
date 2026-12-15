@@ -20,6 +20,7 @@ openshell-gateway-interceptors = { path = "../openshell-gateway-interceptors" }
 openshell-ocsf = { path = "../openshell-ocsf" }
 openshell-otel = { path = "../openshell-otel" }
 openshell-policy = { path = "../openshell-policy" }
+openshell-policy-cedar-analysis = { path = "../openshell-policy-cedar-analysis", optional = true }
 openshell-prover = { path = "../openshell-prover" }
 openshell-providers = { path = "../openshell-providers" }
 openshell-spiffe = { path = "../openshell-spiffe" }
@@ -122,7 +123,7 @@ notify = "8"
 [features]
 default = ["telemetry"]
 # Opt-in bundle for experimental features; stable builds leave it off.
-experimental = ["openshell-policy/experimental"]
+experimental = ["openshell-policy/experimental", "dep:openshell-policy-cedar-analysis"]
 ## Compile in anonymous telemetry emission (forwards to openshell-core/telemetry).
 ## On by default; build with `--no-default-features` for a telemetry-free gateway
 ## that contains no telemetry endpoint, HTTP client, or emission code.
