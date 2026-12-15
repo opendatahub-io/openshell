@@ -2107,19 +2107,18 @@ check shared session/revocation state every five seconds with a two-second deadl
 and close at credential/session expiry. Session cleanup runs in background without
 requiring another login.
 
-For discovery-only readers, verify the TLS client CA and an `OU=discovery`
-certificate whose lowercase DER SHA-256 fingerprint appears in the
-administrator-managed `openshell.gateway.auth.discovery_grants_file` JSON.
-Missing mappings, duplicate fingerprints, invalid scope combinations, and expired
-certificates fail closed. `OU=discovery` remains restricted even without a grants
-configuration and takes precedence over `OU=operator`. Configured grants files
-are validated at startup; reload failures produce rate-limited diagnostics.
-Verify the projected grant file on every replica;
-propagation precedes the gateway's one-second authorization and bounded collection
-rechecks. Do not replace a discovery identity with an operator certificate.
-Discovery requests explicitly select one workspace or all workspaces. A finite
-grant authorizes separate watches for each listed workspace; consumers combine
-their views. Check `openshell.gateway.auth.discovery.max_watches` (128) and
+For discovery-only readers, verify gateway TLS, the trusted client CA, an
+unexpired `OU=discovery` certificate, and
+`openshell.gateway.mtls_auth.discovery_enabled=true` on every gateway replica.
+The setting defaults to false and is independent of user/operator mTLS.
+Discovery certificates may read only route snapshots/watches, across all
+workspaces. They never fall back to user/operator access when disabled, including
+certificates also carrying `OU=operator`. Do not send an Authorization header.
+Issuance and renewal follow the operator certificate pattern; consumers must
+adopt replacement files and reconnect. Active discovery watches check expiry.
+Workspace selectors are query filters; separate workspace watches can be combined
+by a consumer.
+Check `openshell.gateway.auth.discovery.max_watches` (128) and
 `max_watches_per_principal` (64) against the subscription and consumer-replica
 counts on each gateway. Discovery is Experimental: upgrade gateways, supervisors,
 and consumers together when moving from leases to installation reports; mixed

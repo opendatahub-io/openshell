@@ -33,7 +33,7 @@ use openshell_core::proto::{
 use openshell_core::sandbox_env::OtlpProtocol;
 use openshell_core::{
     ExtensionBindingPolicy, GatewayAuditConfig, GatewayAuthConfig, GatewayInterceptorConfig,
-    GatewayJwtConfig, GatewayProviderProfileSourceConfig, MtlsAuthConfig, OidcConfig,
+    GatewayJwtConfig, GatewayProviderProfileSourceConfig, OidcConfig,
 };
 use rustls::pki_types::pem::{PemObject, SectionKind};
 use serde::{Deserialize, Serialize};
@@ -251,7 +251,7 @@ pub struct GatewayFileSection {
     #[serde(default)]
     pub provider_profile_sources: Option<Vec<GatewayProviderProfileSourceConfig>>,
     #[serde(default)]
-    pub mtls_auth: Option<MtlsAuthConfig>,
+    pub mtls_auth: Option<MtlsAuthFileConfig>,
     #[serde(default)]
     pub audit: Option<GatewayAuditConfig>,
     #[serde(default)]
@@ -334,6 +334,27 @@ impl SupervisorPoolConfig {
                     value as usize
                 }),
         )
+    }
+}
+
+/// Certificate authentication settings before startup resolves automatic defaults.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MtlsAuthFileConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub operator_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery_enabled: Option<bool>,
+}
+
+impl MtlsAuthFileConfig {
+    /// Discovery configuration leaves omitted user auth automatic. Tables from
+    /// before discovery retain their existing default of disabled user auth.
+    pub fn user_auth_override(&self) -> Option<bool> {
+        self.enabled
+            .or_else(|| self.discovery_enabled.is_none().then_some(false))
     }
 }
 

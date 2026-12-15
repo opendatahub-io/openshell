@@ -362,10 +362,7 @@ impl MultiplexService {
         )
         .with_peer_certificate(certificate_sha256.clone())
         .with_operator(operator)
-        .with_discovery(
-            discovery,
-            self.state.config.auth.discovery_grants_file.clone(),
-        )
+        .with_discovery(discovery, self.state.config.mtls_auth.discovery_enabled)
         .with_connection_source(source)
         .with_logons(self.state.logons.clone())
         .with_captured_labels(
@@ -1285,7 +1282,7 @@ pub struct AuthGrpcRouter<S> {
     allow_unauthenticated_users: bool,
     operator: Option<OperatorPrincipal>,
     discovery: Option<crate::auth::principal::DiscoveryPrincipal>,
-    discovery_grants_file: Option<std::path::PathBuf>,
+    discovery_auth_enabled: bool,
     connection_source: Option<ConnectionSource>,
     logons: audit::Logons,
     captured_labels: Arc<[String]>,
@@ -1319,7 +1316,7 @@ impl<S> AuthGrpcRouter<S> {
             allow_unauthenticated_users,
             operator: None,
             discovery: None,
-            discovery_grants_file: None,
+            discovery_auth_enabled: false,
             connection_source: None,
             logons: audit::Logons::default(),
             captured_labels: Arc::default(),
@@ -1329,10 +1326,10 @@ impl<S> AuthGrpcRouter<S> {
     fn with_discovery(
         mut self,
         discovery: Option<crate::auth::principal::DiscoveryPrincipal>,
-        path: Option<std::path::PathBuf>,
+        enabled: bool,
     ) -> Self {
         self.discovery = discovery;
-        self.discovery_grants_file = path;
+        self.discovery_auth_enabled = enabled;
         self
     }
 
@@ -1405,7 +1402,7 @@ where
         let allow_unauthenticated_users = self.allow_unauthenticated_users;
         let operator = self.operator.clone();
         let discovery = self.discovery.clone();
-        let discovery_grants_file = self.discovery_grants_file.clone();
+        let discovery_auth_enabled = self.discovery_auth_enabled;
         let connection_source = self.connection_source;
         let logons = self.logons.clone();
         let captured_labels = self.captured_labels.clone();
@@ -1441,7 +1438,7 @@ where
                     )));
                 }
                 if let Err(status) =
-                    crate::auth::discovery::grant(discovery_grants_file.as_deref(), &reader).await
+                    crate::auth::discovery::authorize(discovery_auth_enabled, &reader)
                 {
                     let principal = Principal::Discovery(reader);
                     let status = audit::with_request(path.clone(), origin(req.headers()), async {
