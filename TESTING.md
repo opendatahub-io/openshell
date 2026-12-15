@@ -606,11 +606,18 @@ v1alpha1 installers (`k3s-agent-sandbox-v1`, `k3s-agent-sandbox-v1alpha1`),
 `k3s-workspace-empty-dir`, `credential-drivers` on `k3s-credentials-secrets`
 and `k3s-credentials-vault`, `spire` on `k3s-spire`, `shared-supervisor` on
 `k3s-shared-supervisor`, `trace-export` on `k3s-otlp`, whose collector the
-gateway exports its traces to, and `additional-ca` on `k3s-additional-ca`.
+gateway exports its traces to, `additional-ca` on `k3s-additional-ca`,
+`app-listener` on `k3s-app-listener` and `k3s-app-listener-push` (dedicated
+supervisors with poll and push delivery) and `k3s-app-listener-shared` (a
+shared supervisor pool), and `app-listener-disabled` on
+`k3s-app-listener-disabled` and `k3s-app-listener-disabled-shared`.
 Conformance runs on the `k3s`, `k3s-ha` and Agent Sandbox installers, not the
-others. Every k3s
-installer publishes the cluster's kubeconfig and the release namespace for
-`tests/support/kube`.
+others, except `k3s-external-driver`, which runs conformance against the
+standalone Kubernetes driver, run on the node as the gateway's external
+compute driver. Its rows run only when the caller passes
+`--kubernetes-driver`, as Branch E2E does, since other callers don't build the
+driver. Every k3s installer publishes the cluster's kubeconfig and the release
+namespace for `tests/support/kube`.
 
 A k3s installer is a `k3sInstaller` in `tests/tmachine/config.nix`: fixture
 playbooks (`ansible/playbooks/k3s-<fixture>.yaml`) that stage what the gateway
@@ -875,7 +882,6 @@ Available task variants:
 | `e2e:kubernetes:db` | All database backend scenarios (SQLite + external PostgreSQL) |
 | `e2e:kubernetes:sidecar` | Supervisor sidecar topology overlay |
 | `e2e:kubernetes:v1alpha1` | Agent Sandbox v1alpha1 compatibility |
-| `e2e:kubernetes:external-driver` | External Kubernetes driver sidecar |
 
 Kubernetes e2e environment variables:
 

@@ -176,7 +176,6 @@ verify_gateway_config_rollout() {
     "${helm_values_args[@]}" \
     --set "fullnameOverride=openshell" \
     "${helm_extra_args[@]}" \
-    "${helm_post_renderer_args[@]}" \
     --set-string 'gatewayConfig.openshell\.gateway.log_level=debug' \
     --wait --timeout 5m
 
@@ -749,7 +748,6 @@ run_scenario() {
     "${GATEWAY_HELM_IMAGE_ARGS[@]}" \
     "${SUPERVISOR_HELM_IMAGE_ARGS[@]}" \
     "${SANDBOX_RUNTIME_HELM_IMAGE_ARGS[@]}" \
-    "${helm_post_renderer_args[@]}" \
     "$@" \
     --wait --timeout 5m
   HELM_INSTALLED=1
@@ -1074,8 +1072,6 @@ if [ -z "${OPENSHELL_E2E_KUBE_BUILD_IMAGES+x}" ]; then
   fi
 fi
 
-reuse_sandbox_image=0
-reuse_supervisor_image=0
 if [ "${OPENSHELL_E2E_KUBE_BUILD_IMAGES}" = "1" ]; then
   REGISTRY_VALUE="${OPENSHELL_REGISTRY:-openshell}"
   IMAGE_TAG_VALUE="${IMAGE_TAG:-e2e-${CLUSTER_NAME:-local}}"
@@ -1188,54 +1184,15 @@ fi
 if [ "${OPENSHELL_E2E_KUBE_BUILD_IMAGES}" = "1" ]; then
   require_cmd docker
   echo "Building local Kubernetes e2e images (${BUILD_GATEWAY_IMAGE}, ${BUILD_SUPERVISOR_IMAGE})..."
-  if [ "${OPENSHELL_E2E_EXTERNAL_COMPUTE_DRIVER:-0}" = "1" ]; then
-    if [ "$(uname -s)" != "Linux" ]; then
-      echo "ERROR: external Kubernetes driver image composition currently requires a Linux build host." >&2
-      exit 2
-    fi
-    external_gateway="${OPENSHELL_GATEWAY_BIN:-${ROOT}/target/debug/openshell-gateway}"
-    external_driver="${OPENSHELL_EXTERNAL_DRIVER_BIN:-${ROOT}/target/debug/openshell-driver-kubernetes}"
-    if [ -z "${OPENSHELL_GATEWAY_BIN:-}" ]; then
-      cargo build -p openshell-gateway --bin openshell-gateway \
-        --no-default-features --features telemetry,vendored-z3
-    fi
-    if [ -z "${OPENSHELL_EXTERNAL_DRIVER_BIN:-}" ]; then
-      cargo build -p openshell-driver-kubernetes --bin openshell-driver-kubernetes
-    fi
-    case "$(uname -m)" in
-      x86_64) external_arch=amd64 ;;
-      aarch64|arm64) external_arch=arm64 ;;
-      *) echo "ERROR: unsupported external Kubernetes driver architecture: $(uname -m)" >&2; exit 2 ;;
-    esac
-    external_stage="${ROOT}/deploy/docker/.build/prebuilt-binaries/${external_arch}"
-    mkdir -p "${external_stage}"
-    cp "${external_gateway}" "${external_stage}/openshell-gateway"
-    cp "${external_driver}" "${external_stage}/openshell-driver-kubernetes"
-    docker build \
-      --build-arg "TARGETARCH=${external_arch}" \
-      --build-arg "SUPERVISOR_IMAGE=${BUILD_SUPERVISOR_IMAGE}" \
-      --build-arg "SANDBOX_RUNTIME_IMAGE=${REGISTRY_VALUE}/sandbox:${IMAGE_TAG_VALUE}" \
-      --tag "${BUILD_GATEWAY_IMAGE}" \
-      --file "${ROOT}/e2e/docker/Dockerfile.external-kubernetes-gateway" \
-      "${ROOT}"
-  else
-    CONTAINER_ENGINE=docker IMAGE_REGISTRY="${REGISTRY_VALUE}" IMAGE_TAG="${IMAGE_TAG_VALUE}" \
-      bash "${ROOT}/tasks/scripts/docker-build-image.sh" gateway
-  fi
+  CONTAINER_ENGINE=docker IMAGE_REGISTRY="${REGISTRY_VALUE}" IMAGE_TAG="${IMAGE_TAG_VALUE}" \
+    bash "${ROOT}/tasks/scripts/docker-build-image.sh" gateway
   sandbox_image="${REGISTRY_VALUE}/sandbox:${IMAGE_TAG_VALUE}"
   if [ "${GATEWAY_IMAGE}" != "${BUILD_GATEWAY_IMAGE}" ]; then
     if e2e_image_reference_has_digest "${GATEWAY_IMAGE}"; then echo "ERROR: digest-pinned GATEWAY_IMAGE requires OPENSHELL_E2E_KUBE_BUILD_IMAGES=0" >&2; exit 2; fi
     docker tag "${BUILD_GATEWAY_IMAGE}" "${GATEWAY_IMAGE}"
   fi
-  supervisor_image="${BUILD_SUPERVISOR_IMAGE}"
-  if [ "${OPENSHELL_E2E_EXTERNAL_COMPUTE_DRIVER:-0}" != "1" ] \
-     || ! docker image inspect "${sandbox_image}" >/dev/null 2>&1; then
-    CONTAINER_ENGINE=docker IMAGE_REGISTRY="${REGISTRY_VALUE}" IMAGE_TAG="${IMAGE_TAG_VALUE}" \
-      bash "${ROOT}/tasks/scripts/docker-build-image.sh" sandbox
-  else
-    reuse_sandbox_image=1
-    echo "Reusing existing sandbox image ${sandbox_image}"
-  fi
+  CONTAINER_ENGINE=docker IMAGE_REGISTRY="${REGISTRY_VALUE}" IMAGE_TAG="${IMAGE_TAG_VALUE}" \
+    bash "${ROOT}/tasks/scripts/docker-build-image.sh" sandbox
   if [ "${SANDBOX_RUNTIME_IMAGE}" != "${sandbox_image}" ]; then
     if e2e_image_reference_has_digest "${SANDBOX_RUNTIME_IMAGE}"; then
       echo "ERROR: digest-pinned SANDBOX_IMAGE requires OPENSHELL_E2E_KUBE_BUILD_IMAGES=0" >&2
@@ -1243,14 +1200,8 @@ if [ "${OPENSHELL_E2E_KUBE_BUILD_IMAGES}" = "1" ]; then
     fi
     docker tag "${sandbox_image}" "${SANDBOX_RUNTIME_IMAGE}"
   fi
-  if [ "${OPENSHELL_E2E_EXTERNAL_COMPUTE_DRIVER:-0}" != "1" ] \
-     || ! docker image inspect "${supervisor_image}" >/dev/null 2>&1; then
-    CONTAINER_ENGINE=docker IMAGE_REGISTRY="${REGISTRY_VALUE}" IMAGE_TAG="${IMAGE_TAG_VALUE}" \
-      bash "${ROOT}/tasks/scripts/docker-build-image.sh" supervisor
-  else
-    reuse_supervisor_image=1
-    echo "Reusing existing supervisor image ${supervisor_image}"
-  fi
+  CONTAINER_ENGINE=docker IMAGE_REGISTRY="${REGISTRY_VALUE}" IMAGE_TAG="${IMAGE_TAG_VALUE}" \
+    bash "${ROOT}/tasks/scripts/docker-build-image.sh" supervisor
   if [ "${SUPERVISOR_IMAGE}" != "${BUILD_SUPERVISOR_IMAGE}" ]; then
     if e2e_image_reference_has_digest "${SUPERVISOR_IMAGE}"; then echo "ERROR: digest-pinned SUPERVISOR_IMAGE requires OPENSHELL_E2E_KUBE_BUILD_IMAGES=0" >&2; exit 2; fi
     docker tag "${BUILD_SUPERVISOR_IMAGE}" "${SUPERVISOR_IMAGE}"
@@ -1273,19 +1224,7 @@ elif [ "${OPENSHELL_E2E_KUBE_BUILD_IMAGES}" = "1" ] \
    && [[ "${KUBE_CONTEXT}" == kind-* ]] \
    && command -v kind >/dev/null 2>&1; then
   kind_cluster_name="${KUBE_CONTEXT#kind-}"
-  kind_images=("${GATEWAY_IMAGE}")
-  # The CI workflow loads its published sandbox archive before invoking this
-  # wrapper. Load a replacement only when this script rebuilt or retagged it.
-  if [ "${reuse_sandbox_image}" != "1" ] \
-     || [ "${SANDBOX_RUNTIME_IMAGE}" != "${sandbox_image}" ]; then
-    kind_images+=("${SANDBOX_RUNTIME_IMAGE}")
-  fi
-  # The CI workflow loads its published supervisor archive before invoking this
-  # wrapper. Only load a supervisor image here when this script rebuilt it.
-  if [ "${reuse_supervisor_image}" != "1" ] \
-     || [ "${SUPERVISOR_IMAGE}" != "${BUILD_SUPERVISOR_IMAGE}" ]; then
-    kind_images+=("${SUPERVISOR_IMAGE}")
-  fi
+  kind_images=("${GATEWAY_IMAGE}" "${SANDBOX_RUNTIME_IMAGE}" "${SUPERVISOR_IMAGE}")
   for image in "${kind_images[@]}"; do
     echo "Loading ${image} into kind cluster ${kind_cluster_name}..."
     kind load docker-image "${image}" --name "${kind_cluster_name}"
@@ -1309,20 +1248,8 @@ if kctl api-resources --api-group=route.openshift.io --no-headers 2>/dev/null | 
 fi
 
 helm_extra_args=()
-helm_post_renderer_args=()
 helm_extra_args+=(--set "server.telemetryEnabled=${OPENSHELL_TELEMETRY_ENABLED}")
 helm_extra_args+=(--set supervisor.sandboxRuntime.networkPolicyEnforced=true)
-if [ "${OPENSHELL_E2E_EXTERNAL_COMPUTE_DRIVER:-0}" = "1" ]; then
-  if [ "${OPENSHELL_E2E_KUBE_BUILD_IMAGES}" != "1" ]; then
-    echo "ERROR: external Kubernetes driver e2e requires OPENSHELL_E2E_KUBE_BUILD_IMAGES=1." >&2
-    exit 2
-  fi
-  export HELM_PLUGINS="${ROOT}/e2e/helm-plugins"
-  export OPENSHELL_E2E_EXPECTED_HOST_GATEWAY_IP="${HOST_GATEWAY_IP}"
-  helm_post_renderer_args+=(
-    --post-renderer openshell-external-compute-driver
-  )
-fi
 if [ -n "${HOST_GATEWAY_IP}" ]; then
   # server.hostGatewayIP owns both the gateway runtime field and sandbox-pod
   # hostAliases. Exercise the public chart input rather than bypassing it with
@@ -1419,7 +1346,6 @@ else
     "${SUPERVISOR_HELM_IMAGE_ARGS[@]}" \
     "${SANDBOX_RUNTIME_HELM_IMAGE_ARGS[@]}" \
     "${helm_extra_args[@]}" \
-    "${helm_post_renderer_args[@]}" \
     --wait --timeout 5m
   HELM_INSTALLED=1
 

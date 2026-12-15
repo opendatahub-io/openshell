@@ -172,11 +172,40 @@ let
             value = file;
           }) values
         )
-        // pkgs.lib.mapAttrs' (
-          name: pkgs.lib.nameValuePair "openshell_k3s_test_env_${name}"
-        ) testEnv;
+        // pkgs.lib.mapAttrs' (name: pkgs.lib.nameValuePair "openshell_k3s_test_env_${name}") testEnv;
     };
   chartValues = file: "../../deploy/helm/openshell/ci/${file}";
+  # A k3s installer for the app-listener suites
+  # (tests/suites/drivers/kubernetes/app-listener*): the listener's TLS
+  # Secret, its settings, and `topology`'s supervisors, then `values`, which
+  # come last so they can override the listener settings. The domain and port
+  # published to tests must match k3s-values-app-listener.yaml and the
+  # certificate k3s-app-listener-tls.yaml issues. Shared supervisors receive
+  # their token only over TLS.
+  appListenerInstaller =
+    {
+      name,
+      topology,
+      values ? [ ],
+    }:
+    k3sInstaller {
+      inherit name;
+      fixtures = [ "app-listener-tls" ];
+      values = [
+        "ansible/playbooks/files/k3s-values-app-listener.yaml"
+      ]
+      ++ pkgs.lib.optional (
+        topology == "shared"
+      ) "ansible/playbooks/files/k3s-values-app-listener-shared.yaml"
+      ++ values;
+      tls = topology == "shared";
+      testEnv = {
+        OPENSHELL_TEST_APP_LISTENER_CA = "/etc/openshell-test/app-listener-ca.crt";
+        OPENSHELL_TEST_APP_LISTENER_DOMAIN = "services.example.com";
+        OPENSHELL_TEST_APP_LISTENER_PORT = "9443";
+        OPENSHELL_TEST_APP_LISTENER_TOPOLOGY = topology;
+      };
+    };
   fedoraPodman = podman: {
     machine = "fedora";
     driver = "podman";
@@ -433,6 +462,38 @@ let
         fixtures = [ "openbao" ];
         values = [ (chartValues "values-credential-driver-vault.yaml") ];
         testEnv.OPENSHELL_TEST_CREDENTIAL_DRIVER = "vault";
+      })
+      (appListenerInstaller {
+        name = "k3s-app-listener";
+        topology = "dedicated";
+      })
+      (appListenerInstaller {
+        name = "k3s-app-listener-push";
+        topology = "dedicated";
+        values = [ "ansible/playbooks/files/k3s-values-config-push.yaml" ];
+      })
+      (appListenerInstaller {
+        name = "k3s-app-listener-shared";
+        topology = "shared";
+        values = [ "ansible/playbooks/files/k3s-values-config-push.yaml" ];
+      })
+      (appListenerInstaller {
+        name = "k3s-app-listener-disabled";
+        topology = "dedicated";
+        values = [ "ansible/playbooks/files/k3s-values-app-listener-disabled.yaml" ];
+      })
+      (appListenerInstaller {
+        name = "k3s-app-listener-disabled-shared";
+        topology = "shared";
+        values = [ "ansible/playbooks/files/k3s-values-app-listener-disabled.yaml" ];
+      })
+      (k3sInstaller {
+        # The Kubernetes compute driver run as an external service on the
+        # node, built from the same revision as the gateway.
+        name = "k3s-external-driver";
+        fixtures = [ "external-driver" ];
+        values = [ "ansible/playbooks/files/k3s-values-external-driver.yaml" ];
+        inputs.openshell_k3s_external_driver_binary = "../../artifacts/binaries/${gnuTarget}/openshell-driver-kubernetes";
       })
       {
         name = "none";

@@ -1,13 +1,18 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Loopback HTTP/WebSocket fixture; identity and counter survive supervisor moves."""
+"""The sandbox's application: HTTP and WebSocket echo on loopback port 8080.
+
+A GET answers JSON with the request's headers and the process's identity
+(a per-start `boot` ID, its PID, and a request counter), so a test can tell
+whether the same process is still serving. `/echo` upgrades to a WebSocket
+that echoes small masked text frames.
+"""
 
 import base64
 import hashlib
 import json
 import os
-import struct
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -54,10 +59,8 @@ class Handler(BaseHTTPRequestHandler):
             if len(head) != 2 or head[0] & 15 == 8:
                 return
             length = head[1] & 127
-            if length == 126:
-                length = struct.unpack("!H", self.rfile.read(2))[0]
             if length > 125 or not head[1] & 128:
-                return  # Fixture deliberately accepts only small masked frames.
+                return  # Only small masked frames.
             mask = self.rfile.read(4)
             data = self.rfile.read(length)
             if len(mask) != 4 or len(data) != length:

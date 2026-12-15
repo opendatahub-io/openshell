@@ -7,7 +7,10 @@
 #   nix run .#openshell-test-runner -- run --matrix tests/suites/ci-matrix.yaml \
 #     --suite drivers/kubernetes/runtime --environment ubuntu-k3s --installer k3s
 #
-# - installers: every installer a row uses, as `{}`.
+# - installers: every installer a row uses, `{}` when it has no settings.
+#   `kubernetes_driver: true` runs the standalone Kubernetes compute driver,
+#   whose binary not every caller builds, so its rows run only when the
+#   caller asks for them (`--kubernetes-driver`).
 # - suites: what a row runs, as `run` flags: `family` (a Cargo workspace under
 #   tests/suites/), and optionally `package`, `disruption`, `test_threads` and
 #   `test_timeout`. The name is the suite's part of the check name.
@@ -26,8 +29,14 @@ installers:
   k3s-corporate-proxy:        {}
   k3s-agent-sandbox-v1:       {}
   k3s-agent-sandbox-v1alpha1: {}
+  k3s-app-listener:           {}
+  k3s-app-listener-disabled:  {}
+  k3s-app-listener-disabled-shared: {}
+  k3s-app-listener-push:      {}
+  k3s-app-listener-shared:    {}
   k3s-credentials-secrets:    {}
   k3s-credentials-vault:      {}
+  k3s-external-driver:        { kubernetes_driver: true }
   k3s-ha:                     {}
   k3s-otlp:                   {}
   k3s-shared-supervisor:      {}
@@ -54,6 +63,8 @@ suites:
   destructive/kubernetes-spire-node-local: { family: destructive, package: kubernetes-spire-node-local, test_threads: 1, test_timeout: 300 }
   destructive/kubernetes-warm-pool:   { family: destructive, package: kubernetes-warm-pool, test_threads: 1, test_timeout: 300 }
   drivers/kubernetes/additional-ca:   { family: drivers/kubernetes, package: additional-ca }
+  drivers/kubernetes/app-listener:    { family: drivers/kubernetes, package: app-listener, test_threads: 1, test_timeout: 420 }
+  drivers/kubernetes/app-listener-disabled: { family: drivers/kubernetes, package: app-listener-disabled, test_timeout: 300 }
   drivers/kubernetes/credential-drivers: { family: drivers/kubernetes, package: credential-drivers }
   drivers/kubernetes/runtime:         { family: drivers/kubernetes, package: runtime, test_timeout: 300 }
   drivers/kubernetes/shared-supervisor: { family: drivers/kubernetes, package: shared-supervisor, test_timeout: 300 }
@@ -103,8 +114,14 @@ rows:
   - { suite: drivers/kubernetes/runtime,         environment: ubuntu-k3s,                                  installer: k3s-agent-sandbox-v1 }
   - { suite: conformance,                        environment: ubuntu-k3s,                                  installer: k3s-agent-sandbox-v1alpha1 }
   - { suite: drivers/kubernetes/runtime,         environment: ubuntu-k3s,                                  installer: k3s-agent-sandbox-v1alpha1 }
+  - { suite: drivers/kubernetes/app-listener,    environment: ubuntu-k3s,                                  installer: k3s-app-listener }
+  - { suite: drivers/kubernetes/app-listener-disabled, environment: ubuntu-k3s,                            installer: k3s-app-listener-disabled }
+  - { suite: drivers/kubernetes/app-listener-disabled, environment: ubuntu-k3s,                            installer: k3s-app-listener-disabled-shared }
+  - { suite: drivers/kubernetes/app-listener,    environment: ubuntu-k3s,                                  installer: k3s-app-listener-push }
+  - { suite: drivers/kubernetes/app-listener,    environment: ubuntu-k3s,                                  installer: k3s-app-listener-shared }
   - { suite: drivers/kubernetes/credential-drivers, environment: ubuntu-k3s,                               installer: k3s-credentials-secrets }
   - { suite: drivers/kubernetes/credential-drivers, environment: ubuntu-k3s,                               installer: k3s-credentials-vault }
+  - { suite: conformance,                        environment: ubuntu-k3s,                                  installer: k3s-external-driver }
   - { suite: conformance,                        environment: ubuntu-k3s,                                  installer: k3s-ha }
   - { suite: continuity/gateway-restart,         environment: ubuntu-k3s,                                  installer: k3s-ha }
   - { suite: destructive/kubernetes-ha,          environment: ubuntu-k3s,                                  installer: k3s-ha }
