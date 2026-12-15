@@ -241,12 +241,12 @@ chmod +x "${FAKE_SUCCESS_PYTHON}"
 rm -f "${RELATIVE_REPORT}"
 echo "runner preserves deploy mode and resolves relative reports"
 
-# Tier 2 executes shared nextest, shared Python, then managed nextest. The
-# merger must receive the reports in that same order rather than grouping them
-# by runner type.
+# Tier 2 executes shared nextest, shared Python, then both managed-mode Rust
+# suites. The merger must receive reports in execution order.
 ORDERED_RESULTS_DIR="${WORKDIR}/ordered-results"
 ORDERED_DEPLOY="${WORKDIR}/successful-deploy.sh"
 ORDERED_PHASE_RUNNER="${WORKDIR}/phase-runner.sh"
+ORDERED_WORKSPACE_RUNNER="${WORKDIR}/workspace-managed-runner.sh"
 ORDERED_MERGER="${WORKDIR}/capture-merge.py"
 ORDERED_ARGS="${WORKDIR}/merge-args"
 ORDERED_OPENSHELL="${WORKDIR}/openshell"
@@ -259,6 +259,11 @@ cat > "${ORDERED_PHASE_RUNNER}" <<'SH'
 set -euo pipefail
 printf '<testsuite name="nextest" tests="1"><testcase name="passes"/></testsuite>\n' > "$3"
 SH
+cat > "${ORDERED_WORKSPACE_RUNNER}" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '<testsuite name="workspace-managed" tests="1"><testcase name="passes"/></testsuite>\n' > "$1"
+SH
 cat > "${ORDERED_OPENSHELL}" <<'SH'
 #!/usr/bin/env bash
 exit 0
@@ -270,11 +275,12 @@ from pathlib import Path
 
 Path(os.environ["ORDERED_ARGS"]).write_text("\n".join(sys.argv[2:]) + "\n")
 PY
-chmod +x "${ORDERED_DEPLOY}" "${ORDERED_PHASE_RUNNER}" "${ORDERED_OPENSHELL}"
+chmod +x "${ORDERED_DEPLOY}" "${ORDERED_PHASE_RUNNER}" "${ORDERED_WORKSPACE_RUNNER}" "${ORDERED_OPENSHELL}"
 KUBECONFIG="${KUBECONFIG_FILE}" \
 	OPENSHELL_E2E_RESULTS_DIR="${ORDERED_RESULTS_DIR}" \
 	OPENSHELL_E2E_DEPLOY_SCRIPT="${ORDERED_DEPLOY}" \
 	OPENSHELL_E2E_PHASE_RUNNER="${ORDERED_PHASE_RUNNER}" \
+	OPENSHELL_E2E_WORKSPACE_MANAGED_RUNNER="${ORDERED_WORKSPACE_RUNNER}" \
 	OPENSHELL_E2E_REPORT_MERGER="${ORDERED_MERGER}" \
 	OPENSHELL_E2E_PYTHON="${FAKE_SUCCESS_PYTHON}" \
 	OPENSHELL_BIN="${ORDERED_OPENSHELL}" \
@@ -284,7 +290,8 @@ KUBECONFIG="${KUBECONFIG_FILE}" \
 	"${ENTRYPOINT}" tier2 > "${WORKDIR}/ordered.log" 2>&1
 expected_order="${ORDERED_RESULTS_DIR}/e2e-odh-tier2-shared.xml
 ${ORDERED_RESULTS_DIR}/e2e-odh-tier2-shared-python.xml
-${ORDERED_RESULTS_DIR}/e2e-odh-tier2-managed.xml"
+${ORDERED_RESULTS_DIR}/e2e-odh-tier2-managed.xml
+${ORDERED_RESULTS_DIR}/e2e-odh-tier2-managed-workspace-managed.xml"
 [[ "$(cat "${ORDERED_ARGS}")" == "${expected_order}" ]] || {
 	echo "FAIL: merger report order did not match Tier 2 execution order" >&2
 	cat "${ORDERED_ARGS}" >&2

@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-# Run exactly one validated ODH tier phase.
+# Run exactly one validated phase from the standalone ODH testkit suite.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "${SCRIPT_DIR}/../../../.." && pwd)"
+ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+ODH_E2E_DIR="${ROOT}/odh/e2e"
 if [[ "${OPENSHELL_BIN:-}" == */* && "${OPENSHELL_BIN}" != /* ]]; then
 	OPENSHELL_BIN="${ROOT}/${OPENSHELL_BIN}"
 	export OPENSHELL_BIN
@@ -27,7 +28,7 @@ if [[ -z "${TIER}" || -z "${PHASE}" || -z "${REPORT}" || $# -ne 3 ]]; then
 	exit 2
 fi
 
-resolved="$("${PYTHON_BIN}" "${SCRIPT_DIR}/tier_plan.py" "${TIER}" "${SCRIPT_DIR}/tiers.toml" "${PHASE}")"
+resolved="$("${PYTHON_BIN}" "${ODH_E2E_DIR}/tier_plan.py" "${TIER}" "${ODH_E2E_DIR}/tiers.toml" "${PHASE}")"
 OPENSHELL_E2E_GATEWAY_MODE="$(printf '%s' "${resolved}" | "${PYTHON_BIN}" -c 'import json,sys; print(json.load(sys.stdin)["phase"]["mode"])')"
 export OPENSHELL_E2E_GATEWAY_MODE
 filter="$(printf '%s' "${resolved}" | "${PYTHON_BIN}" -c 'import json,sys; print(json.load(sys.stdin)["filter"])')"
@@ -56,20 +57,20 @@ junit_xml="${results_dir}/e2e-odh.xml"
 rm -f "${junit_xml}" "${report}" "${report%.xml}.html"
 config_file="$(mktemp)"
 trap 'rm -f "${config_file}"' EXIT
-"${PYTHON_BIN}" - "${SCRIPT_DIR}/nextest.toml" "${config_file}" "${junit_xml}" <<'PY'
+"${PYTHON_BIN}" - "${ODH_E2E_DIR}/nextest.toml" "${config_file}" "${junit_xml}" <<'PY'
 import pathlib, sys
 source, destination, report = map(pathlib.Path, sys.argv[1:])
 text = source.read_text()
-old = 'path = "../../../../../results/e2e-odh.xml"'
+old = 'path = "../../../../../../results/e2e-odh.xml"'
 if old not in text:
     raise SystemExit("ODH nextest JUnit path setting not found")
 destination.write_text(text.replace(old, f'path = "{report}"'))
 PY
 nextest_args=(--profile e2e-odh --config-file "${ROOT}/.config/nextest.toml" --tool-config-file "odh:${config_file}" --no-tests fail -E "${filter}")
 if [[ -n "${OPENSHELL_E2E_NEXTEST_ARCHIVE:-}" ]]; then
-	nextest_args+=(--archive-file "${OPENSHELL_E2E_NEXTEST_ARCHIVE}" --workspace-remap "${ROOT}/e2e/rust")
+	nextest_args+=(--archive-file "${OPENSHELL_E2E_NEXTEST_ARCHIVE}" --workspace-remap "${ROOT}/tests/suites/odh")
 else
-	nextest_args+=(--manifest-path "${ROOT}/e2e/rust/Cargo.toml" --target-dir "${ROOT}/e2e/rust/target" --features e2e-odh)
+	nextest_args+=(--manifest-path "${ROOT}/tests/suites/odh/Cargo.toml" --target-dir "${ROOT}/tests/suites/odh/target")
 fi
 
 echo "==> Running ODH ${TIER}/${PHASE}: ${filter}"

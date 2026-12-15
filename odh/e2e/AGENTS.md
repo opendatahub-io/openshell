@@ -1,39 +1,51 @@
 # Agent Instructions — ODH Downstream E2E Tests
 
-Scope: this file governs `e2e/rust/tests/odh/`. It layers on top of the
-repository-root `AGENTS.md`. This file states the *rules* agents must follow;
-`README.md` in this directory holds the *mechanics* and is authoritative.
+Scope: this file governs the downstream ODH tier plan and runbook under
+`odh/e2e/`. It layers on top of the repository-root `AGENTS.md`. Rust tests
+and their phase runner live under `tests/suites/odh/` and `odh/scripts/`.
 
 ## Required reading
 
-Before adding or changing any test here, read `README.md` in this directory. It
-is the source of truth for:
+Before changing the ODH gate, read `README.md` in this directory and
+`tests/suites/odh/README.md`. The runbook is authoritative for deployment and
+environment setup; the suite README is authoritative for Rust test layout,
+filters, and standalone workspace commands. Together they describe:
 
-- the directory layout and how tiers map to test modules;
+- how the downstream tier plan maps to modules in `tests/suites/odh`;
 - `tiers.toml` (validated gateway modes and ordered tier phases);
 - how to run each `mise run e2e:odh:*` task and the single-test invocation;
 - the image-provenance check and its required env vars
   (`ALLOWED_IMAGE_REGISTRY_PREFIXES`, `NAMESPACE`, `RELEASE`);
 - the `KUBECONFIG` isolation gotcha for `mise` tasks;
 - the Konflux e2e image, its gateway lifecycle, and report artifacts;
-- rebase guidance for keeping this fork-only directory additive against
-  `NVIDIA/OpenShell`.
+- the ownership boundary between downstream gate plumbing and upstream-shared
+  files.
 
 Follow `README.md` for these; do not restate or duplicate its content here — if
 a rule and the README disagree, fix the drift rather than guessing.
 
-## Fork-only, rebase-safe
+## Downstream ownership and sync safety
 
-- Everything under `e2e/rust/tests/odh/` and `tasks/test-odh.toml` is fork-only
-  and must stay that way. Keep ODH test logic out of upstream source files.
-- Keep the upstream `e2e/rust/Cargo.toml` change limited to the appended
-  `e2e-odh` feature and `odh` `[[test]]` entry. The e2e image may also add
-  integration in `deploy/konflux/build-local.sh` and `.dockerignore`. Review these shared
-  files when syncing upstream. Keep the ODH nextest profile in this
-  directory's `nextest.toml`, loaded with `--tool-config-file`; do not modify
-  upstream `.config/nextest.toml`. Keep the ODH build overview in
-  `deploy/konflux/e2e-odh/README.md`. Never edit the root `AGENTS.md` for
-  ODH-specific rules — put them here instead.
+- The tier plan and runbook under `odh/e2e/`, Rust suite under
+  `tests/suites/odh/`, runner under `odh/scripts/`, `tasks/test-odh.toml`, and
+  ODH-specific Konflux files are downstream-owned. Keep ODH-specific logic
+  there, outside upstream's `e2e/` tree.
+- Keep ODH-specific tests and helpers in `tests/suites/odh/`; do not add
+  downstream registrations or gate logic to upstream-owned manifests or
+  `.config/nextest.toml`.
+- The generic managed-workspace tests remain upstream-owned in
+  `tests/suites/drivers/kubernetes/workspace-managed`. The ODH tier plan runs
+  that package through a separate archive runner in managed mode. Do not copy
+  or patch those tests in this repository.
+- Keep the ODH suite profile in `odh/e2e/nextest.toml`, loaded with
+  `--tool-config-file`. Keep the upstream workspace-managed runner profile in
+  `odh/e2e/workspace-managed-nextest.toml`; it must not depend on the shared
+  upstream profile or its old workspace paths. The phase runners and
+  image-reference helper live under `odh/scripts/`.
+  `deploy/konflux/build-local.sh` is downstream-owned: keep all Hermeto
+  prefetch inputs and archive workspace remaps aligned with
+  `deploy/docker/Dockerfile.konflux.e2e-odh`.
+- Never edit the root `AGENTS.md` for ODH-specific rules; put them here.
 
 ## Commit messages
 
@@ -47,13 +59,14 @@ a rule and the README disagree, fix the drift rather than guessing.
 
 ## Keep verification in the right layer
 
-- Implement test and verification logic as Rust tests in the tier modules
-  (`smoke/`, `tier1/`, `tier2/`, `tier3/`). Do not add bespoke bash runners to
-  carry verification logic.
+- Implement test and verification logic as Rust tests in the standalone suite
+  tier modules (`tests/suites/odh/smoke/`, `tier1/`, and `tier2/`). Do not add
+  bespoke bash runners to carry verification logic. Tier 3 currently runs
+  image provenance only; add a tier-specific test only when one exists.
 - Infrastructure contract tests for the plan resolver, deploy script, phase
   entrypoint, and report merger belong in `odh/scripts/tests/`.
 - Shelling out to `oc`/`kubectl` from a test is fine and already established
-  (see `smoke/image_provenance.rs`). Node-level checks such as
+  (see `tests/suites/odh/smoke/image_provenance.rs`). Node-level checks such as
   `oc debug node ... chroot /host ausearch` work the same from Rust — put them
   in a shared helper (see below), not a shell script.
 - Cluster/deployment setup (Helm values, in-cluster fixtures, proxies) is
@@ -63,25 +76,24 @@ a rule and the README disagree, fix the drift rather than guessing.
 
 ## Shared helpers
 
-- Fork-local shared test code lives in `e2e/rust/tests/odh/odh_harness/`,
-  declared with `mod odh_harness;` in `main.rs` and used as
+- ODH shared test code lives in `tests/suites/odh/odh_harness/`, declared with
+  `mod odh_harness;` in the standalone suite's `main.rs` and used as
   `crate::odh_harness::...` from any tier. All ODH tests compile into the single
   `odh` test binary, so a module is enough — no new crate or workspace change.
 - Put ODH-specific helpers here: the `oc` command builder (honoring
   `OPENSHELL_E2E_KUBE_CONTEXT_ACTIVE`), node discovery, `getenforce`, and the
   AVC-audit guard. Do not duplicate helpers across tier files.
-- Do not add ODH helpers to the upstream `e2e/rust/src/harness/`
-  (`openshell_e2e::harness`) library — that is an upstream file tree and editing
-  it breaks the fork-only, rebase-safe rule. Keep reusing it for generic,
-  non-ODH helpers such as `openshell_e2e::harness::sandbox::SandboxGuard`.
+- Do not add ODH helpers to upstream harness files — keep ODH-specific helpers
+  in the standalone suite and generic helpers in their upstream-owned package.
 - The name is `odh_harness` (not `harness`) so `use` statements never collide
   with the upstream `openshell_e2e::harness` module.
 
 ## Expose tests only through the existing tiered tasks
 
-- Add tests by creating a `.rs` file under the right tier and a `mod` line in
-  that tier's `mod.rs`, and map upstream binaries/filters in `tiers.toml`. Do
-  not add new one-off `mise` tasks for individual test lanes.
+- Add tests by creating a `.rs` file under the right tier in
+  `tests/suites/odh/` and a `mod` line in that tier's `mod.rs`; update the
+  selectors in `tiers.toml`. Do not add new one-off `mise` tasks for
+  individual test lanes.
 - The sole narrow exception is `e2e:odh:python`: it is the plan-backed,
   full upstream Python gateway-E2E suite, not an individual test lane. It
   must continue to use the same tier-plan resolver and shared entrypoint as
@@ -103,7 +115,7 @@ a rule and the README disagree, fix the drift rather than guessing.
   (e.g. `route.openshift.io` presence, `getenforce`) or gate on the documented
   env vars rather than creating a separate task.
 - Document any RBAC or cluster prerequisites (e.g. `oc debug node` host access)
-  in this directory's `README.md`.
+  in `odh/e2e/README.md`.
 
 ## Keep tests hermetic and self-cleaning
 

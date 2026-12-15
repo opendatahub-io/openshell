@@ -99,10 +99,10 @@ confirm_action() {
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-source "${REPO_ROOT}/e2e/support/gateway-common.sh"
+source "${REPO_ROOT}/odh/scripts/image-references.sh"
 CHART="${REPO_ROOT}/deploy/helm/openshell"
-PLAN_RESOLVER="${REPO_ROOT}/e2e/rust/tests/odh/tier_plan.py"
-TIERS_FILE="${REPO_ROOT}/e2e/rust/tests/odh/tiers.toml"
+PLAN_RESOLVER="${REPO_ROOT}/odh/e2e/tier_plan.py"
+TIERS_FILE="${REPO_ROOT}/odh/e2e/tiers.toml"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 OPEN_SHELL="${OPENSHELL_BIN:-openshell}"
 
@@ -199,7 +199,7 @@ SUPERVISOR_IMAGE="${SUPERVISOR_IMAGE:-${QNS}/odh-openshell-supervisor}"
 SANDBOX_IMAGE="${SANDBOX_IMAGE:-${QNS}/odh-openshell-sandbox}"
 needs_image_tag=0
 for image in "${GATEWAY_IMAGE}" "${SUPERVISOR_IMAGE}" "${SANDBOX_IMAGE}"; do
-	if ! e2e_image_reference_is_complete "${image}"; then needs_image_tag=1; fi
+	if ! odh_image_reference_is_complete "${image}"; then needs_image_tag=1; fi
 done
 if [[ "${needs_image_tag}" == 1 && -z "${IMAGE_TAG:-}" ]]; then
 	if ! branch="$(git -C "${REPO_ROOT}" symbolic-ref --quiet --short HEAD)"; then
@@ -214,7 +214,7 @@ fi
 # carry Helm map separators (',' or '=') that could inject additional values.
 validate_image_reference() {
 	local name="$1" image="$2" repository tag digest
-	repository="$(e2e_image_reference_repository "${image}")"
+	repository="$(odh_image_reference_repository "${image}")"
 	[[ "${repository}" =~ ^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)+$ ]] ||
 		fail "${name} must be a lowercase registry/repository reference without Helm separators"
 	# An absent tag is valid (digest-pinned or registry default), but a tag
@@ -224,7 +224,7 @@ validate_image_reference() {
 	last_component="${last_component##*/}"
 	if [[ "${last_component}" == *:* ]]; then
 		# Extract the tag from the last path component before any digest,
-		# not from e2e_image_reference_tag: that helper intentionally
+		# not from odh_image_reference_tag: that helper intentionally
 		# returns an empty string for references that carry a digest,
 		# which would reject the valid repo:tag@sha256:… form.
 		tag="${last_component##*:}"
@@ -235,15 +235,15 @@ validate_image_reference() {
 	# empty digest would silently drop the pin and deploy an unpinned,
 	# mutable reference.
 	if [[ "${image}" == *@* ]]; then
-		digest="$(e2e_image_reference_digest "${image}")"
+		digest="$(odh_image_reference_digest "${image}")"
 		[[ "${digest}" =~ ^sha256:[a-f0-9]{64}$ ]] ||
 			fail "${name} must carry a valid sha256 digest without Helm separators"
 	fi
 }
 
-GATEWAY_IMAGE_REF="$(e2e_resolve_image_reference "${GATEWAY_IMAGE}" "${IMAGE_TAG:-}")"
-SUPERVISOR_IMAGE_REF="$(e2e_resolve_image_reference "${SUPERVISOR_IMAGE}" "${IMAGE_TAG:-}")"
-SANDBOX_IMAGE_REF="$(e2e_resolve_image_reference "${SANDBOX_IMAGE}" "${IMAGE_TAG:-}")"
+GATEWAY_IMAGE_REF="$(odh_resolve_image_reference "${GATEWAY_IMAGE}" "${IMAGE_TAG:-}")"
+SUPERVISOR_IMAGE_REF="$(odh_resolve_image_reference "${SUPERVISOR_IMAGE}" "${IMAGE_TAG:-}")"
+SANDBOX_IMAGE_REF="$(odh_resolve_image_reference "${SANDBOX_IMAGE}" "${IMAGE_TAG:-}")"
 
 # Validate the resolved references: an operator-supplied IMAGE_TAG joins the
 # reference during resolution, and every component reaches Helm through
@@ -264,12 +264,12 @@ apply_image_digest() {
 	fi
 	[[ "${digest}" =~ ^sha256:[a-f0-9]{64}$ ]] ||
 		fail "${digest_var} must be a lowercase sha256 digest (sha256:<64 hex digits>)"
-	if e2e_image_reference_has_digest "${ref}"; then
+	if odh_image_reference_has_digest "${ref}"; then
 		[[ "${ref}" == *"@${digest}" ]] ||
 			fail "${digest_var} conflicts with the digest already present in ${ref_var}: ${ref}"
 		return 0
 	fi
-	printf -v "${ref_var}" '%s@%s' "$(e2e_image_reference_repository "${ref}")" "${digest}"
+	printf -v "${ref_var}" '%s@%s' "$(odh_image_reference_repository "${ref}")" "${digest}"
 }
 
 apply_image_digest GATEWAY_IMAGE_DIGEST GATEWAY_IMAGE_REF
@@ -285,21 +285,21 @@ if [[ -n "${WORKLOAD_IMAGE:-}" ]]; then
 	# reference is already complete: the same input with a conflicting
 	# digest fails loudly in apply_image_digest below.
 	if [[ -n "${WORKLOAD_IMAGE_TAG:-}" ]] &&
-		{ [[ -n "$(e2e_image_reference_tag "${WORKLOAD_IMAGE}")" ]] ||
-			e2e_image_reference_has_digest "${WORKLOAD_IMAGE}"; }; then
+		{ [[ -n "$(odh_image_reference_tag "${WORKLOAD_IMAGE}")" ]] ||
+			odh_image_reference_has_digest "${WORKLOAD_IMAGE}"; }; then
 		fail "WORKLOAD_IMAGE_TAG conflicts with the complete reference ${WORKLOAD_IMAGE}"
 	fi
 	WORKLOAD_IMAGE_TAG="${WORKLOAD_IMAGE_TAG:-latest}"
 	[[ "${WORKLOAD_IMAGE_TAG}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] ||
 		fail "WORKLOAD_IMAGE_TAG must be a valid image tag without Helm separators"
-	WORKLOAD_IMAGE_REF="$(e2e_resolve_image_reference "${WORKLOAD_IMAGE}" "${WORKLOAD_IMAGE_TAG}")"
+	WORKLOAD_IMAGE_REF="$(odh_resolve_image_reference "${WORKLOAD_IMAGE}" "${WORKLOAD_IMAGE_TAG}")"
 	apply_image_digest WORKLOAD_IMAGE_DIGEST WORKLOAD_IMAGE_REF
 elif [[ -n "${WORKLOAD_IMAGE_TAG:-}" || -n "${WORKLOAD_IMAGE_DIGEST:-}" ]]; then
 	fail "WORKLOAD_IMAGE is required when setting WORKLOAD_IMAGE_TAG or WORKLOAD_IMAGE_DIGEST"
 fi
 
 for image_ref in "${GATEWAY_IMAGE_REF}" "${SUPERVISOR_IMAGE_REF}" "${SANDBOX_IMAGE_REF}" ${WORKLOAD_IMAGE_REF:+"${WORKLOAD_IMAGE_REF}"}; do
-	[[ -n "$(e2e_image_reference_registry "${image_ref}")" ]] ||
+	[[ -n "$(odh_image_reference_registry "${image_ref}")" ]] ||
 		fail "image reference must include a registry: ${image_ref}"
 done
 
@@ -396,10 +396,10 @@ image_helm_args=()
 append_image_helm_args() {
 	local component="$1" image_ref="$2" value
 	for value in \
-		"registry=$(e2e_image_reference_registry "${image_ref}")" \
-		"repository=$(e2e_image_reference_repository_path "${image_ref}")" \
-		"tag=$(e2e_image_reference_tag "${image_ref}")" \
-		"digest=$(e2e_image_reference_digest "${image_ref}")"; do
+		"registry=$(odh_image_reference_registry "${image_ref}")" \
+		"repository=$(odh_image_reference_repository_path "${image_ref}")" \
+		"tag=$(odh_image_reference_tag "${image_ref}")" \
+		"digest=$(odh_image_reference_digest "${image_ref}")"; do
 		image_helm_args+=(--set-string "${component}.image.${value}")
 	done
 }
@@ -412,9 +412,9 @@ append_image_helm_args() {
 append_workload_helm_args() {
 	local image_ref="$1" value
 	for value in \
-		"repository=$(e2e_image_reference_repository "${image_ref}")" \
-		"tag=$(e2e_image_reference_tag "${image_ref}")" \
-		"digest=$(e2e_image_reference_digest "${image_ref}")"; do
+		"repository=$(odh_image_reference_repository "${image_ref}")" \
+		"tag=$(odh_image_reference_tag "${image_ref}")" \
+		"digest=$(odh_image_reference_digest "${image_ref}")"; do
 		image_helm_args+=(--set-string "sandbox.image.${value}")
 	done
 }

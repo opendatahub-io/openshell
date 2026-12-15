@@ -25,17 +25,6 @@ e2e = []
 # when it has resolved an IP.
 e2e-host-gateway = ["e2e"]
 e2e-kubernetes = ["e2e"]
-# opendatahub-io fork: downstream-only ODH/RHOAI e2e tests (see
-# e2e/rust/tests/odh/ and TESTING-odh.md). Inherits e2e-kubernetes so
-# upstream harness improvements propagate automatically.
-e2e-odh = ["e2e-kubernetes"]
-
-# opendatahub-io fork: downstream-only ODH/RHOAI e2e tests (see
-# e2e/rust/tests/odh/ and TESTING-odh.md).
-[[test]]
-name = "odh"
-path = "tests/odh/main.rs"
-required-features = ["e2e-odh"]
 
 [dependencies]
 openshell-crypto = { path = "../../crates/openshell-crypto" }

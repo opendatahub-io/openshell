@@ -38,28 +38,86 @@ PLATFORM="${PLATFORM:-${DEFAULT_PLATFORM}}"
 
 CLEANUP_PATHS=()
 RESTORE_FILES=()
+CLEANUP_CARGO_CONFIGS=()
 CONFIG_BACKUP_DIR="$(mktemp -d)"
 cp -p "${REPO_ROOT}/.cargo/config.toml" "${CONFIG_BACKUP_DIR}/root-config.toml"
-if [[ -f "${REPO_ROOT}/e2e/rust/.cargo/config.toml" ]]; then
-    cp -p "${REPO_ROOT}/e2e/rust/.cargo/config.toml" "${CONFIG_BACKUP_DIR}/e2e-config.toml"
-fi
-cleanup() {
-    local i
-    for ((i = 0; i < ${#RESTORE_FILES[@]}; i += 2)); do
-        cp -p "${RESTORE_FILES[i]}" "${RESTORE_FILES[i+1]}"
-    done
-    cp -p "${CONFIG_BACKUP_DIR}/root-config.toml" "${REPO_ROOT}/.cargo/config.toml"
-    if [[ -f "${CONFIG_BACKUP_DIR}/e2e-config.toml" ]]; then
-        cp -p "${CONFIG_BACKUP_DIR}/e2e-config.toml" "${REPO_ROOT}/e2e/rust/.cargo/config.toml"
+
+backup_cargo_config() {
+    local config_path="$1" backup_name="$2"
+    if [[ -f "${config_path}" ]]; then
+        local backup_path="${CONFIG_BACKUP_DIR}/${backup_name}"
+        cp -p "${config_path}" "${backup_path}"
+        RESTORE_FILES+=("${backup_path}" "${config_path}")
     else
-        rm -f "${REPO_ROOT}/e2e/rust/.cargo/config.toml"
-        rmdir "${REPO_ROOT}/e2e/rust/.cargo" 2>/dev/null || true
+        CLEANUP_CARGO_CONFIGS+=("${config_path}")
     fi
-    rm -rf "${REPO_ROOT}/deploy/konflux/cargo-auditable/.cargo"
-    for p in "${CLEANUP_PATHS[@]}"; do
-        rm -rf "$p"
+}
+
+cleanup() {
+    local original_status=$?
+    local cleanup_status=0
+    local restore_failed=0
+    local i config_path p preserve
+    trap - EXIT
+    set +e
+
+    for config_path in "${CLEANUP_CARGO_CONFIGS[@]}"; do
+        if ! rm -f "${config_path}"; then
+            echo "ERROR: failed to remove temporary Cargo config ${config_path}" >&2
+            cleanup_status=1
+        fi
+        rmdir "$(dirname "${config_path}")" 2>/dev/null || true
     done
-    rm -rf "${CONFIG_BACKUP_DIR}"
+    for ((i = 0; i < ${#RESTORE_FILES[@]}; i += 2)); do
+        if ! mkdir -p "$(dirname "${RESTORE_FILES[i+1]}")"; then
+            echo "ERROR: failed to prepare restore path ${RESTORE_FILES[i+1]}" >&2
+            cleanup_status=1
+            restore_failed=1
+            continue
+        fi
+        if ! cp -p "${RESTORE_FILES[i]}" "${RESTORE_FILES[i+1]}"; then
+            echo "ERROR: failed to restore ${RESTORE_FILES[i+1]}" >&2
+            cleanup_status=1
+            restore_failed=1
+        fi
+    done
+    if ! cp -p "${CONFIG_BACKUP_DIR}/root-config.toml" "${REPO_ROOT}/.cargo/config.toml"; then
+        echo "ERROR: failed to restore the root Cargo config" >&2
+        cleanup_status=1
+        restore_failed=1
+    fi
+    if ! rm -rf "${REPO_ROOT}/deploy/konflux/cargo-auditable/.cargo"; then
+        echo "ERROR: failed to remove the temporary cargo-auditable Cargo config" >&2
+        cleanup_status=1
+    fi
+    for p in "${CLEANUP_PATHS[@]}"; do
+        preserve=0
+        if (( restore_failed )); then
+            for ((i = 0; i < ${#RESTORE_FILES[@]}; i += 2)); do
+                if [[ "${RESTORE_FILES[i]}" == "${p}/"* ]]; then
+                    preserve=1
+                    break
+                fi
+            done
+        fi
+        if (( preserve )); then
+            echo "WARNING: keeping restore backup directory ${p}" >&2
+        elif ! rm -rf "$p"; then
+            echo "ERROR: failed to remove temporary path ${p}" >&2
+            cleanup_status=1
+        fi
+    done
+    if (( restore_failed )); then
+        echo "WARNING: keeping Cargo config backups at ${CONFIG_BACKUP_DIR}" >&2
+    elif ! rm -rf "${CONFIG_BACKUP_DIR}"; then
+        echo "ERROR: failed to remove Cargo config backup directory ${CONFIG_BACKUP_DIR}" >&2
+        cleanup_status=1
+    fi
+
+    if (( original_status != 0 )); then
+        exit "${original_status}"
+    fi
+    exit "${cleanup_status}"
 }
 trap cleanup EXIT
 
@@ -98,9 +156,12 @@ build_image() {
             image_name="odh-openshell-e2e"
             dockerfile="deploy/docker/Dockerfile.konflux.e2e-odh"
             konfig_dir="deploy/konflux/e2e-odh"
+            backup_cargo_config \
+                "${REPO_ROOT}/tests/suites/odh/.cargo/config.toml" \
+                "odh-config.toml"
             prefetch_input="[
             {\"path\": \".\", \"type\": \"cargo\"},
-            {\"path\": \"e2e/rust\", \"type\": \"cargo\"},
+            {\"path\": \"tests/suites/odh\", \"type\": \"cargo\"},
             {\"path\": \"odh\", \"type\": \"pip\", \"requirements_files\": [\"requirements.txt\"], \"binary\": {\"packages\": \":all:\", \"arch\": \"x86_64,aarch64\", \"os\": \"linux\", \"py_version\": 311, \"py_impl\": \"cp\"}},
             {\"path\": \"${konfig_dir}\", \"type\": \"rpm\"},
             {\"path\": \"${konfig_dir}\", \"type\": \"generic\", \"lockfile\": \"generic-fetcher.yaml\"}
@@ -218,10 +279,15 @@ build_image() {
         podman run --rm --platform "${PLATFORM}" --entrypoint openshell "${image_name}" --version
         podman run --rm --platform "${PLATFORM}" --entrypoint cargo-nextest "${image_name}" \
             nextest list --archive-file /opt/openshell/e2e-odh.tar.zst \
-            --workspace-remap /home/odh/openshell-e2e-odh/e2e/rust \
+            --workspace-remap /home/odh/openshell-e2e-odh/tests/suites/odh \
             --config-file /home/odh/openshell-e2e-odh/.config/nextest.toml \
-            --tool-config-file odh:/home/odh/openshell-e2e-odh/e2e/rust/tests/odh/nextest.toml \
+            --tool-config-file odh:/home/odh/openshell-e2e-odh/odh/e2e/nextest.toml \
             --profile e2e-odh --message-format json > /dev/null
+        podman run --rm --platform "${PLATFORM}" --entrypoint cargo-nextest "${image_name}" \
+            nextest list --archive-file /opt/openshell/workspace-managed.tar.zst \
+            --workspace-remap /home/odh/openshell-e2e-odh/tests/suites/drivers/kubernetes \
+            --config-file /home/odh/openshell-e2e-odh/odh/e2e/workspace-managed-nextest.toml \
+            --profile e2e-odh-workspace-managed --message-format json > /dev/null
     else
         podman run --rm --platform "${PLATFORM}" "openshell-${component}-konflux" --help 2>&1 | sed -n 1,3p
     fi

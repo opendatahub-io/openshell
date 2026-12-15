@@ -158,6 +158,11 @@ printf 'phase|%s\n' "$*" >> "${FAKE_OC_WORK_DIR}/calls"
 printf '<testsuite name="fake"><testcase classname="fake" name="%s"/></testsuite>\n' "$2" > "$3"
 exit "${FAKE_PHASE_STATUS:-0}"
 FAKEPHASE
+	cat > "${WORK_DIR}/bin/workspace-managed" <<'FAKEWORKSPACE'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '<testsuite name="fake-workspace-managed"><testcase classname="fake" name="managed"/></testsuite>\n' > "$1"
+FAKEWORKSPACE
 	cat > "${WORK_DIR}/bin/python-e2e" <<'FAKEPYTHON'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -196,6 +201,7 @@ FAKESLEEP
 	export OPENSHELL_BIN="${WORK_DIR}/bin/openshell"
 	export OPENSHELL_E2E_DEPLOY_SCRIPT="${WORK_DIR}/bin/deploy"
 	export OPENSHELL_E2E_PHASE_RUNNER="${WORK_DIR}/bin/phase"
+	export OPENSHELL_E2E_WORKSPACE_MANAGED_RUNNER="${WORK_DIR}/bin/workspace-managed"
 	export OPENSHELL_E2E_PYTHON="${WORK_DIR}/bin/python-e2e"
 }
 

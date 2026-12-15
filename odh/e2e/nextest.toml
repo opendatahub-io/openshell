@@ -11,9 +11,9 @@ final-status-level = "fail"
 failure-output = "immediate-final"
 slow-timeout = { period = "60s", terminate-after = 5 }
 
-# Relative to the profile store dir (`e2e/rust/target/nextest/e2e-odh/`).
+# Relative to the profile store dir (`tests/suites/odh/target/nextest/e2e-odh/`).
 [profile.e2e-odh.junit]
-path = "../../../../../results/e2e-odh.xml"
+path = "../../../../../../results/e2e-odh.xml"
 
 # serial_test's in-process locks do not span nextest's test processes.
 # Match names so this config also works without these test binaries.

@@ -12,18 +12,16 @@ expected_helm_values = { gatewayConfig = { "openshell.gateway.auth" = { allow_un
 description = "Component-level critical tests (5 min target)"
 # The standalone smoke binary was removed in favor of the portable CLI
 # conformance scenario. The ODH smoke filter covers this tier's own scenarios.
-upstream_tests = []
 odh_filter = "smoke::"
 
 [tier1]
 description = "High-priority tests excluding Smoke (15 min target)"
-upstream_tests = []
 odh_filter = "tier1::"
 
 [tier2]
 description = "Medium/low priority positive tests"
-# Workspace lifecycle coverage moved to the testkit conformance suite.
-upstream_tests = []
+# ODH-owned Rust coverage runs from tests/suites/odh. Upstream workspace
+# lifecycle tests remain owned by their upstream suite.
 odh_filter = "tier2::"
 excluded_odh_filters = ["tier2::managed_identity::"]
 # The Python gateway suite rides tier2's shared deployment: the DevTestOps
@@ -32,15 +30,18 @@ excluded_odh_filters = ["tier2::managed_identity::"]
 runners = ["nextest", "python"]
 
 [tier2.managed]
-description = "Managed-workspace ODH identity tests"
-# workspace_namespace_managed left e2e/rust with the upstream suite move.
-upstream_tests = []
+description = "Managed-workspace ODH qualification"
+# Keep the ODH managed-identity scenarios and the upstream Kubernetes
+# workspace lifecycle suite on the managed-mode deployment. The managed chart
+# grants Secret reads only for named source Secrets, so the upstream assertion
+# managed_gateway_cannot_read_or_modify_workspace_secrets is excluded by the
+# runner until its expectation matches that RBAC contract.
 odh_filter = "tier2::managed_identity::"
+runners = ["nextest", "workspace-managed"]
 
 [tier3]
-description = "Negative and destructive tests"
-upstream_tests = []
-odh_filter = "tier3::"
+description = "Reserved for negative and destructive tests; currently image provenance only"
+include_image_provenance = true
 
 [python]
 description = "Supported upstream Python gateway E2E on OpenShift"

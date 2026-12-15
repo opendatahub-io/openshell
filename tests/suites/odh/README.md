@@ -1,10 +1,10 @@
 # ODH Rust qualification suite
 
 This standalone suite runs against an existing OpenShift gateway. See the
-[gate runbook](../../../e2e/rust/tests/odh/README.md) for the current deployment
-and teardown workflow. Run this suite manually against an existing gateway.
-The default ODH gates continue to run the legacy suite until the gate migration
-follow-up.
+[gate runbook](../../../odh/e2e/README.md) for the current deployment and
+teardown workflow. ODH tier gates build and run this suite from its own Cargo
+workspace. The legacy ODH target registration in `e2e/rust` has been retired;
+the next upstream sync is expected to remove its old manifest and source tree.
 
 List all standalone tests from the repository root.
 
