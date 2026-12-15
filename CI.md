@@ -13,7 +13,7 @@ workflow families:
 
 | Testing responsibility | Current CI implementation |
 |---|---|
-| Static, build, unit, component, and SDK checks | `Branch Checks` across Linux x86_64 and Linux ARM64, with macOS ARM64 Rust checks in the merge queue and on manual runs |
+| Static, build, unit, component, and SDK checks | `Branch Checks` across Linux x86_64 and Linux ARM64, with macOS ARM64 Rust checks only on manual runs |
 | Runtime and cross-component validation | Label-selected `Branch E2E Checks` for Kubernetes and the tmachine suites. The Docker, Podman and VM lanes live in `ai-openshell/desktop` |
 | Nix and `tmachine` validation | Release Dev builds exact-revision artifacts and test archives, then runs the suites in disposable guests |
 | Windows compatibility | Opt-in Windows MSVC x64 and ARM64 jobs; main and manual runs also build release binaries |
@@ -742,13 +742,13 @@ its own stable result status.
 
 Merge-group runs use the `merge_group` event. The event is distinct from `pull_request` and `push`, and GitHub will not report required checks for queued PRs unless the workflows include it. In this repository:
 
-- `Branch Checks` runs the standard non-E2E gates on the merge-group SHA, including macOS Rust checks. The `OpenShell / Branch Checks` status follows the workflow conclusion, so a macOS failure blocks the merge.
+- `Branch Checks` runs the standard non-E2E gates on the merge-group SHA. It skips the macOS Rust checks, so merge groups never wait for macOS runners.
 - `Branch E2E Checks` does not run for merge groups. E2E suites remain opt-in on PRs. `Required CI Gates` publishes successful not-applicable statuses for both E2E contexts on merge-group events and subsequent merge-group workflow completions.
 - `Helm Lint` runs for merge groups without the PR diff optimization, because the merge-group branch is the final integration state.
 - `Trivy Changes` compares the merge-group configuration with its base and rejects new High or Critical findings.
 - `Required CI Gates` posts the same `OpenShell / ...` statuses to the merge-group SHA.
 
-For macOS-specific changes, manually dispatch `Branch Checks` on the PR branch for feedback before queueing.
+CI runs macOS Rust checks only when someone dispatches `Branch Checks` manually. For macOS-specific changes, dispatch it on the PR branch before queueing.
 
 Maintainers should add ready PRs to the queue rather than pressing a direct merge button. GitHub removes a PR from the queue if the merge-group checks fail or time out.
 
@@ -756,7 +756,7 @@ Maintainers should add ready PRs to the queue rather than pressing a direct merg
 
 | File | Role |
 |---|---|
-| `.github/workflows/branch-checks.yml` | Required non-E2E checks. Rust build modes, lint, and tests run in parallel on Linux and share one Apple silicon macOS job on `merge_group` and `workflow_dispatch`. Rust workspace lint and tests use `--features experimental`. |
+| `.github/workflows/branch-checks.yml` | Required non-E2E checks. Rust build modes, lint, and tests run in parallel on Linux and share one Apple silicon macOS job on `workflow_dispatch` only. Rust workspace lint and tests use `--features experimental`. |
 | `.github/workflows/branch-e2e.yml` | Standard, Kubernetes credential-driver, and continuity E2E. PRs use the `test:e2e` label; merge groups do not run E2E. Jobs load the images this run builds from workflow artifacts, so fork PRs need no registry write access. |
 | `.github/workflows/build-binaries-{linux,macos}.yml` | Per-platform binary builds. Branch E2E uses the Linux workflows; release workflows use both platforms. Its build steps stay inline rather than in a local action because release builds check out the release tag, which may predate the action. `experimental: true` selects `--features experimental` for the gateway and supervisor; Release Dev and branch E2E enable it, while prerelease and stable builds use the default of `false`. |
 | `.github/workflows/build-images.yml` | Builds multi-platform images and uploads them as OCI archives plus per-platform Docker archives for E2E. Release callers also push them; Branch E2E Checks does not. |

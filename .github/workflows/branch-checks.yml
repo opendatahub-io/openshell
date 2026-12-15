@@ -319,9 +319,10 @@ jobs:
             system: x86_64-linux
           - runner: openshell-hosted-arm64-16
             system: aarch64-linux
-        # Add the consolidated macOS row only in the merge queue or on manual dispatch.
+        # Add the consolidated macOS row only on manual dispatch, so merge groups
+        # never wait for scarce macOS runners.
         include: >-
-          ${{ fromJSON((github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch')
+          ${{ fromJSON(github.event_name == 'workflow_dispatch'
             && '[{
               "platform": {"runner":"macos-15-xlarge","system":"aarch64-darwin"},
               "suite": {"label":"checks","checks":["build_modes","lint","test"]},
