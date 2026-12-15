@@ -265,6 +265,9 @@ pub struct GatewayFileSection {
     /// Tuning of the shared supervisor pool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supervisor_pool: Option<SupervisorPoolConfig>,
+    /// Idle session rebalancing and graceful gateway shutdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supervisor_sessions: Option<crate::supervisor_drain::SupervisorSessionsConfig>,
 
     // ── Disallowed-in-file fields ────────────────────────────────────────
     //
@@ -1743,6 +1746,20 @@ fn validate_loaded(file: ConfigFile) -> Result<ConfigFile, ConfigFileError> {
 /// Per-field rules. [`validate_loaded`] adds the rules that relate fields, such
 /// as resolving a driver's isolation backend against registrations.
 fn validate_shape(file: &ConfigFile) -> Result<(), ConfigFileError> {
+    if let Some(sessions) = file.openshell.gateway.supervisor_sessions {
+        if !(1..=3600).contains(&sessions.rebalance_interval_secs) {
+            return Err(ConfigFileError::InvalidValue {
+                field: "openshell.gateway.supervisor_sessions.rebalance_interval_secs",
+                message: "must be between 1 and 3600 seconds",
+            });
+        }
+        if sessions.drain_timeout_secs > 3600 {
+            return Err(ConfigFileError::InvalidValue {
+                field: "openshell.gateway.supervisor_sessions.drain_timeout_secs",
+                message: "must be between 0 and 3600 seconds",
+            });
+        }
+    }
     if file.openshell.gateway.database_url.is_some() {
         return Err(ConfigFileError::SecretInFile {
             field: "database_url",
@@ -3773,6 +3790,32 @@ database_lock_max_connections = 0
                 matches!(pool(unknown), Err(ConfigFileError::Parse { .. })),
                 "{unknown}"
             );
+        }
+    }
+
+    #[test]
+    fn supervisor_session_tuning_has_defaults_and_bounded_deadlines() {
+        let tmp = write_tmp(
+            "[openshell.gateway.supervisor_sessions]\nrebalance_enabled = false\ndrain_timeout_secs = 0",
+        );
+        let config = load(tmp.path())
+            .unwrap()
+            .openshell
+            .gateway
+            .supervisor_sessions
+            .unwrap();
+        assert!(!config.rebalance_enabled);
+        assert_eq!(config.rebalance_interval_secs, 10);
+        assert_eq!(config.drain_timeout_secs, 0);
+        for invalid in [
+            "rebalance_interval_secs = 0",
+            "rebalance_interval_secs = 3601",
+            "drain_timeout_secs = 3601",
+        ] {
+            let tmp = write_tmp(&format!(
+                "[openshell.gateway.supervisor_sessions]\n{invalid}"
+            ));
+            assert!(load(tmp.path()).is_err(), "{invalid}");
         }
     }
 

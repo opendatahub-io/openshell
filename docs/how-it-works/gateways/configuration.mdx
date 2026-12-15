@@ -910,6 +910,34 @@ On Postgres, each replica opens both pools, so plan for `(database_max_connectio
 
 On SQLite, writers are serialized regardless of pool size, so a larger ceiling buys read concurrency only. A gateway that needs more write throughput wants an external Postgres database (`server.externalDbSecret`), not a larger SQLite pool.
 
+## Supervisor Session Transfers
+
+Idle session rebalancing is enabled by default. Omit
+`[openshell.gateway.supervisor_sessions]` to use these defaults for rebalancing
+and relay draining during planned gateway shutdown:
+
+```toml
+[openshell.gateway.supervisor_sessions]
+rebalance_enabled = true
+rebalance_interval_secs = 10
+drain_timeout_secs = 30
+```
+
+`rebalance_interval_secs` accepts 1–3600 seconds and controls membership
+stabilization and the minimum interval between idle transfers per gateway.
+Shared hosts move as a group, weighted by assigned sandbox count. Busy sessions
+wait for their relays and configuration exchanges to finish. Set
+`rebalance_enabled = false` to retain established placement during scale-out;
+shutdown redirects still run.
+
+`drain_timeout_secs` accepts 0–3600 seconds. It bounds the wait for existing
+relays after control-session shutdown; zero skips that wait. Streams that remain
+open at the deadline must reconnect. The Helm chart omits this table by default;
+set `gatewayConfig."openshell.gateway.supervisor_sessions"` to override the
+binary's defaults. Keep
+`podLifecycle.terminationGracePeriodSeconds` longer than the drain deadline plus
+ownership cleanup. See [gateway rollouts](../../kubernetes/high-availability.mdx#failure-and-rollout-behavior).
+
 ## Shared Supervisor Pool
 
 `[openshell.gateway.supervisor_pool]` tunes the shared supervisor pool used with the Kubernetes driver's `supervisor_topology = "gateway"` or `"node"`. The Helm chart renders this table from `supervisor.*` values and rejects a hand-written one.

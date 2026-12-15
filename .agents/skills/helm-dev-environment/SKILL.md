@@ -57,6 +57,33 @@ Override with env vars before running `helm:k3s:create`:
   `mcr.microsoft.com/dotnet/aspire-dashboard:latest`)
 - `HELM_K3S_COLLECTOR_HEALTH_TIMEOUT` (default: `120` seconds)
 
+### Gateway rollout validation
+
+Gateway Deployments default to `workload.rollout.maxSurge: 1`,
+`maxUnavailable: 0`, and `minReadySeconds: 10`; each is configurable. StatefulSets
+retain their controller's replacement behavior. Use external PostgreSQL and a
+Deployment to test surge rollouts. Keep spare pod and database connection capacity.
+The default pod termination grace is 60 seconds, including ownership cleanup
+and a 30-second relay drain. Configure transfer pacing and the relay deadline
+through `gatewayConfig."openshell.gateway.supervisor_sessions"`.
+
+Validate scale-out with an established idle fleet and compare per-pod
+`openshell_server_supervisor_sessions` and `openshell_server_supervisor_hosts`;
+API reachability through peer relay alone does not prove redistribution. Keep
+an exec stream open through a rollout and verify its output and workload PID
+survive while the replacement gateway becomes ready and takes ownership.
+Long-lived streams may disconnect when the drain deadline expires.
+
+`mise run e2e:kubernetes:gateway-session-migration` creates twelve sandboxes on
+four shared hosts, scales gateways from one to two to three, and verifies that
+each gateway receives established sessions. It rolls the gateway Deployment
+with active local and peer relays, checks that terminating gateways wait for
+those streams, and verifies unchanged workload PIDs and data-plane Pod UIDs.
+The wrapper owns its release and uses an external PostgreSQL fixture. The
+assertions run through nextest and `#[testkit::test]` in
+`tests/suites/features/gateway-session-migration`; the same package runs in
+the E2E matrix with the `k3s-session-migration` tmachine installer.
+
 ### Gateway metrics
 
 The chart enables its dedicated Prometheus endpoint by default. Set

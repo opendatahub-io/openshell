@@ -25,6 +25,21 @@ The gateway-facing token keeps its ordinary logical identity claims, with a new
 lineage that revokes the proposed launch's token. A fresh start clears the prepared
 identity and resumes the ordinary session derivation.
 
+## Gateway session transfers
+
+`supervisor_spread` uses durable member placement and capacity charges to pace
+idle shared-host transfers after gateway membership stabilizes. Hosts keep their
+physical supervisor and sandbox ownership terms. Dedicated sessions instead
+follow the gateway ring. Both paths use the session registry's idle handoff
+barrier, which fences relay/configuration admission before queuing redirects.
+Session cleanup retains the old owner record while the replacement publishes.
+
+`supervisor_drain` tracks relay setup and both transport halves with one shared
+lease, including relays opened through another gateway. Moving a control session
+does not cancel those transports. Gateway shutdown closes ownership admission,
+leaves placement, hands off control sessions, then waits for relay leases within
+the configured deadline before ending the runtime.
+
 ## Shared supervisor pool
 
 The `SharedSupervision` the gateway hands a compute driver that asks for it

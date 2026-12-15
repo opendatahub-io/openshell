@@ -859,6 +859,28 @@ impl SupervisorHostController {
         pool.loaded.then(|| pool.view.clone())
     }
 
+    /// Sandbox sessions that must be idle to hand off this member's gateway.
+    /// Missing assignment material means reconciliation has not loaded the
+    /// complete member yet. Prepared routes have no sandbox control session.
+    #[must_use]
+    pub fn member_sandboxes(&self, member_id: &str) -> Option<Vec<String>> {
+        let pool = lock(&self.inner.pool);
+        if !pool.loaded {
+            return None;
+        }
+        let mut sandbox_ids = Vec::new();
+        for (route, owner) in &pool.view.owners {
+            if owner.member_id != member_id {
+                continue;
+            }
+            let assignment = pool.view.assignments.get(route)?;
+            if !assignment.prepared {
+                sandbox_ids.push(assignment.sandbox_id.clone());
+            }
+        }
+        Some(sandbox_ids)
+    }
+
     /// Pool members whose streams this gateway serves, for its durable
     /// membership records.
     #[must_use]

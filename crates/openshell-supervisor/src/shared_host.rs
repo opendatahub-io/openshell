@@ -1408,7 +1408,10 @@ async fn attach_with(
                     hops = 0;
                 }
                 hops += 1;
-                stay = false;
+                // An established gateway has selected a handoff destination
+                // using fleet load. Do not let the target's older placement
+                // snapshot bounce us elsewhere and move child sessions twice.
+                stay = accepted;
                 redial = Some(peer_endpoint);
                 continue;
             }
@@ -2933,7 +2936,7 @@ mod tests {
         let mut third = streams.recv().await.unwrap();
         assert_eq!(third.endpoint.as_deref(), Some("https://gw-c:8443"));
         assert_eq!(third.at, handed_off);
-        assert!(accepts_redirect(third.outbound.recv().await));
+        assert!(!accepts_redirect(third.outbound.recv().await));
     }
 
     /// A replica that keeps writing but stops reading fills the host's

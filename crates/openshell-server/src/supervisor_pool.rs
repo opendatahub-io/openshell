@@ -2638,6 +2638,12 @@ impl SupervisorPool {
         self.confirm_absences(&mut owners, &mut desired, &withdrawals)
             .await?;
         let mut charges = charges_of(&self.capacities().await?);
+        self.spread.observe_load(
+            charges
+                .iter()
+                .map(|(member, routes)| (member.clone(), routes.len()))
+                .collect(),
+        );
         let stopping = self.controller.stopping_routes();
         self.forget_owned(&desired, &owners);
         // Routes whose granted owner's process is not confirmed live: its

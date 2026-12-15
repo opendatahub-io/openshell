@@ -1242,6 +1242,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "gateway-session-migration"
+version = "0.0.0"
+dependencies = [
+ "http",
+ "kube-support",
+ "openshell-testkit",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2189,6 +2200,20 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "kube-support"
+version = "0.0.0"
+dependencies = [
+ "http",
+ "k8s-openapi",
+ "kube",
+ "openshell-crypto",
+ "openshell-testkit",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

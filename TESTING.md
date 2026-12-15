@@ -688,6 +688,12 @@ nix run .#openshell-test-runner -- run \
   --family features --package oci-image
 ```
 
+The `gateway-session-migration` feature suite uses testkit and nextest to
+validate gateway scale-out and draining active relays during a rollout. Its
+exclusive `k3s-session-migration` installer provides PostgreSQL, one gateway,
+and four shared supervisors. Run the same suite against a local Helm fixture
+with `mise run e2e:kubernetes:gateway-session-migration`.
+
 The `host-gateway` feature suite (`tests/suites/features/host-gateway`) checks
 that a sandbox from the Python test image reaches a server the test runs on the
 host through `host.openshell.internal`. CI runs it on the `k3s` and `k3s-ha`

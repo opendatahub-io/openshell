@@ -263,6 +263,11 @@ connected gateway; interactive shells skip the wait. Each lane uploads its
 JUnit report, nextest log and, after a failure, the guest's diagnostics as an
 `e2e-results-*` artifact.
 
+The `features/gateway-session-migration` row runs on `ubuntu-k3s` with the
+exclusive `k3s-session-migration` installer. It starts one TLS gateway and four
+shared supervisors with PostgreSQL, then the testkit suite scales and rolls
+the gateway while checking session redistribution and active relay draining.
+
 ### Run a subset of the conformance tests
 
 The conformance lanes run the `conformance` crate in `tests/suites/conformance`

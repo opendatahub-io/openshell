@@ -432,6 +432,16 @@ let
         inputs.spire_node_local = "true";
       })
       (k3sInstaller {
+        name = "k3s-session-migration";
+        fixtures = [ "postgres" ];
+        values = [
+          (chartValues "values-gateway-session-migration.yaml")
+          "ansible/playbooks/files/k3s-values-session-migration.yaml"
+        ];
+        tls = true;
+        testEnv.OPENSHELL_TEST_BASE_IMAGE = "openshell/e2e-python:dev";
+      })
+      (k3sInstaller {
         name = "k3s-workspace-managed";
         fixtures = [ "regcred" ];
         values = [

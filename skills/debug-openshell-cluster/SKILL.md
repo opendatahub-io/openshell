@@ -51,6 +51,17 @@ Use `openshell --help` and nested `--help` output as the authority for the insta
 
 ## Workflow
 
+For gateway rollout skew, compare per-pod supervisor session and host counts.
+Idle sessions rebalance gradually after scale-out. Gateway Deployments default
+to one surge pod, zero unavailable pods, and ten seconds of stable readiness;
+check `workload.rollout` overrides and spare scheduling/database capacity.
+Shutdown transfers control ownership, then drains existing relays for up to
+`gatewayConfig."openshell.gateway.supervisor_sessions".drain_timeout_secs`
+(default 30). The chart's default pod termination grace is 60 seconds. Streams
+still open at the deadline must reconnect. StatefulSet updates do not surge.
+The chart omits the supervisor-session table unless values explicitly override
+it; supported gateway binaries supply the rebalancing and drain defaults.
+
 Run diagnostics in order and stop once the root cause is clear.
 
 ### Step 1: Check CLI Reachability
