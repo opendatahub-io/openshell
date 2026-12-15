@@ -36,7 +36,7 @@ The sandbox prompt names Gator's GitHub identity:
   that login.
 - `app`: Gator acts as the `gator-review-bot` GitHub App installation and posts
   as `gator-review-bot[bot]`. Installation tokens cannot call `gh api user`;
-  do not use it. The token covers only `ai-openshell/openshell`, so private
+  do not use it. The token covers only the target repository, so private
   advisory forks need a `user` launch.
 
 Use REST-backed `gh api` for GitHub write actions inside gator sandboxes. Do not rely on `gh issue edit`, `gh pr edit`, or other high-level write commands when a REST path is available, because some of them use GraphQL mutations and gator policy allows GraphQL reads only. Do not fall back to `curl` for credentialed GitHub writes unless the active provider policy explicitly allows the `curl` binary for the same scoped endpoint. Preferred write shapes:
