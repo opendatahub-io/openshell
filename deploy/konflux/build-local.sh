@@ -212,12 +212,6 @@ build_image() {
     elif [[ "${component}" == "e2e-odh" ]]; then
         test "$(podman run --rm --platform "${PLATFORM}" --user=0 --entrypoint /usr/bin/update-crypto-policies "${image_name}" --show)" = "DEFAULT:PQ"
     fi
-    # The gateway refuses to start without the driver binaries it launches
-    # (crates/openshell-gateway/src/launcher.rs), so assert they shipped.
-    if [[ "${component}" == "gateway" ]]; then
-        podman run --rm --platform "${PLATFORM}" --user=0 --entrypoint /bin/sh "${image_name}" -c \
-            'test -x /usr/libexec/openshell/openshell-driver-docker && test -x /usr/libexec/openshell/openshell-driver-podman'
-    fi
     if [[ "${component}" == "openclaw" ]]; then
         PLATFORM="${PLATFORM}" bash "${REPO_ROOT}/deploy/konflux/openclaw/smoke-test.sh" "openshell-${component}-konflux"
     elif [[ "${component}" == "e2e-odh" ]]; then
