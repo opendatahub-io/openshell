@@ -827,6 +827,15 @@ impl std::fmt::Debug for OtlpHeaders {
 }
 
 impl OtlpCollectorConfig {
+    /// Transport for exporters built by the gateway.
+    pub(crate) fn transport(&self) -> openshell_otel::CollectorTransport {
+        openshell_otel::CollectorTransport {
+            protocol: self.protocol.into(),
+            headers: self.headers.header_map(),
+            tls: self.tls.clone(),
+        }
+    }
+
     /// How often the TLS files are read again, when they are.
     pub fn tls_reload_interval(&self) -> Option<std::time::Duration> {
         self.tls_reload_interval_seconds

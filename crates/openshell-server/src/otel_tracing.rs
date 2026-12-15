@@ -138,6 +138,21 @@ struct Signal<E> {
     exporter: E,
 }
 
+impl<E> Signal<E> {
+    fn start(
+        collector: &OtlpCollectorConfig,
+        config: &OtlpExportConfig<'_>,
+        start: impl FnOnce(&OtlpTarget) -> Result<E, SetupError>,
+    ) -> Result<Self, SetupError> {
+        let target = OtlpTarget::new(config)?.with_transport(&collector.transport());
+        Ok(Self {
+            endpoint: target.endpoint().to_owned(),
+            protocol: collector.protocol,
+            exporter: start(&target)?,
+        })
+    }
+}
+
 impl OtlpExport {
     /// Start export for the optional `[openshell.gateway.otlp]` table.
     ///
@@ -161,48 +176,37 @@ impl OtlpExport {
         cfg: &OtlpConfig,
         gateway: GatewayResourceAttributes<'_>,
     ) -> Result<Self, SetupError> {
-        let transport = |collector: &OtlpCollectorConfig| openshell_otel::CollectorTransport {
-            protocol: collector.protocol.into(),
-            headers: collector.headers.header_map(),
-            tls: collector.tls.clone(),
-        };
-        let target = |collector: &OtlpCollectorConfig| {
-            OtlpTarget::new(&export_config(cfg, &collector.endpoint, gateway))
-                .map(|target| target.with_transport(&transport(collector)))
-        };
         let traces = cfg
             .traces
             .as_ref()
             .map(|traces| {
-                let target = target(&traces.collector)?;
-                Ok::<_, SetupError>(Signal {
-                    endpoint: target.endpoint().to_string(),
-                    protocol: traces.collector.protocol,
-                    exporter: target.tracer_provider()?,
-                })
+                Signal::start(
+                    &traces.collector,
+                    &export_config(cfg, &traces.collector.endpoint, gateway),
+                    OtlpTarget::tracer_provider,
+                )
             })
             .transpose()?;
         let ocsf = cfg
             .ocsf
             .as_ref()
             .map(|ocsf| {
-                let target = target(&ocsf.collector)?;
-                Ok::<_, SetupError>(Signal {
-                    endpoint: target.endpoint().to_string(),
-                    protocol: ocsf.collector.protocol,
-                    exporter: OcsfOtlp::start(target.log_exporter()?, target.resource().clone()),
-                })
+                Signal::start(
+                    &ocsf.collector,
+                    &export_config(cfg, &ocsf.collector.endpoint, gateway),
+                    OtlpTarget::start_ocsf_export,
+                )
             })
             .transpose()?;
         let agent = cfg
             .agent
             .as_ref()
             .map(|agent| {
-                target(&agent.collector).map(|target| Signal {
-                    endpoint: target.endpoint().to_string(),
-                    protocol: agent.collector.protocol,
-                    exporter: (),
-                })
+                Signal::start(
+                    &agent.collector,
+                    &export_config(cfg, &agent.collector.endpoint, gateway),
+                    |_| Ok(()),
+                )
             })
             .transpose()?;
         Ok(Self {
@@ -213,7 +217,7 @@ impl OtlpExport {
             traces_transport: cfg
                 .traces
                 .as_ref()
-                .map(|traces| transport(&traces.collector))
+                .map(|traces| traces.collector.transport())
                 .unwrap_or_default(),
         })
     }
@@ -239,22 +243,12 @@ impl OtlpExport {
                     uuid::Uuid::new_v4().to_string(),
                 ));
         }
-        let target =
-            OtlpTarget::new(&config)?.with_transport(&openshell_otel::CollectorTransport {
-                protocol: collector.protocol.into(),
-                headers: collector.headers.header_map(),
-                tls: collector.tls.clone(),
-            });
-        let provider = target.meter_provider()?;
+        let signal = Signal::start(collector, &config, OtlpTarget::meter_provider)?;
         let recorder = OtlpRecorder::new(
-            provider.meter(INSTRUMENTATION_SCOPE),
+            signal.exporter.meter(INSTRUMENTATION_SCOPE),
             OTLP_HISTOGRAM_BUCKETS,
         );
-        self.metrics = Some(Signal {
-            endpoint: target.endpoint().to_string(),
-            protocol: collector.protocol,
-            exporter: provider,
-        });
+        self.metrics = Some(signal);
         Ok(Some(recorder))
     }
 
@@ -457,19 +451,19 @@ pub fn supervisor_otlp_tls(otlp: Option<&OtlpConfig>) -> SupervisorOtlpTls {
         otlp.ocsf.as_ref().map(|ocsf| &ocsf.collector),
         otlp.agent.as_ref().map(|agent| &agent.collector),
     ];
-    let mut materials = Vec::new();
     let mut seen = Vec::new();
     let [traces, ocsf, agent] = lanes.map(|collector| {
         let tls = collector?.tls().current();
-        if let Some(index) = seen.iter().position(|seen| *seen == tls) {
+        if let Some(index) = seen.iter().position(|(settings, _)| *settings == tls) {
             return Some(index);
         }
-        materials.push(material(&tls)?);
-        seen.push(tls);
-        Some(materials.len() - 1)
+        let material = material(&tls)?;
+        let index = seen.len();
+        seen.push((tls, material));
+        Some(index)
     });
     SupervisorOtlpTls {
-        materials,
+        materials: seen.into_iter().map(|(_, material)| material).collect(),
         traces,
         ocsf,
         agent,

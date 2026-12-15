@@ -1060,16 +1060,17 @@ async fn run_from_args(
         },
         _ => (None, None),
     };
-    let (tracing_handle, driver_otlp_error) = crate::tracing_setup::install(
-        &EnvFilter::try_from_default_env()
-            .unwrap_or_else(|_| EnvFilter::new(&prepared.config.log_level))
-            .to_string(),
-        &tracing_log_bus,
-        ocsf_log.as_ref(),
-        otlp_export.as_ref(),
-        compute_driver_tracing,
-        gateway_resource,
-    );
+    let (tracing_handle, driver_otlp_error) =
+        crate::tracing_setup::install(crate::tracing_setup::TracingConfig {
+            filter_directives: &EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new(&prepared.config.log_level))
+                .to_string(),
+            tracing_log_bus: &tracing_log_bus,
+            ocsf_log: ocsf_log.as_ref(),
+            otlp: otlp_export.as_ref(),
+            driver: compute_driver_tracing,
+            gateway: gateway_resource,
+        });
 
     if !prepared.config_sources.is_empty() {
         info!(

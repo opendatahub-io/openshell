@@ -26,10 +26,6 @@ use openshell_core::{
     proto::{Provider, UpdateProviderRequest},
 };
 use openshell_gateway_interceptors::{EvaluationContext, GatewayInterceptorRuntime};
-use openshell_otel::HeaderMapExtractor;
-use opentelemetry::propagation::TextMapPropagator;
-use opentelemetry::trace::TraceContextExt as _;
-use opentelemetry_sdk::propagation::TraceContextPropagator;
 use prost::Message;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -42,7 +38,6 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tower::ServiceExt;
 use tower_http::request_id::{MakeRequestId, RequestId};
 use tracing::{Span, warn};
-use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 
 use crate::{
     OpenShellService, ServerState,
@@ -129,15 +124,7 @@ fn make_request_span<B>(req: &Request<B>) -> Span {
         span
     };
 
-    let propagator = TraceContextPropagator::new();
-    let parent = propagator.extract_with_context(
-        &opentelemetry::Context::new(),
-        &HeaderMapExtractor::new(req.headers()),
-    );
-    if parent.span().span_context().is_valid() {
-        let _ = span.set_parent(parent);
-    }
-
+    openshell_otel::set_parent_from_headers(&span, req.headers());
     span
 }
 
