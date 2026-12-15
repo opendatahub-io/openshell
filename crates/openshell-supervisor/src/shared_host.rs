@@ -1373,6 +1373,10 @@ async fn attach_with(
     loop {
         connection_epoch += 1;
         let hello = HostHello {
+            app_listener_port: host
+                .app_listener
+                .as_ref()
+                .map_or(0, |listener| u32::from(listener.bound_port())),
             instance_id: instance_id.clone(),
             connection_epoch,
             member: Some(PoolMember {

@@ -1893,8 +1893,7 @@ async fn terminate_signal() {
 
 pub use compute::{
     AcquiredRemoteDriverEndpoint, DriverProcessState, DriverWatchStream, GracefulStop,
-    ManagedDriverProcess, SharedComputeDriver, SharedComputeDriverAppEndpoints,
-    SharedComputeDriverConfigurationUpdates,
+    ManagedDriverProcess, SharedComputeDriver, SharedComputeDriverConfigurationUpdates,
 };
 
 /// Driver instance returned by a compiled compute-driver factory.
@@ -2482,7 +2481,6 @@ pub struct ComputeDriverBuildContext<'a> {
     shutdown_rx: watch::Receiver<bool>,
     shared_supervision: &'a OnceLock<openshell_supervisor_control::SharedSupervision>,
     dedicated_warm_supervision: &'a OnceLock<openshell_supervisor_control::SharedSupervision>,
-    app_endpoint_resolver: &'a OnceLock<SharedComputeDriverAppEndpoints>,
     /// Recovery deadline from `[openshell.gateway.supervisor_pool]`, when
     /// configured.
     supervisor_recovery_timeout_secs: Option<u32>,
@@ -2521,14 +2519,6 @@ impl ComputeDriverBuildContext<'_> {
                 None
             }
         }
-    }
-
-    /// Register an optional in-process application endpoint resolver during build.
-    /// Existing factories need not provide this extension.
-    pub fn register_app_endpoints(&self, resolver: SharedComputeDriverAppEndpoints) -> Result<()> {
-        self.app_endpoint_resolver
-            .set(resolver)
-            .map_err(|_| Error::config("application endpoint resolver already registered"))
     }
 
     /// Whether this gateway can mint authenticated runtime launch material.
@@ -2706,7 +2696,6 @@ async fn build_compute_runtime(
         ConfiguredComputeDriver::Registered(registration) => {
             let shared_supervision = OnceLock::new();
             let dedicated_warm_supervision = OnceLock::new();
-            let app_endpoint_resolver = OnceLock::new();
             let build_context = ComputeDriverBuildContext {
                 config: ComputeDriverConfigContext {
                     driver_name: &registration.name,
@@ -2718,7 +2707,6 @@ async fn build_compute_runtime(
                 shutdown_rx,
                 shared_supervision: &shared_supervision,
                 dedicated_warm_supervision: &dedicated_warm_supervision,
-                app_endpoint_resolver: &app_endpoint_resolver,
                 gateway_launch_signing_enabled: config.gateway_jwt.is_some(),
                 supervisor_recovery_timeout_secs: supervisor_pool
                     .and_then(|pool| pool.recovery_timeout_secs),
@@ -2755,8 +2743,7 @@ async fn build_compute_runtime(
                 })?
                 .with_dedicated_warm_supervision(dedicated_warm_supervision.into_inner())
                 .with_supervisor_host(supervisor_host)
-                .with_image_update_driver(image_updates)
-                .with_app_endpoint_resolver(app_endpoint_resolver.into_inner()),
+                .with_image_update_driver(image_updates),
                 ComputeDriverInstance::ManagedRemote(_) if supervisor_host.is_some() => {
                     return Err(Error::config(
                         "only an in-process compute driver can use the gateway's shared supervision",
@@ -3422,7 +3409,6 @@ mod tests {
                 detected: crate::DetectedSlot::default(),
                 image_preparation_timeout: Duration::from_mins(30),
                 dedicated_warm_supervision: &std::sync::OnceLock::new(),
-                app_endpoint_resolver: &std::sync::OnceLock::new(),
                 supervisor_recovery_timeout_secs: configured,
                 supervisor_pool_limits: limits,
                 gateway_launch_signing_enabled: false,
