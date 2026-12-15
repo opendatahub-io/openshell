@@ -98,9 +98,10 @@ images must match the local manifest's agent ID and payload version and support
 the runtime task contract; legacy baked-task images fail startup. See
 `.agents/agents/gator/README.md` for examples and option compatibility.
 
-Each Gator works in one repository, set with `--option repo=OWNER/NAME`. Only
-the default, `ai-openshell/openshell`, is accepted until provider profiles are
-generated per repository (#6553).
+Each Gator works in one repository, set with `--option repo=OWNER/NAME`: any
+`ai-openshell/*` repository, defaulting to `ai-openshell/openshell`. It approves
+only where the repository requires `OpenShell / Maintainer Approval`; see
+`.agents/agents/gator/README.md`.
 
 ### Step 5: Verify Gateway Is Registered And Alive
 
@@ -285,7 +286,7 @@ identity's findings as ordinary PR feedback.
 GitHub requires **Contents: Read and write** and **Pull requests: Read and write**
 for the App to resolve review threads. Approve the updated permissions on the
 installation before launching. Relaunch older watchers with the default
-`github-gator-app-v2` provider, or use a fresh `--github-provider NAME` if you
+provider name, or use a fresh `--github-provider NAME` if you
 use a custom name. Rotating an older provider keeps its original scopes.
 
 If App token minting fails, check that the installation grants every
