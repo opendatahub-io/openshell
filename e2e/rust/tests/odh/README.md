@@ -106,7 +106,8 @@ upstream_tests = []
 odh_filter = "tier2::"
 
 [tier2.managed]
-upstream_tests = ["workspace_namespace_managed"]
+upstream_tests = []
+odh_filter = "tier2::managed_identity::"
 ```
 
 Smoke covers gateway reachability, sandbox lifecycle, and image provenance.
@@ -116,8 +117,9 @@ Its former upstream lifecycle selections have moved to testkit conformance:
 coverage, and [#5442](https://github.com/NVIDIA/OpenShell/pull/5442) moved the
 CLI exec, attached-create, attach, and SSH-supervision coverage.
 Tier 2 runs ODH Tier 2 and image provenance in shared mode, then runs
-`workspace_namespace_managed` against a separate managed-mode deployment. Its
-managed phase also selects `tier2::managed_identity::`.
+`tier2::managed_identity::` against a separate managed-mode deployment.
+`workspace_namespace_managed` is no longer part of `e2e/rust`, so this phase
+does not select it.
 The legacy runner no longer runs workspace lifecycle coverage; it moved to the
 testkit conformance suite.
 The shared phase excludes that prefix through `excluded_odh_filters`, so the
@@ -141,20 +143,8 @@ ODH defaults; repository configuration takes precedence.
 The nextest `e2e-odh` profile runs the serial sandbox lifecycle tests and
 `tier1::selinux` tests in one group with `max-threads = 1`, preserving
 serialization across nextest's separate test processes.
-The upstream managed-workspace tests currently hard-code gateway identity
-assumptions, so the entrypoint temporarily defaults the gateway namespace and
-Helm release to `openshell`. The
-`managed_gateway_cannot_read_or_modify_workspace_secrets` test also checks
-generic Secret access although the source Secret Role is restricted to named
-Secrets. `managed_supervisor_reads_client_tls_from_its_bootstrap_secret` expects
-a client certificate in the supervisor bootstrap Secret, while the driver
-intentionally stages only the CA certificate. Both assertions are excluded
-globally until corrected upstream. Do not run ODH E2E invocations concurrently
-against the same cluster during this workaround.
-`tiers.toml`'s root `[global_test_exclusions]` table keeps exact known upstream
-failures out of every tier and gateway phase; remove an entry when its underlying
-test failure is fixed.
-Excluded tests do not appear as passes or skips in the JUnit report.
+The entrypoint still defaults the gateway namespace and Helm release to
+`openshell`.
 
 `tier2::network_policy` creates a probe Pod and applies the workload boundary
 labels to verify that the namespace-wide workload egress fence is enforced. The
