@@ -79,6 +79,8 @@ suites:
   features/corporate-proxy:           { family: features, package: corporate-proxy }
   features/driver-config:             { family: features, package: driver-config }
   features/gateway-mtls:              { family: features, package: gateway-mtls }
+  # No rows until a GPU environment exists (#6565).
+  features/gpu:                       { family: features, package: gpu, test_timeout: 1200 }
   features/host-gateway:              { family: features, package: host-gateway }
   features/keycloak-provider-refresh: { family: features, package: keycloak-provider-refresh }
   features/middleware-http-hooks:     { family: features, package: middleware-http-hooks }

@@ -24,13 +24,7 @@ e2e = []
 # `e2e-kubernetes` does NOT imply this and the Helm wrapper opts in explicitly
 # when it has resolved an IP.
 e2e-host-gateway = ["e2e"]
-e2e-gpu = ["e2e"]
 e2e-kubernetes = ["e2e"]
-
-[[test]]
-name = "gpu"
-path = "tests/gpu.rs"
-required-features = ["e2e-gpu"]
 
 [dependencies]
 openshell-crypto = { path = "../../crates/openshell-crypto" }
@@ -51,7 +45,6 @@ hex = "0.4"
 rand = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_yml = { package = "noyalib", version = "0.0.53", default-features = false, features = ["std", "compat-serde-yaml"] }
 tonic = { version = "0.14", features = ["transport"] }
 tonic-prost = "0.14"
 tower = "0.5"

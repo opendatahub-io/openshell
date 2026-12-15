@@ -481,7 +481,8 @@ harness select it for tests that need Python, Git, curl, openssl, or the
 `sandbox` user. This Noble-based fixture also has a writable `/sandbox/.venv`.
 Its Python version comes from `.python-version`. The production workload
 default remains the unmodified NVIDIA Ubuntu image. The GPU workload images
-in `e2e/gpu/` are separate; `mise run e2e:workloads:build` builds them.
+in `tests/suites/features/gpu/` are separate; `mise run e2e:workloads:build`
+builds them.
 
 Explicit `--from` or `--template` arguments and the default-image tests retain
 their own image selection. Docker sandbox and support-container fixtures use

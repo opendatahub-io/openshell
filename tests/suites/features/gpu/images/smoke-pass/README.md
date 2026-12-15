@@ -16,7 +16,7 @@ mise run e2e:workloads:build
 ```
 
 That command also refreshes the local workload manifest at
-`e2e/gpu/images/.build/workloads.yaml`.
+`tests/suites/features/gpu/images/.build/workloads.yaml`.
 
 To build only this workload locally, set:
 
@@ -27,6 +27,6 @@ OPENSHELL_GPU_WORKLOAD_IMAGES=smoke-pass mise run e2e:workloads:build
 Run it directly:
 
 ```shell
-source e2e/gpu/images/.build/latest.env
+source tests/suites/features/gpu/images/.build/latest.env
 docker run --rm "${OPENSHELL_E2E_GPU_SMOKE_PASS_IMAGE}"
 ```
