@@ -108,6 +108,7 @@ jobs:
           ENABLE_TOOL_SEARCH: "true"
           CLAUDE_CODE_ATTRIBUTION_HEADER: "0"
         with:
+          show_full_output: ${{ runner.debug == '1' }}
           # The action requires this input even when the Hub uses bearer auth.
           anthropic_api_key: ${{ secrets.LLM_INFERENCE_API_KEY }}
           # Use this job's read-only token; the notes stay as an artifact.
