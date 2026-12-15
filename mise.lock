@@ -467,9 +467,6 @@ url = "https://nodejs.org/dist/v24.15.0/node-v24.15.0-win-x64.zip"
 version = "0.22.0"
 backend = "npm:markdownlint-cli2"
 
-[tools."npm:markdownlint-cli2".options]
-trust_policy_excludes = '["fastq@1.20.4"]'
-
 [[tools.protoc]]
 version = "29.6"
 backend = "aqua:protocolbuffers/protobuf/protoc"
