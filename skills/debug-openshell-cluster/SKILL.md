@@ -1194,14 +1194,12 @@ helm -n openshell get values openshell | grep -E 'repository|tag|supervisorImage
 
 The gateway, sandbox, and supervisor images should use the same release tag. A stale runtime image can make sandbox behavior lag behind gateway policy or protocol changes. Kubernetes sandboxes take the configured supervisor and runtime images each time they start, so a sandbox that kept running through an upgrade uses its previous images until its next stop and start.
 
-For vulnerability reports, record the running image digest and scan that exact
-artifact. The gateway includes a pinned Distroless base; the supervisor includes
-Alpine packages updated at image build time. A dependency or base-image fix only
-reaches deployed containers after rebuilding, publishing, and redeploying the
-images. Compare findings against the SBOM for that digest, not just its mutable
-`latest` or `dev` tag.
-For gateway base refreshes, verify the installed libc package revision in each
-platform's SBOM; the binary's glibc compatibility floor is not its runtime version.
+For vulnerability reports, record the running image digest and check the SBOM
+for that digest and platform. The gateway and supervisor both pin Distroless
+Debian 13 bases. Check the installed `libc6` revision in both images and
+`libssl3t64` in the gateway. The binary's glibc compatibility floor does not
+identify the installed version. A base update reaches running containers
+after the images are rebuilt, published, and redeployed.
 
 For plaintext local evaluation, confirm the chart has:
 
