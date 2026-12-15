@@ -223,7 +223,7 @@ One opt-in label enables the long-running E2E suites:
   compute drivers, plus the Kubernetes credential-driver suites (Kubernetes
   Secrets and Vault), and the continuity suites, in `Branch E2E Checks`
 
-`Branch E2E Checks` builds each generic multi-architecture artifact set once and fans out enabled suites in parallel. The Kubernetes reusable workflow defines the Kubernetes lanes. Composite actions own the replaceable kind and mise setup. Each lane depends only on the artifact categories it consumes. Kubernetes E2E reuses matching prebuilt gateway and CLI binaries instead of compiling debug binaries in test jobs. Standalone-driver lanes additionally reuse driver-free gateway and compute-driver artifacts. Kubernetes managed-driver lanes consume published gateway and supervisor images, while the standalone-driver lane composes its gateway image from prebuilt binaries.
+`Branch E2E Checks` builds each generic multi-architecture artifact set once and fans out enabled suites in parallel. Each lane depends only on the artifact categories it consumes, and reuses the prebuilt gateway, CLI and test binaries instead of compiling them in test jobs.
 The `OpenShell / E2E` required status is evaluated from the `Core E2E result` job inside that workflow.
 
 The continuity suites (`tests/suites/continuity`) check that state created before
@@ -760,10 +760,8 @@ Maintainers should add ready PRs to the queue rather than pressing a direct merg
 | `.github/workflows/branch-e2e.yml` | Standard, Kubernetes credential-driver, and continuity E2E. PRs use the `test:e2e` label; merge groups do not run E2E. Jobs load the images this run builds from workflow artifacts, so fork PRs need no registry write access. |
 | `.github/workflows/build-binaries-{linux,macos}.yml` | Per-platform binary builds. Branch E2E uses the Linux workflows; release workflows use both platforms. Its build steps stay inline rather than in a local action because release builds check out the release tag, which may predate the action. `experimental: true` selects `--features experimental` for the gateway and supervisor; Release Dev and branch E2E enable it, while prerelease and stable builds use the default of `false`. |
 | `.github/workflows/build-images.yml` | Builds multi-platform images and uploads them as OCI archives plus per-platform Docker archives for E2E. Release callers also push them; Branch E2E Checks does not. |
-| `.github/actions/load-e2e-images` | Downloads the per-platform Docker archives and loads them into Docker, Podman, or kind, so E2E jobs never pull OpenShell images from a registry. |
+| `.github/actions/load-e2e-images` | Downloads the per-platform Docker archives and loads them into Docker or Podman, so E2E jobs never pull OpenShell images from a registry. |
 | `.github/workflows/package-release-binaries.yml` | Packages raw build artifacts into release tarballs without rebuilding them. |
-| `.github/workflows/e2e-kubernetes-test.yml` | Reusable Kubernetes lane called directly by the branch workflow. Callers select suites and declare only the artifacts each runtime consumes. |
-| `.github/actions/setup-e2e-*` | Shared artifact and kind setup used by the runtime lane. |
 | `.github/workflows/helm-lint.yml` | Helm chart validation. PRs skip lint jobs unless Helm inputs changed; merge groups always validate Helm because they represent the final integration state. |
 | `.github/actions/setup-nix/action.yml` | Installs Nix and configures the OpenShell Cachix cache, using read-only cache access when no authentication token is available. |
 | `.github/actions/setup-rust/action.yml` | Restores the Rust target and registry cache. Other branches can restore only their own caches and `main`'s, and every branch shares the repository's 10 GB cache quota, so it saves only when a caller sets `save-cache` and the job runs on `main`. `rust-cache.yml` is the only caller that sets it. Release binary builds are not cached: their per-binary caches exceeded the quota and were evicted before the next build. |

@@ -74,15 +74,13 @@ an exec stream open through a rollout and verify its output and workload PID
 survive while the replacement gateway becomes ready and takes ownership.
 Long-lived streams may disconnect when the drain deadline expires.
 
-`mise run e2e:kubernetes:gateway-session-migration` creates twelve sandboxes on
+The `features/gateway-session-migration` suite creates twelve sandboxes on
 four shared hosts, scales gateways from one to two to three, and verifies that
 each gateway receives established sessions. It rolls the gateway Deployment
 with active local and peer relays, checks that terminating gateways wait for
 those streams, and verifies unchanged workload PIDs and data-plane Pod UIDs.
-The wrapper owns its release and uses an external PostgreSQL fixture. The
-assertions run through nextest and `#[testkit::test]` in
-`tests/suites/features/gateway-session-migration`; the same package runs in
-the E2E matrix with the `k3s-session-migration` tmachine installer.
+It runs in the E2E matrix on the `k3s-session-migration` tmachine installer,
+which provides the external PostgreSQL fixture.
 
 ### Gateway metrics
 
@@ -352,8 +350,8 @@ task running while using those endpoints.
 
 The gateway exports OTLP/gRPC to
 `http://openshell-collector.observability.svc.cluster.local:4317` through
-`ci/values-local-tracing.yaml`, which only `skaffold.yaml` layers. The Kubernetes
-E2E wrapper omits it, so E2E clusters export no traces. Forward OTLP/gRPC and the trace UI to the host:
+`ci/values-local-tracing.yaml`, which only `skaffold.yaml` layers. The tmachine
+k3s installers do not layer it. Forward OTLP/gRPC and the trace UI to the host:
 
 ```bash
 mise run helm:k3s:forward
@@ -515,7 +513,8 @@ above) instead of relying only on `OPENSHELL_GATEWAY_ENDPOINT`; some tests call
 
 ### Kubernetes E2E Notes
 
-Use `mise run e2e:kubernetes` for the standard Helm-backed Kubernetes suite.
+Kubernetes E2E runs as testkit suites on the tmachine `ubuntu-k3s` installers;
+see `TESTING.md`.
 The `kubernetes-image-update` test in the `drivers/kubernetes/runtime` suite
 covers combined image, command, environment, and metadata updates with retained
 sandbox, SSH, and PVC identities, and checks the new argv and environment on the
@@ -542,9 +541,6 @@ fields, following the documented request-ID semantics.
 The opt-in application listener's E2E checks are the
 `tests/suites/drivers/kubernetes/app-listener` suite, which CI runs on the
 tmachine `k3s-app-listener` (dedicated) and `k3s-app-listener-shared` installers.
-The kube e2e wrapper creates only one port-forward, to `svc/openshell`; it no
-longer forwards the unauthenticated health listener or runs a `/readyz` e2e
-target. `/readyz` remains covered by server unit/integration tests.
 
 The destructive `kubernetes-ha` suite (installer `k3s-ha`) covers gateway
 high availability. It validates sandbox create/watch and exec while gateway
@@ -552,13 +548,12 @@ replicas scale up, scale down, and rotate. It also keeps a long-running sandbox
 alive and runs upload/download operations while gateway pods roll, so file sync
 exercises the same relay retry path as interactive sessions.
 
-If you reuse an existing Skaffold cluster for the full kube suite, make sure the
-chart has `server.hostGatewayIP` set so sandbox pods can resolve
-`host.openshell.internal` back to the test host. The e2e wrapper detects this on
-chart installs; manual reuse may require:
+If you run suites against a Skaffold cluster, make sure the chart has
+`server.hostGatewayIP` set so sandbox pods can resolve
+`host.openshell.internal` back to the test host:
 
 ```bash
-HOST_GATEWAY_IP="${OPENSHELL_E2E_HOST_GATEWAY_IP:?set host gateway IP}"
+HOST_GATEWAY_IP="${HOST_GATEWAY_IP:?set host gateway IP}"
 KUBECONFIG=kubeconfig helm upgrade openshell deploy/helm/openshell \
   --namespace openshell --reuse-values \
   --set "server.hostGatewayIP=${HOST_GATEWAY_IP}" \
@@ -724,7 +719,7 @@ for dependencies still declared in `Chart.yaml`.
 | `deploy/helm/openshell/ci/values-gateway.yaml` | Envoy Gateway GRPCRoute + Gateway overlay |
 | `deploy/helm/openshell/ci/values-high-availability.yaml` | HA test overlay (`replicaCount: 2` with external PostgreSQL Secret) |
 | `deploy/helm/openshell/ci/values-supervisor.yaml`, `ci/values-supervisor-ha.yaml`, `ci/values-supervisor-ha-scaling.yaml` | Shared supervisor pool overlays: one member, two members (Skaffold profile `shared-supervisor-high-availability`), or one member to scale to two and back |
-| `deploy/helm/openshell/ci/values-tls-port-forward.yaml` | Keeps gateway TLS on over the Skaffold values for e2e topologies that need it (`OPENSHELL_E2E_KUBE_TLS=1`) |
+| `deploy/helm/openshell/ci/values-tls-port-forward.yaml` | Keeps gateway TLS on over the Skaffold values for topologies that need it, such as the shared supervisor; reach the gateway through the port-forward with the chart-generated client certificate |
 | `deploy/helm/openshell/ci/values-autoscaling.yaml` | Render-only overlay for the optional gateway HorizontalPodAutoscaler (helm lint and helm-unittest) |
 | `deploy/helm/openshell/ci/values-keycloak.yaml` | Keycloak OIDC overlay |
 | `deploy/helm/openshell/ci/values-spire.yaml` | SPIFFE/SPIRE provider token grant overlay |

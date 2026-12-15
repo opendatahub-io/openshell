@@ -220,7 +220,7 @@ jobs:
             sdk/conformance/oauth-client-credentials.json
             sdk/conformance/oidc-token-bundle.json
           exclude: >-
-            target/* e2e/rust/target/* plans/* architecture/plans/*
+            target/* plans/* architecture/plans/*
             .cache/* .venv/*
             .github/* .agents/* .claude/* :(glob)**/node_modules/**
             .gitlab-ci.yml */.gitlab-ci.yml
@@ -270,7 +270,6 @@ jobs:
         shell: nix develop -c bash -euo pipefail {0}
         run: |
           cargo fmt --all -- --check
-          cargo fmt --manifest-path e2e/rust/Cargo.toml --all -- --check
           cargo fmt --manifest-path examples/governance-interceptor/Cargo.toml --all -- --check
           cargo fmt --manifest-path examples/supervisor-middleware-content-guard/Cargo.toml --all -- --check
           cargo fmt --manifest-path examples/isolation-backend-v8/Cargo.toml --all -- --check
@@ -387,7 +386,6 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
           cargo clippy --locked --workspace --all-targets --features experimental -- -D warnings
-          cargo clippy --locked --manifest-path e2e/rust/Cargo.toml --all-targets -- -D warnings
           cargo clippy --locked --manifest-path examples/governance-interceptor/Cargo.toml --all-targets -- -D warnings
           cargo clippy --locked --manifest-path examples/supervisor-middleware-content-guard/Cargo.toml --all-targets -- -D warnings
           cargo clippy --locked --manifest-path examples/isolation-backend-v8/Cargo.toml --all-targets -- -D warnings

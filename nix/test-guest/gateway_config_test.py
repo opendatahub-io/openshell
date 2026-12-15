@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 TEST_GUEST_ROLE_PATH = (
     REPO_ROOT
     / "nix/test-guest/provisioners/roles/gateway-podman/tasks/development-gateway.yml"
