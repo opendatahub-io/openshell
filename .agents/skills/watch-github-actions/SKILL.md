@@ -239,8 +239,9 @@ This runs the same
 `release-notes.yml` generator as stable publication and retains the `release-notes`
 artifact. Promotion, tag creation, builds, qualification, and publication are
 skipped. Check the `Prepare release notes` step before diagnosing model or
-GitHub API failures; it requires `LLM_INFERENCE_API_KEY`, `ANTHROPIC_BASE_URL`, and
-`ANTHROPIC_MODEL` in the repository Actions settings.
+GitHub API failures. Generation prefers `LLM_INFERENCE_OAUTH_TOKEN` for direct
+Anthropic access. Without it, check `LLM_INFERENCE_API_KEY`, `ANTHROPIC_BASE_URL`,
+and `ANTHROPIC_MODEL` in the repository Actions settings.
 
 Pre-release also runs `release-notes.yml` after building, alongside publication
 and qualification, and keeps the notes only in the `release-notes` artifact.

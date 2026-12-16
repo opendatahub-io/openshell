@@ -430,14 +430,21 @@ The summary contains qualification results and policy coverage only; artifact
 identity belongs in the release manifest. The run ID and attempt distinguish
 reruns without overwriting earlier evidence.
 
-`release-notes.yml` uses Claude Code Action through NVIDIA Inference Hub to
+`release-notes.yml` uses Claude Code Action to
 summarize PRs since the previous stable tag. Prereleases retain a `release-notes`
 artifact, with advisory failures. Stable releases publish the promoted
 prerelease's preview with the prerelease tag replaced by the stable tag. If that
 preview is missing or expired, the Release workflow's notes job generates new
 notes and requires generation to succeed before publishing. That job's summary
-states whether notes were reused or regenerated. Configure the `LLM_INFERENCE_API_KEY` Actions secret and
-the `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` Actions variables.
+states whether notes were reused or regenerated.
+
+Generation uses the first configured repository Actions secret below. Reusing a
+preview needs neither secret.
+
+1. `LLM_INFERENCE_OAUTH_TOKEN` (from `claude setup-token`) uses the token owner's
+   subscription and the `opus` model directly through Anthropic.
+2. `LLM_INFERENCE_API_KEY` uses NVIDIA Inference Hub with the `ANTHROPIC_BASE_URL`
+   and `ANTHROPIC_MODEL` Actions variables.
 
 To preview notes without building or publishing:
 
@@ -792,7 +799,7 @@ CI builds push SHA-tagged images to the private CI registry, `ghcr.io/<owner>/op
 | `.github/workflows/release-prerelease.yml` | Pre-release orchestrator, triggered by prerelease tag pushes or dispatched by Release Auto-Tag or manually. A tagless dispatch creates the next candidate on its branch; explicit tags select existing candidates. Builds, then publishes and qualifies in parallel. Qualification failure fails the run and sends the failure notification; published artifacts remain available. |
 | `.github/workflows/release-build.yml` | Shared version computation, binary and image builds, and package builds. Validates that the tag matches the caller's release kind. |
 | `.github/workflows/release-publish.yml` | Shared artifact assembly, OCI image tags and Helm chart publication, and package publication. Stable releases also publish release-labeled public schemas to Buf (`BUF_TOKEN` required) and GitHub Releases, and call the npm publisher. The Python SDK is released from [ai-openshell/sdk-python](https://github.com/ai-openshell/sdk-python), so no GitHub Release carries a wheel. |
-| `.github/workflows/release-notes.yml` | Shared prompt-driven release notes generation through Inference Hub, used by prerelease previews, notes-only previews, and stable releases. Stable releases reuse the promoted prerelease's preview when available. |
+| `.github/workflows/release-notes.yml` | Generates notes for prerelease previews, notes-only previews, and stable releases. Stable releases reuse the promoted prerelease's preview when available. |
 | `.github/workflows/release-qualification.yml` | Reusable qualification suites and result aggregation. Runs security scans, conformance, continuity, feature integration, and protobuf compatibility. Both Codex review jobs are temporarily skipped pending fixes. |
 
 ## Required status contexts
