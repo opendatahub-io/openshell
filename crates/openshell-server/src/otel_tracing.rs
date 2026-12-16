@@ -1136,6 +1136,40 @@ mod tests {
     }
 
     #[test]
+    fn supervisor_launch_bytes_count_encoded_headers_and_tls_files() {
+        let pki = openshell_otel_test_support::TestPki::generate();
+        let padding = 16 * 1024;
+        let padded_ca = format!("{}{}", pki.ca_pem, "\n".repeat(padding));
+        let tls = openshell_otel::OtlpTls::from_pem(Some(padded_ca.as_bytes()), None).unwrap();
+        let token = "t".repeat(24 * 1024);
+        let collector = |endpoint: &str| {
+            OtlpCollectorConfig::new(endpoint, OtlpProtocol::Grpc)
+                .with_headers([("authorization", token.as_str())].into())
+        };
+        let otlp = OtlpConfig {
+            metrics: None,
+            service_name: None,
+            traces: Some(OtlpTracesConfig {
+                collector: collector("https://traces:4317").with_tls(tls),
+            }),
+            ocsf: Some(OcsfOtlpConfig {
+                collector: collector("https://siem:4317"),
+                schema_version: None,
+            }),
+            agent: Some(AgentOtlpConfig {
+                collector: collector("https://agents:4318"),
+            }),
+        };
+
+        // Each padding newline encodes as two bytes.
+        assert!(otlp.supervisor_launch_bytes() > padded_ca.len() + padding + 3 * token.len());
+        assert_eq!(
+            with_traces_endpoint("http://traces:4317").supervisor_launch_bytes(),
+            "[]".len()
+        );
+    }
+
+    #[test]
     fn supervisors_receive_each_distinct_tls_material_once() {
         let pki = openshell_otel_test_support::TestPki::generate();
         let mutual = || {

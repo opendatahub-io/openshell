@@ -661,18 +661,24 @@ kubectl -n openshell get pod <gateway-pod> -o jsonpath='{.spec.containers[0].vol
 kubectl -n openshell get pod <gateway-pod> -o jsonpath='{.spec.volumes[?(@.name=="gateway-state")]}{"\n"}'
 ```
 
-At sandbox creation or restart, the Kubernetes driver creates or verifies an
-immutable, content-addressed ConfigMap in the target sandbox namespace. Its
-name binds the effective gateway identity and normalized trust digest. The
-managed ConfigMap must have `openshell.ai/managed-by=openshell`, the matching
+At sandbox creation or restart of a dedicated-supervisor generation, the
+Kubernetes driver creates or verifies an immutable, content-addressed
+ConfigMap in the target sandbox namespace. Its name binds the effective
+gateway identity and normalized trust digest. The managed ConfigMap must have `openshell.ai/managed-by=openshell`, the matching
 `openshell.ai/gateway-id` label, and an
 `openshell.ai/additional-ca-generation` annotation. Different trust
 generations intentionally coexist so running sandboxes retain their startup
-trust. The supervisor Pod mounts the ConfigMap read-only at
+trust. The dedicated supervisor Pod mounts the ConfigMap read-only at
 `/etc/openshell/tls/additional/ca-bundle.pem` and receives
 `--additional-ca-bundle` for that path; the immutable flag plus the driver's
 per-creation digest and exact-byte validation close deletion/recreation races
 after the API check.
+
+With the shared supervisor topology, the driver creates no ConfigMap and the
+shared supervisor Pod has no mount. Each generation's launch material carries
+the bundle, and the shared supervisor writes it to that sandbox's private
+directory as `additional-ca.pem`. Older shared supervisors refuse launch
+material carrying the bundle; upgrade them before configuring it.
 
 Kubernetes RBAC cannot restrict `create` by `resourceNames` or restrict `get`
 by a name prefix. When this feature is enabled, the chart grants the gateway

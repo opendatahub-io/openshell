@@ -377,6 +377,16 @@ let
         fixtures = [ "additional-ca" ];
         values = [ "ansible/playbooks/files/k3s-values-additional-ca.yaml" ];
       })
+      # Additional destination trust delivered to a one-member shared pool.
+      (k3sInstaller {
+        name = "k3s-additional-ca-shared";
+        fixtures = [ "additional-ca" ];
+        values = [
+          "ansible/playbooks/files/k3s-values-additional-ca.yaml"
+          (chartValues "values-supervisor.yaml")
+        ];
+        tls = true;
+      })
       # A gateway exporting traces to an OTLP collector.
       (k3sInstaller {
         name = "k3s-otlp";

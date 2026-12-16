@@ -555,6 +555,21 @@ impl OtlpConfig {
             .sum()
     }
 
+    /// Bytes the supervisor exports' headers and TLS files take in each
+    /// shared launch bundle, as JSON-encoded there.
+    pub fn supervisor_launch_bytes(&self) -> usize {
+        fn encoded(value: &impl Serialize) -> usize {
+            serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
+        }
+        let headers = crate::otel_tracing::supervisor_otlp_headers(Some(self));
+        let tls = crate::otel_tracing::supervisor_otlp_tls(Some(self));
+        [&headers.traces, &headers.ocsf, &headers.agent]
+            .into_iter()
+            .flatten()
+            .map(encoded)
+            .fold(encoded(&tls.materials), usize::saturating_add)
+    }
+
     /// The exports that compute drivers pass to supervisors.
     pub fn supervisor_otlp(&self) -> openshell_core::sandbox_env::SupervisorOtlp {
         openshell_core::sandbox_env::SupervisorOtlp {

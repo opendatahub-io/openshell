@@ -470,6 +470,12 @@ nix run .#openshell-test-runner -- run --matrix tests/suites/ci-matrix.yaml \
   --suite destructive/kubernetes-ha --environment ubuntu-k3s --installer k3s-ha
 ```
 
+`destructive/kubernetes-additional-ca` runs on `k3s-additional-ca-shared`. It
+removes the gateway's additional CA, restarts the gateway, and stops and starts
+the same sandbox to verify that its new generation rejects the retired CA.
+The upstream fixture must receive a TLS `unknown_ca` alert and no HTTP request
+for that attempt, so a DNS, policy, or transport failure cannot satisfy the test.
+
 ### E2E Python image (`tests/workload/`)
 
 `tasks/scripts/e2e-build-workload.sh` builds `openshell/e2e-python:dev` from
@@ -563,7 +569,8 @@ v1alpha1 installers (`k3s-agent-sandbox-v1`, `k3s-agent-sandbox-v1alpha1`),
 `k3s-workspace-empty-dir`, `credential-drivers` on `k3s-credentials-secrets`
 and `k3s-credentials-vault`, `spire` on `k3s-spire`, `shared-supervisor` on
 `k3s-shared-supervisor`, `trace-export` on `k3s-otlp`, whose collector the
-gateway exports its traces to, `additional-ca` on `k3s-additional-ca`,
+gateway exports its traces to, `additional-ca` on `k3s-additional-ca` and
+`k3s-additional-ca-shared`,
 `app-listener` on `k3s-app-listener` and `k3s-app-listener-push` (dedicated
 supervisors with poll and push delivery) and `k3s-app-listener-shared` (a
 shared supervisor pool), and `app-listener-disabled` on

@@ -1946,6 +1946,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kubernetes-additional-ca"
+version = "0.0.0"
+dependencies = [
+ "host-server-support",
+ "kube-support",
+ "openshell-testkit",
+ "shared-supervisor-support",
+ "tokio",
+]
+
+[[package]]
 name = "kubernetes-ha"
 version = "0.0.0"
 dependencies = [

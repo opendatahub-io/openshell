@@ -130,6 +130,15 @@ Omit the field to disable it. The `k3s-shared-supervisor` installer
 package: sandbox instances on the one supervisor keep their own credentials,
 policy and routes.
 
+The `k3s-additional-ca-shared` installer runs additional destination CA
+coverage against the same one-member pool. Run the
+`drivers/kubernetes/additional-ca` and `features/additional-ca` suites with
+that installer to check delivery through launch material and destination trust.
+The `destructive/kubernetes-additional-ca` suite uses its own disposable gateway
+on that installer to verify CA retirement after gateway restart and sandbox
+stop/start, requiring an upstream TLS `unknown_ca` alert rather than only a failed
+fetch, then restores the release's CA configuration.
+
 The `k3s-spire` installer stages pinned SPIRE charts
 (`ci/values-spire-broker-stack.yaml`) and the `openshell.gateway.spiffe_broker`
 overlay (`ci/values-supervisor-spiffe.yaml`) over TLS, using Sandbox CR UID
