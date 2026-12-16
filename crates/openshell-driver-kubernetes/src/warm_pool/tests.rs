@@ -938,24 +938,27 @@ impl InstancePlacement for ApiTestPlacement {
 }
 
 #[tokio::test]
-#[ignore = "requires e2e/with-kube-gateway.sh with the shared-supervisor overlay"]
+#[ignore = "requires a Helm release with the shared-supervisor overlay; see the crate README"]
 async fn warm_runtime_resources_on_kubernetes() {
-    let namespace =
-        std::env::var("OPENSHELL_E2E_KUBE_NAMESPACE").expect("run with the Kubernetes E2E wrapper");
-    let release = std::env::var("OPENSHELL_E2E_KUBE_RELEASE").unwrap();
-    // Toolchain launchers can override KUBECONFIG. Use the wrapper's explicit
-    // coordinates so this test cannot accidentally target another cluster.
-    let path = std::env::var("OPENSHELL_E2E_KUBECONFIG").unwrap();
+    let namespace = std::env::var("OPENSHELL_TEST_KUBE_NAMESPACE")
+        .expect("set OPENSHELL_TEST_KUBE_NAMESPACE to the release namespace");
+    let release = std::env::var("OPENSHELL_TEST_KUBE_RELEASE")
+        .expect("set OPENSHELL_TEST_KUBE_RELEASE to the release name");
+    // Toolchain launchers can override KUBECONFIG, and a kubeconfig's current
+    // context can point at another cluster. Use an explicit kubeconfig and
+    // context so this test cannot write to a cluster other than the fixture's.
+    let path = std::env::var("OPENSHELL_TEST_KUBECONFIG")
+        .expect("set OPENSHELL_TEST_KUBECONFIG to the cluster's kubeconfig");
+    let file = kube::config::Kubeconfig::read_from(path).unwrap();
+    let context = std::env::var("OPENSHELL_TEST_KUBE_CONTEXT")
+        .expect("set OPENSHELL_TEST_KUBE_CONTEXT to the fixture cluster's context");
     let options = kube::config::KubeConfigOptions {
-        context: Some(std::env::var("OPENSHELL_E2E_KUBE_CONTEXT_ACTIVE").unwrap()),
+        context: Some(context),
         ..Default::default()
     };
-    let kube_config = kube::Config::from_custom_kubeconfig(
-        kube::config::Kubeconfig::read_from(path).unwrap(),
-        &options,
-    )
-    .await
-    .unwrap();
+    let kube_config = kube::Config::from_custom_kubeconfig(file, &options)
+        .await
+        .unwrap();
     let client = Client::try_from(kube_config).unwrap();
     let config_map = Api::<ConfigMap>::namespaced(client.clone(), &namespace)
         .get(&format!("{release}-config"))

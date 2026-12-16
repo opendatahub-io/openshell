@@ -61,6 +61,12 @@ mise x -- syft \
 This output is limited to packages Syft discovers from that binary. Use
 `mise run sbom` for the broader source-tree license-compliance inventory.
 
+Experimental gateway images also carry the cvc5 solver, which
+`tasks/scripts/build-cvc5.sh` builds from source: cvc5 (BSD) with CaDiCaL
+(MIT) and SymFPU (BSD) compiled in, and GMP (LGPL-3.0) linked dynamically.
+Syft does not discover these components, so account for them by hand; their
+license texts are in `/usr/share/doc/cvc5` in the image.
+
 ## Workflow 1: Full SBOM Generation (One Command)
 
 ```bash

@@ -4,7 +4,6 @@
 
 ```bash
 mise run test          # Rust unit tests and Python script tests
-mise run e2e:kubernetes  # End-to-end tests against a Helm-deployed gateway
 mise run ci            # Everything: lint, compile checks, and tests
 ```
 
@@ -13,7 +12,6 @@ mise run ci            # Everything: lint, compile checks, and tests
 ```text
 crates/*/src/          # Inline #[cfg(test)] modules
 crates/*/tests/        # Rust integration tests
-e2e/rust/              # Rust CLI E2E tests
 tests/testkit/         # Support library for SDK-driven E2E suites
 tests/suites/          # E2E suites, grouped by test family
 tests/tmachine/        # QEMU test machines, Ansible playbooks, and the Session API
@@ -197,15 +195,14 @@ Use a checkout with LF text files when running Unix-shell fixture checks.
 
 Tests for the repository's Python scripts use the `*_test.py` suffix and live
 next to the script they test. `mise run test:python-scripts` runs the release,
-E2E gateway config, and license header script tests; other script tests
+test-guest gateway config, and license header script tests; other script tests
 have their own `test:*` tasks in `tasks/test.toml`.
 
 ## E2E Tests
 
 E2E tests run against a live gateway. The testkit suites run in tmachine
-environments (see [Running suites in a tmachine environment](#running-suites-in-a-tmachine-environment-testsrunner)),
-and `mise run e2e:kubernetes` runs the `e2e/rust` suite against a
-Helm-deployed gateway (see [Kubernetes E2E](#kubernetes-e2e-e2eruste2e-kubernetessh)).
+environments (see [Running suites in a tmachine environment](#running-suites-in-a-tmachine-environment-testsrunner))
+or against a gateway you already run (see [Run against a local gateway](#run-against-a-local-gateway)).
 
 ### testkit (`tests/testkit/`)
 
@@ -473,11 +470,16 @@ nix run .#openshell-test-runner -- run --matrix tests/suites/ci-matrix.yaml \
   --suite destructive/kubernetes-ha --environment ubuntu-k3s --installer k3s-ha
 ```
 
+`destructive/kubernetes-additional-ca` runs on `k3s-additional-ca-shared`. It
+removes the gateway's additional CA, restarts the gateway, and stops and starts
+the same sandbox to verify that its new generation rejects the retired CA.
+The upstream fixture must receive a TLS `unknown_ca` alert and no HTTP request
+for that attempt, so a DNS, policy, or transport failure cannot satisfy the test.
+
 ### E2E Python image (`tests/workload/`)
 
 `tasks/scripts/e2e-build-workload.sh` builds `openshell/e2e-python:dev` from
-`tests/workload/Dockerfile`; `testkit::python_image()` and the Rust Docker
-harness select it for tests that need Python, Git, curl, openssl, or the
+`tests/workload/Dockerfile`; `testkit::python_image()` selects it for tests that need Python, Git, curl, openssl, or the
 `sandbox` user. This Noble-based fixture also has a writable `/sandbox/.venv`.
 Its Python version comes from `.python-version`. The production workload
 default remains the unmodified NVIDIA Ubuntu image. The GPU workload images
@@ -506,14 +508,7 @@ against published core gateways.
 If your test needs an environment or suite that doesn't exist yet, ask a
 maintainer where to add it.
 
-### Rust CLI E2E (`e2e/rust/`)
-
-Do not add new tests to `e2e/rust/`. You can edit or remove existing tests.
-See [Where a new test goes](#where-a-new-test-goes) for alternatives.
-
-Rust-based e2e tests that exercise the `openshell` CLI binary as a subprocess.
-They live in the `openshell-e2e` crate and use a shared harness for sandbox
-lifecycle management, output parsing, and cleanup.
+### Conformance and driver suites
 
 Exposed service URLs use virtual hostnames for gateway routing. Host-side tests
 must connect the TCP socket directly to a reachable gateway listener address,
@@ -523,50 +518,17 @@ header. Do not resolve `*.openshell.localhost`; resolver support for arbitrary
 
 Treat the advertised service URL scheme as authoritative. For HTTPS, use the
 virtual service hostname for TLS SNI and the configured gateway trust roots.
-When the listener requires mTLS, present the active gateway client identity;
-the local e2e wrappers register these materials under
-`$XDG_CONFIG_HOME/openshell/gateways/$OPENSHELL_GATEWAY/mtls/`. Do not downgrade
-an HTTPS service URL to plaintext when dialing loopback. Parse the URL and load
-TLS material before entering a readiness loop so permanent configuration
-errors fail immediately. Retry only transient connection failures and
-documented readiness responses, and include the last observation in timeout
+When the listener requires mTLS, present the active gateway client identity
+from `$XDG_CONFIG_HOME/openshell/gateways/$OPENSHELL_GATEWAY/mtls/`. Do not
+downgrade an HTTPS service URL to plaintext when dialing loopback. Parse the
+URL and load TLS material before entering a readiness loop so permanent
+configuration errors fail immediately. Retry only transient connection failures
+and documented readiness responses, and include the last observation in timeout
 diagnostics.
 
-When more than one test needs this behavior, put the transport in the shared
-Rust e2e harness and require callers to use it instead of duplicating DNS,
-HTTP `Host`, TLS SNI, and mTLS handling.
-
-Suites:
-
-- Common suite (`--features e2e`) - driver-neutral CLI behavior, sandbox lifecycle, sync, port forwarding, policy, and provider tests.
-- Conformance (`tests/suites/conformance`) - the testkit `conformance` crate:
-  lifecycle, the CLI, persistent workspaces, file transfer, the policy
-  advisor, credential gating, policy validation and enforcement (Landlock and
-  denied connections), and provider credential placement. Driver E2E runs it with
-  `openshell-conformance` against the lane's gateway and writes a JUnit report
-  under `results/`; set `OPENSHELL_CONFORMANCE_BIN` to use a prebuilt program,
-  as Branch E2E does with the static build it makes once per architecture.
-  The Kubernetes runner sets `OPENSHELL_TEST_PYTHON_IMAGE` to a pullable
-  Python image unless it is already set. The
-  installed-artifact conformance lanes run the same crate through
-  `openshell-test-runner` (see above).
-- Kubernetes suite (`--features e2e-kubernetes`) - conformance plus the common
-  and Kubernetes-specific coverage. The Docker, Podman and VM suites live in
-  `ai-openshell/desktop`.
-- Kubernetes credential-driver suite (`--features e2e-kubernetes-credential-drivers`) - targeted Kubernetes Secrets and Vault provider credential storage coverage.
-
-The Kubernetes runner executes conformance before its Rust tests; a run with
-no conformance tests fails. Set `OPENSHELL_E2E_KUBERNETES_FEATURES` to
-`e2e-conformance-only` to skip the Rust tests; the runner logs a notice when
-it skips them. Unset or empty values select the driver's default Rust
-features. The selector is handled by the runner; it is not a Cargo feature.
-The wrappers use nextest, which runs one test per CPU by default. Set
-`NEXTEST_TEST_THREADS` to change the worker count. For a standalone run without nextest,
-invoke `openshell-conformance run` directly.
-
-```shell
-OPENSHELL_E2E_KUBERNETES_FEATURES=e2e-conformance-only mise run e2e:kubernetes
-```
+When more than one test needs this behavior, put the transport in `testkit`
+and require callers to use it instead of duplicating DNS, HTTP `Host`, TLS SNI,
+and mTLS handling.
 
 Run the conformance suite against the gateway selected in your OpenShell CLI
 configuration:
@@ -607,7 +569,8 @@ v1alpha1 installers (`k3s-agent-sandbox-v1`, `k3s-agent-sandbox-v1alpha1`),
 `k3s-workspace-empty-dir`, `credential-drivers` on `k3s-credentials-secrets`
 and `k3s-credentials-vault`, `spire` on `k3s-spire`, `shared-supervisor` on
 `k3s-shared-supervisor`, `trace-export` on `k3s-otlp`, whose collector the
-gateway exports its traces to, `additional-ca` on `k3s-additional-ca`,
+gateway exports its traces to, `additional-ca` on `k3s-additional-ca` and
+`k3s-additional-ca-shared`,
 `app-listener` on `k3s-app-listener` and `k3s-app-listener-push` (dedicated
 supervisors with poll and push delivery) and `k3s-app-listener-shared` (a
 shared supervisor pool), and `app-listener-disabled` on
@@ -691,8 +654,7 @@ nix run .#openshell-test-runner -- run \
 The `gateway-session-migration` feature suite uses testkit and nextest to
 validate gateway scale-out and draining active relays during a rollout. Its
 exclusive `k3s-session-migration` installer provides PostgreSQL, one gateway,
-and four shared supervisors. Run the same suite against a local Helm fixture
-with `mise run e2e:kubernetes:gateway-session-migration`.
+and four shared supervisors.
 
 The `host-gateway` feature suite (`tests/suites/features/host-gateway`) checks
 that a sandbox from the Python test image reaches a server the test runs on the
@@ -737,198 +699,9 @@ the service URL's host as the Host header, so the test machine doesn't resolve
 service hosts. The Helm chart turns gateway service routing off, so the K3s
 installers have no service URLs and core's CI has no row for it.
 
-### Kubernetes E2E (`e2e/rust/e2e-kubernetes.sh`)
-
-The `e2e-kubernetes` nextest profile temporarily excludes only
-`canonical_main_connect_recovers_its_ssh_transport` while
-[#4445](https://github.com/ai-openshell/openshell/issues/4445) investigates delayed SSH
-input-owner release through port-forwarding. The test remains available to other
-driver profiles; the remaining Kubernetes tests stay enabled.
-
-Kubernetes e2e tests deploy an OpenShell gateway into a real Kubernetes cluster
-via Helm and run the Rust e2e suite against it. On vanilla Kubernetes the harness
-reaches the gateway through `kubectl port-forward`; on OpenShift it instead uses a
-passthrough Route secured with mandatory mTLS (see the OpenShift note below).
-
-Run with an ephemeral k3d cluster (macOS; created and torn down automatically):
-
-```shell
-mise run e2e:kubernetes
-```
-
-Target an existing cluster (kind, k3d, or OpenShift):
-
-```shell
-OPENSHELL_E2E_KUBE_CONTEXT=my-context mise run e2e:kubernetes
-```
-
-Scope to a single test for local debugging:
-
-```shell
-OPENSHELL_E2E_KUBE_TEST=smoke mise run e2e:kubernetes
-```
-
-**OpenShift**: when the target cluster exposes the `route.openshift.io` API
-group, the harness automatically applies SCC-compatible Helm overrides and
-drives the gateway through a passthrough Route with mandatory mTLS instead of
-port-forward. No extra flags are needed, but `oc` must be installed and
-authenticated against the target cluster; the harness exits early if `oc` is
-missing. DB scenarios grant `anyuid` to the PostgreSQL fixture and require
-permission to modify SCC bindings (`oc adm policy add-scc-to-user`). That grant
-and extracted client mTLS material are removed during cleanup, including on
-failure or interrupt.
-
-Sandbox pods use the namespace-assigned UID/GID and run under `restricted-v2`
-without a privileged SCC grant to `openshell-sandbox`. Earlier versions required
-that grant for in-container isolation setup. [RFC 0012](https://github.com/ai-openshell/openshell/blob/main/rfc/0012-isolation-backend/README.md#motivation)
-explains the isolation backend separation behind the capability-free runtime.
-
-On a **remote** cluster, drop the `e2e-host-gateway` feature. Those tests rely
-on the sandbox-side `host.openshell.internal` alias reaching the machine running
-the tests, which is unreachable from pods on a remote cluster, so they fail.
-The conformance suite's `credential_gating` tests need the alias to reach that
-machine too, and the feature selection doesn't skip them, so they fail on a
-remote cluster. [#5409](https://github.com/ai-openshell/openshell/issues/5409)
-tracks handling that.
-Left enabled, the tests it selects fail because
-`host.openshell.internal` does not resolve inside the pod, so the gateway
-SSRF-denies the request (`DNS resolution failed` / `ssrf_denied`) — a networking
-property of remote pods, not a gateway or transport fault. Override
-`OPENSHELL_E2E_KUBERNETES_FEATURES` to exclude it:
-
-```shell
-OPENSHELL_E2E_KUBE_CONTEXT=$(oc config current-context) \
-  OPENSHELL_E2E_KUBERNETES_FEATURES="e2e,e2e-kubernetes" \
-  mise run e2e:kubernetes
-```
-
-On an existing cluster the harness builds the CLI from your branch but pulls the
-**published** gateway/supervisor image (default tag `latest`). The CLI and the
-image can therefore be different versions. If tests fail because of this version
-difference — for example, sandbox tests fail with `Pod exists with phase: Failed`
-or connect-based tests stall because the deployed image predates a feature your
-branch CLI needs — set `IMAGE_TAG` to an image that matches your branch.
-
-The `latest` tag lags to the last semver release, so it is often older than
-`main`. Two better choices:
-
-- `IMAGE_TAG=dev` — a floating tag that tracks the latest `main` build. Good for
-  an ad-hoc run when your branch is close to `main` HEAD. Because it floats, two
-  runs on different days can pull different images, so it is not reproducible.
-- **Pin the exact commit your branch is based on** — deterministic and immune to
-  a floating tag moving. Published tags are the full 40-char git SHA (semver tags
-  without a `v` prefix also exist but only for released versions):
-
-```shell
-OPENSHELL_E2E_KUBE_CONTEXT=$(oc config current-context) \
-  OPENSHELL_E2E_KUBERNETES_FEATURES="e2e,e2e-kubernetes" \
-  IMAGE_TAG=$(git rev-parse "$(git merge-base HEAD upstream/main)") \
-  mise run e2e:kubernetes
-```
-
-To pin a specific released version, use its semver tag without a `v` prefix
-(`0.0.115`, not `v0.0.115`):
-
-```shell
-OPENSHELL_E2E_KUBE_CONTEXT=$(oc config current-context) \
-  OPENSHELL_E2E_KUBERNETES_FEATURES="e2e,e2e-kubernetes" \
-  IMAGE_TAG=0.0.115 \
-  mise run e2e:kubernetes
-```
-
-A semver tag matches a released commit, which may be behind `main`; if your
-branch CLI needs a newer feature, pin the SHA of your branch's base instead.
-
-Confirm a tag exists before relying on it (set `TAG` to the tag you plan to use):
-
-```shell
-TAG=0.1.10
-skopeo inspect "docker://quay.io/ai-openshell/gateway:${TAG}"
-```
-
-`IMAGE_TAG` sets the default tag for the gateway/supervisor image pair; the CLI
-under test is always built from your branch. To validate against images from
-your exact commit instead, build and push them and point
-`OPENSHELL_REGISTRY`/`IMAGE_TAG` at them.
-
-Test wrappers accept independent image overrides:
-
-```shell
-GATEWAY_IMAGE=registry.example.com/custom/gateway:test \
-SUPERVISOR_IMAGE=registry.example.com/custom/supervisor:test \
-SANDBOX_IMAGE=registry.example.com/custom/sandbox:test \
-mise run e2e:kubernetes
-```
-
-`GATEWAY_IMAGE` applies to the Kubernetes gateway container. `SUPERVISOR_IMAGE`
-applies to the trusted supervisor image selected by the Kubernetes, Docker, and
-Podman wrappers. `SANDBOX_IMAGE` applies to the trusted workload-side runtime
-image that stages the `openshell-sandbox` binary. A repository-only value
-inherits `IMAGE_TAG`; a value with an explicit tag or `@sha256:` digest is used
-as-is. When these variables are unset, the existing `OPENSHELL_REGISTRY` plus
-`IMAGE_TAG` behavior is retained.
-The Docker and Podman wrappers continue to give
-`OPENSHELL_DOCKER_SUPERVISOR_IMAGE` and `OPENSHELL_SUPERVISOR_IMAGE` precedence
-over `SUPERVISOR_IMAGE`.
-
-Digest-pinned Kubernetes overrides require disabling local image builds, because
-Docker cannot tag a locally built image with a digest reference:
-
-```shell
-OPENSHELL_E2E_KUBE_BUILD_IMAGES=0 \
-GATEWAY_IMAGE=registry.example.com/custom/gateway@sha256:<digest> \
-SUPERVISOR_IMAGE=registry.example.com/custom/supervisor@sha256:<digest> \
-mise run e2e:kubernetes
-```
-
-Available task variants:
-
-| Task | Purpose |
-|---|---|
-| `e2e:kubernetes` | Default Rust e2e against Helm-deployed gateway |
-| `e2e:kubernetes:db` | All database backend scenarios (SQLite + external PostgreSQL) |
-| `e2e:kubernetes:sidecar` | Supervisor sidecar topology overlay |
-| `e2e:kubernetes:v1alpha1` | Agent Sandbox v1alpha1 compatibility |
-
-Kubernetes e2e environment variables:
-
-| Variable | Purpose |
-|---|---|
-| `OPENSHELL_E2E_KUBE_CONTEXT` | kubectl context for an existing cluster (skips k3d creation) |
-| `OPENSHELL_E2E_KUBE_TEST` | Scope to a single test (e.g. `smoke`) |
-| `OPENSHELL_E2E_KUBE_EXTRA_VALUES` | Colon-separated additional Helm values files |
-| `OPENSHELL_E2E_KUBE_CHART`, `OPENSHELL_E2E_KUBECONFIG` | Set by the harness for tests that upgrade the release, such as the supervisor pool scaling test: the chart it installed, and the kubeconfig passed as `--kubeconfig` to kubectl and helm. Set them yourself when running such a test directly against an existing release |
-| `OPENSHELL_E2E_KUBE_CONFORMANCE` | `0` skips the conformance suites that otherwise run before the lane's Rust tests |
-| `OPENSHELL_E2E_KUBE_TLS` | `1` reaches the gateway over mTLS through the port-forward; pair it with an overlay that keeps gateway TLS on, such as `ci/values-tls-port-forward.yaml` |
-| `OPENSHELL_E2E_KUBERNETES_FEATURES` | Cargo feature flags (default: `e2e,e2e-host-gateway,e2e-kubernetes`) |
-| `IMAGE_TAG` | Gateway/supervisor image tag (default: `latest` for existing clusters) |
-| `OPENSHELL_REGISTRY` | Image registry prefix (default: `ghcr.io/ai-openshell/openshell`) |
-| `GATEWAY_IMAGE` | Kubernetes gateway image repository or complete tagged/digest-pinned image reference; digests require `OPENSHELL_E2E_KUBE_BUILD_IMAGES=0` |
-| `SUPERVISOR_IMAGE` | Gateway/supervisor image repository or complete tagged/digest-pinned image reference; Kubernetes digests require `OPENSHELL_E2E_KUBE_BUILD_IMAGES=0` |
-| `SANDBOX_IMAGE` | Trusted sandbox runtime image repository or complete tagged/digest-pinned image reference |
-
-Run a single test directly with cargo:
-
-```shell
-cargo test --manifest-path e2e/rust/Cargo.toml --features e2e --test sync
-```
-
-The harness (`e2e/rust/src/harness/`) provides:
-
-| Module | Purpose |
-|---|---|
-| `binary` | Builds and resolves the `openshell` binary from the workspace |
-| `container` | Container-engine selection and support containers for proxy tests |
-| `sandbox` | `SandboxGuard` RAII type — creates sandboxes and deletes them on drop |
-| `output` | ANSI stripping and field extraction from CLI output |
-| `port` | `wait_for_port()` and `find_free_port()` for TCP testing |
-
 ## Environment Variables
 
 | Variable | Purpose |
 |---|---|
 | `OPENSHELL_GATEWAY` | Override active gateway name for E2E tests |
 | `OPENSHELL_GATEWAY_ENDPOINT` | Run E2E tests against an existing plaintext HTTP gateway endpoint |
-| `OPENSHELL_E2E_DRIVER` | Driver name exported by the e2e gateway wrapper (`kubernetes`) |
-| `OPENSHELL_E2E_KUBE_CONTEXT` | kubectl context for Kubernetes e2e (skips ephemeral k3d) |
-| `OPENSHELL_E2E_KUBE_TEST` | Scope Kubernetes e2e to a single test by name |

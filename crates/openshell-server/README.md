@@ -658,14 +658,15 @@ until the supervisor acknowledges the replacement. Hash inputs and encoding are
 shared with gateway-mediated routing in `openshell-core::app_listener`.
 
 Discovery accepts an explicit workspace or the existing all-workspaces selector;
-omission fails. Consumers of a finite grant open one watch per granted workspace
-and combine the resulting views, replacing only the updated workspace's routes.
-Workspace users retain role/scope/membership authorization for every requested
-workspace; all-workspaces access requires platform administration or a dedicated
-certificate grant. Discovery certificates carry `OU=discovery`, use the configured
-TLS client CA, and receive authority only through the operator-managed fingerprint
-mapping at `gateway.auth.discovery_grants_file`. They never become user/operator
-principals. Certificate expiry and grant removal are rechecked on active watches.
+omission fails. Consumers may combine separate workspace watches as query filters.
+Workspace users retain role/scope/membership authorization; all-workspaces access
+requires platform administration or a dedicated discovery identity.
+`gateway.mtls_auth.discovery_enabled` defaults to false. When enabled, verified
+client certificates with `OU=discovery` may read snapshots and watches across
+all workspaces, using the configured TLS client CA. They never become user/operator
+principals, even when discovery authentication is disabled. Active watches recheck
+certificate expiry. Certificate issuance and renewal use the same external
+management process as operator certificates.
 
 `gateway.auth.discovery.max_watches` (128) and `max_watches_per_principal` (64)
 bound concurrent watches per gateway process. Size these for the number of

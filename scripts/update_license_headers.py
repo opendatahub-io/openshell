@@ -72,7 +72,6 @@ EXCLUDE_DIRS: set[str] = {
     "deploy/konflux",
     "deploy/rhoai",
     "target",
-    "e2e/rust/target",
     "plans",
     "architecture/plans",
     "scripts/lint-mermaid/node_modules",

@@ -290,7 +290,7 @@ mod tests {
     use http_body_util::{BodyExt as _, Empty};
     use hyper::client::conn::http1;
     use hyper_util::rt::TokioIo;
-    use openshell_otel_test_support::{OtlpHttpTestServer, OtlpTestServer, ServerTls, TestPki};
+    use openshell_otel_test_support::{OtlpHttpTestServer, OtlpTestCollector, ServerTls, TestPki};
     use opentelemetry_proto::tonic::{
         collector::metrics::v1::ExportMetricsServiceRequest,
         common::v1::any_value,
@@ -336,14 +336,17 @@ mod tests {
                 let tls = openshell_otel::OtlpTls::from_files(Some(&ca), Some(&cert), Some(&key))
                     .unwrap();
 
-                let grpc = OtlpTestServer::start_with_tls(&server_tls).await;
-                let mut http = OtlpHttpTestServer::start_with_tls(&server_tls).await;
-                for (endpoint, protocol) in [
-                    (grpc.endpoint(), openshell_otel::Protocol::Grpc),
-                    (http.endpoint(), openshell_otel::Protocol::HttpProtobuf),
+                for protocol in [
+                    openshell_otel::Protocol::Grpc,
+                    openshell_otel::Protocol::HttpProtobuf,
                 ] {
+                    let collector = OtlpTestCollector::start_with_tls(
+                        &server_tls,
+                        protocol == openshell_otel::Protocol::HttpProtobuf,
+                    )
+                    .await;
                     let provider = meter_provider(&OtlpMetricsConfig {
-                        endpoint,
+                        endpoint: collector.endpoint(),
                         transport: CollectorTransport {
                             protocol,
                             headers: openshell_otel::parse_otlp_headers(
@@ -366,12 +369,18 @@ mod tests {
                     })
                     .await
                     .unwrap();
+                    match collector {
+                        OtlpTestCollector::Grpc(collector) => {
+                            let received = collector.shutdown().await;
+                            assert_eq!(received.metric_authorizations[0], "Bearer metrics");
+                        }
+                        OtlpTestCollector::Http(mut collector) => {
+                            let request = collector.next_export().await;
+                            assert_eq!(request.headers["authorization"], "Bearer metrics");
+                            assert_eq!(request.path, "/v1/metrics");
+                        }
+                    }
                 }
-                let received = grpc.shutdown().await;
-                assert_eq!(received.metric_authorizations[0], "Bearer metrics");
-                let request = http.next_export().await;
-                assert_eq!(request.headers["authorization"], "Bearer metrics");
-                assert_eq!(request.path, "/v1/metrics");
             })
             .await;
     }

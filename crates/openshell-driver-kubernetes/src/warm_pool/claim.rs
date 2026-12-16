@@ -730,6 +730,7 @@ impl KubernetesComputeDriver {
             descriptor,
             &auth,
             generate_proxy_ca_material().map_err(KubernetesDriverError::Message)?,
+            self.network_trust_bundle.as_ref(),
         )?;
         prepared
             .validate_activation(&registration)

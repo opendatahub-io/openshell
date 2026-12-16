@@ -661,18 +661,24 @@ kubectl -n openshell get pod <gateway-pod> -o jsonpath='{.spec.containers[0].vol
 kubectl -n openshell get pod <gateway-pod> -o jsonpath='{.spec.volumes[?(@.name=="gateway-state")]}{"\n"}'
 ```
 
-At sandbox creation or restart, the Kubernetes driver creates or verifies an
-immutable, content-addressed ConfigMap in the target sandbox namespace. Its
-name binds the effective gateway identity and normalized trust digest. The
-managed ConfigMap must have `openshell.ai/managed-by=openshell`, the matching
+At sandbox creation or restart of a dedicated-supervisor generation, the
+Kubernetes driver creates or verifies an immutable, content-addressed
+ConfigMap in the target sandbox namespace. Its name binds the effective
+gateway identity and normalized trust digest. The managed ConfigMap must have `openshell.ai/managed-by=openshell`, the matching
 `openshell.ai/gateway-id` label, and an
 `openshell.ai/additional-ca-generation` annotation. Different trust
 generations intentionally coexist so running sandboxes retain their startup
-trust. The supervisor Pod mounts the ConfigMap read-only at
+trust. The dedicated supervisor Pod mounts the ConfigMap read-only at
 `/etc/openshell/tls/additional/ca-bundle.pem` and receives
 `--additional-ca-bundle` for that path; the immutable flag plus the driver's
 per-creation digest and exact-byte validation close deletion/recreation races
 after the API check.
+
+With the shared supervisor topology, the driver creates no ConfigMap and the
+shared supervisor Pod has no mount. Each generation's launch material carries
+the bundle, and the shared supervisor writes it to that sandbox's private
+directory as `additional-ca.pem`. Older shared supervisors refuse launch
+material carrying the bundle; upgrade them before configuring it.
 
 Kubernetes RBAC cannot restrict `create` by `resourceNames` or restrict `get`
 by a name prefix. When this feature is enabled, the chart grants the gateway
@@ -1194,14 +1200,14 @@ helm -n openshell get values openshell | grep -E 'repository|tag|supervisorImage
 
 The gateway, sandbox, and supervisor images should use the same release tag. A stale runtime image can make sandbox behavior lag behind gateway policy or protocol changes. Kubernetes sandboxes take the configured supervisor and runtime images each time they start, so a sandbox that kept running through an upgrade uses its previous images until its next stop and start.
 
-For vulnerability reports, record the running image digest and scan that exact
-artifact. The gateway includes a pinned Distroless base; the supervisor includes
-Alpine packages updated at image build time. A dependency or base-image fix only
-reaches deployed containers after rebuilding, publishing, and redeploying the
-images. Compare findings against the SBOM for that digest, not just its mutable
-`latest` or `dev` tag.
-For gateway base refreshes, verify the installed libc package revision in each
-platform's SBOM; the binary's glibc compatibility floor is not its runtime version.
+For vulnerability reports, record the running image digest and check the SBOM
+for that digest and platform. The gateway and supervisor both pin Distroless
+Debian 13 bases. Check the installed `libc6` revision in both images and
+`libssl3t64` in the gateway. The binary's glibc compatibility floor does not
+identify the installed version. Experimental gateway builds also carry a cvc5
+solver built from source at `/usr/libexec/openshell/cvc5`, with its libraries
+in `cvc5-lib/`. A base update reaches running containers after the images are
+rebuilt, published, and redeployed.
 
 For plaintext local evaluation, confirm the chart has:
 
@@ -2109,19 +2115,18 @@ check shared session/revocation state every five seconds with a two-second deadl
 and close at credential/session expiry. Session cleanup runs in background without
 requiring another login.
 
-For discovery-only readers, verify the TLS client CA and an `OU=discovery`
-certificate whose lowercase DER SHA-256 fingerprint appears in the
-administrator-managed `openshell.gateway.auth.discovery_grants_file` JSON.
-Missing mappings, duplicate fingerprints, invalid scope combinations, and expired
-certificates fail closed. `OU=discovery` remains restricted even without a grants
-configuration and takes precedence over `OU=operator`. Configured grants files
-are validated at startup; reload failures produce rate-limited diagnostics.
-Verify the projected grant file on every replica;
-propagation precedes the gateway's one-second authorization and bounded collection
-rechecks. Do not replace a discovery identity with an operator certificate.
-Discovery requests explicitly select one workspace or all workspaces. A finite
-grant authorizes separate watches for each listed workspace; consumers combine
-their views. Check `openshell.gateway.auth.discovery.max_watches` (128) and
+For discovery-only readers, verify gateway TLS, the trusted client CA, an
+unexpired `OU=discovery` certificate, and
+`openshell.gateway.mtls_auth.discovery_enabled=true` on every gateway replica.
+The setting defaults to false and is independent of user/operator mTLS.
+Discovery certificates may read only route snapshots/watches, across all
+workspaces. They never fall back to user/operator access when disabled, including
+certificates also carrying `OU=operator`. Do not send an Authorization header.
+Issuance and renewal follow the operator certificate pattern; consumers must
+adopt replacement files and reconnect. Active discovery watches check expiry.
+Workspace selectors are query filters; separate workspace watches can be combined
+by a consumer.
+Check `openshell.gateway.auth.discovery.max_watches` (128) and
 `max_watches_per_principal` (64) against the subscription and consumer-replica
 counts on each gateway. Discovery is Experimental: upgrade gateways, supervisors,
 and consumers together when moving from leases to installation reports; mixed
