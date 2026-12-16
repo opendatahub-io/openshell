@@ -1531,15 +1531,37 @@ them. Kubernetes API-server and admission-webhook mutations of the live Pod are
 trusted cluster-operator behavior and are not used as Workspace User
 authorization inputs.
 
-Image-pull Secrets are selected by gateway configuration, not by sandbox
-callers, and do not participate in resource admission. In managed mode OpenShell
-creates an immutable copy of each configured Secret for every sandbox runtime
-generation and deletes it with that generation. Sandbox creation fails if a
-Secret with the generation name already exists. In shared and operator modes,
-the configured Secret must already exist in the sandbox namespace. The
-typed Kubernetes driver config does not support caller-selected Secret or
-ConfigMap volumes or environment references. Automatic service-account tokens
-and projected token volumes are prohibited.
+Image-pull Secrets are selected by gateway configuration by default and do not
+participate in resource admission. In managed mode OpenShell creates an
+immutable copy of each configured Secret for every sandbox runtime generation
+and deletes it with that generation. Sandbox creation fails if a Secret with the
+generation name already exists. In shared and operator modes, the configured
+Secret must already exist in the sandbox namespace.
+
+Callers may also select existing registry pull Secrets per request through
+`template.driver_config.kubernetes.pod.image_pull_secrets` (a list of Secret
+names, up to eight). This path is strictly opt-in: because the selection arrives
+in driver config, it requires `allow_driver_config = true`, and it additionally
+requires `allow_driver_config_image_pull_secrets = true`. The gateway also
+refuses to start with this flag unless `resource_admission.enabled = true` and at
+least one required label has the exact value `${workspace}`, because only a
+workspace-scoped label keeps one workspace from selecting another's Secrets. The
+admission opt-out and approval-only label maps that are otherwise valid
+therefore fail startup once you enable this flag. It is reference-only —
+OpenShell never uploads credentials, creates Secrets, or copies them across
+namespaces. Each selected Secret is admitted by the same workspace labels as
+caller PVCs and must exist in the sandbox namespace; the gateway appends the
+admitted names to the gateway-configured list. A caller name that duplicates a
+gateway-configured name is recorded as gateway-owned, not as the caller's own
+Secret, so if an operator later removes that name from the gateway list the
+sandbox loses it on restart and may fail to pull its image. Managed mode rejects any nonempty
+caller selection with `FailedPrecondition` before any lookup. Admitted Secrets
+are revalidated on restart and periodically, like other caller attachments; if
+an operator later disables `allow_driver_config_image_pull_secrets`, a sandbox
+that referenced caller Secrets is suspended and must be recreated. The typed
+Kubernetes driver config supports no other caller-selected Secret or ConfigMap
+volumes or environment references. Automatic service-account tokens and projected
+token volumes are prohibited.
 
 GPU device attachments are temporarily exempt from label admission. Existing
 GPU validation still applies. Explicit GPU device settings inside driver JSON
@@ -1597,9 +1619,15 @@ Helm exposes `server.drivers.kubernetes.allowDriverConfig`,
 `resourceAdmission.enabled`, and `resourceAdmission.requiredLabels`. The label
 map defaults to `null`, which uses code defaults without merging those keys
 into a custom map. The Helm chart grants PVC metadata reads only when
-`allowDriverConfig` is enabled. Split workspace releases must set the matching
-`gateway.allowDriverConfig=true` workspace-chart value. Never mark gateway
-database storage as attachable.
+`allowDriverConfig` is enabled. To enable caller-selected image-pull Secrets,
+set `allow_driver_config_image_pull_secrets` under
+`gatewayConfig."openshell.drivers.kubernetes"`; it has no `server` value. With
+`allow_driver_config` also enabled, the chart adds a namespace-scoped `get` on
+Secrets; it stays off in managed mode and never widens the managed-mode
+ClusterRole. Split workspace releases must set the
+matching `gateway.allowDriverConfig=true` and, when image-pull selection is
+enabled, `gateway.allowDriverConfigImagePullSecrets=true` workspace-chart values.
+Never mark gateway database storage as attachable.
 
 Each example is a complete TOML file for one compute driver. The examples repeat `[openshell]` and `[openshell.gateway]` so they stay copyable, and the driver tables list the accepted driver-specific keys. Drivers receive only their own tables, and the gateway rejects unknown gateway and driver fields.
 
@@ -1686,6 +1714,11 @@ service_account_name           = "openshell-sandbox"
 default_image                  = "nvcr.io/nvidia/base/ubuntu:24.04"
 image_pull_policy              = "if_not_present"
 image_pull_secrets             = ["regcred"]
+# Opt-in: let callers select existing registry pull Secrets by name via
+# template.driver_config.kubernetes.pod.image_pull_secrets. Requires
+# allow_driver_config = true as well. Reference-only and admitted by workspace
+# labels; rejected in managed mode. Defaults to false.
+# allow_driver_config_image_pull_secrets = true
 # Startup windows in seconds; defaults are 300.
 # runtime_bootstrap_grace_seconds = 900
 # sandbox_attach_request_timeout_seconds = 900

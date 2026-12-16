@@ -127,6 +127,21 @@ namespace. Legacy workloads without
 admission provenance need recreation. Do not
 automatically label control-plane resources or disable enforcement as a repair.
 
+Caller-selected image-pull Secrets (`driver_config.kubernetes.pod.image_pull_secrets`)
+are a separate, strictly opt-in path gated on
+`gatewayConfig."openshell.drivers.kubernetes".allow_driver_config_image_pull_secrets`
+(default false; `gateway.allowDriverConfigImagePullSecrets` in the
+`openshell-workspace` chart).
+Enabling it adds a `get secrets` rule to the sandbox-namespace Role so the driver
+can admit each selected Secret by metadata. Like PVCs, each caller-selected
+Secret must carry the workspace admission labels
+(`openshell.ai/sandbox-attachable=true` and
+`openshell.ai/sandbox-attachable-workspace=<workspace>`); namespace membership
+alone does not grant approval. A selection returning `FailedPrecondition` with
+the flag off, or an unlabeled Secret, is expected enforcement, not a bug.
+Managed mode rejects any non-empty caller selection outright and never grants
+`get secrets` (the managed-mode ClusterRole stays `create`/`delete` only).
+
 For Kubernetes mount-path conflicts, move caller PVC mounts away from
 `/.openshell` and `/run` to a data path such as `/data` or below `/sandbox`.
 These driver-managed paths remain reserved even for approved resources and

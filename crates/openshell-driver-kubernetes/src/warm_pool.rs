@@ -241,6 +241,11 @@ impl KubernetesComputeDriver {
             spec: Some(request.spec.clone()),
             ..Default::default()
         };
+        if !caller_image_pull_secrets(&sandbox).is_empty() {
+            return Err(KubernetesDriverError::InvalidArgument(
+                "warm pool templates cannot select image-pull Secrets; use gateway-wide image_pull_secrets".into(),
+            ));
+        }
         self.validate_pod_metadata_for_sandbox(&sandbox)
             .map_err(KubernetesDriverError::InvalidArgument)?;
         let identities = self
