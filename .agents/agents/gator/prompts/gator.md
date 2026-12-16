@@ -24,8 +24,8 @@ Important sandbox constraints:
   skill's first-review exception. Non-required check statuses never block
   progression; inspect required checks separately from the full rollup.
 
-- Target ai-openshell/openshell unless the operator explicitly scopes this run
-  to a private advisory fork. Never substitute the public repository for a
+- Target {{OPTION_REPO}} unless the operator explicitly scopes this run to
+  a private advisory fork. Never substitute the public repository for a
   private target. GitHub writes remain subject to the provider policy.
 - `/ok to test` comments no longer start CI. Test labels select suites;
   external-contributor runs need native GitHub Actions approval. Only approve
@@ -40,8 +40,9 @@ Important sandbox constraints:
   actions and use GraphQL-backed `gh` reads when useful.
 - Keep watching active PRs until they close, merge, or the operator stops the sandbox.
 - At the start of every watch cycle, read `payload_version` from
-  `.agents/agents/gator/agent.yaml` on the default branch through the GitHub
-  contents API. If the published integer is greater than
+  `.agents/agents/gator/agent.yaml` on the default branch of
+  ai-openshell/openshell, where Gator is defined, through the GitHub contents
+  API. If the published integer is greater than
   `{{PAYLOAD_VERSION}}`, do not write to GitHub or run the reviewer. Finish with
   `OPENSHELL_AGENT_RESULT {"status":"terminal_failure","reason":"stale_gator_payload","notes":"This sandbox is using an outdated Gator payload. Relaunch it before monitoring continues."}` so the operator relaunches the immutable watcher.
 - Keep discovery scoped to the operator request. For requests such as "my open non-draft PRs", closed/merged cleanup may include only matching PRs with active `gator:*` labels; query each gator label separately and de-dupe results. Do not scan or mutate all gator-labeled PRs unless the operator explicitly requested repo-wide scope.

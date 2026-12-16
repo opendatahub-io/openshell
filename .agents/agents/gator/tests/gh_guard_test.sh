@@ -8,6 +8,7 @@ set -euo pipefail
 GATOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT_DIR="$GATOR_DIR/bin"
 WRAPPER="$SCRIPT_DIR/gh"
+export OPENSHELL_AGENT_OPTION_REPO=ai-openshell/openshell
 
 assert_status() {
     local expected="$1"
@@ -540,8 +541,27 @@ ruby -ryaml -e '
   endpoints = YAML.safe_load_file(ARGV.fetch(0)).fetch("endpoints")
   writes = endpoints.flat_map { |e| e.fetch("rules", []) }
     .filter_map { |rule| rule["allow"] }.select { |rule| rule["method"] == "POST" }
-  abort "App cannot submit reviews to OpenShell" unless writes.any? { |rule| rule.fetch("path") == "/repos/ai-openshell/openshell/pulls/*/reviews" }
+  abort "App cannot submit reviews to the target" unless writes.any? { |rule| rule.fetch("path") == "/repos/{{OPTION_REPO}}/pulls/*/reviews" }
 ' "$profile"
+# Only ai-openshell/openshell keeps the advisory-fork and workflow-approval rules.
+render_profile() {
+    OPENSHELL_AGENT_OPTION_REPO="$1" bash -c '
+        while IFS= read -r line; do
+            if [[ "$line" =~ \#\ only-if\ OPTION_REPO=([^[:space:]]+) ]]; then
+                [[ "${BASH_REMATCH[1]}" == "$OPENSHELL_AGENT_OPTION_REPO" ]] || continue
+            fi
+            printf "%s\n" "${line//"{{OPTION_REPO}}"/$OPENSHELL_AGENT_OPTION_REPO}"
+        done' < "$(dirname "$WRAPPER")/../providers/$2.yaml"
+}
+for profile_name in github-gator github-app-gator; do
+    rendered="$(render_profile ai-openshell/desktop "$profile_name")"
+    if grep -Eq 'ghsa|/actions/runs/' <<< "$rendered"; then
+        echo "FAIL: $profile_name gives another repository openshell-only rules" >&2
+        exit 1
+    fi
+    grep -q '/actions/runs/\*/approve' <<< "$(render_profile ai-openshell/openshell "$profile_name")"
+done
+grep -q 'OpenShell-ghsa-' <<< "$(render_profile ai-openshell/openshell github-gator)"
 rm -rf "$approval_dir"
 
 printf 'PASS: gh same-SHA guard tests\n'
