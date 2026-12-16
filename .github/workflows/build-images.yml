@@ -48,6 +48,7 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/build-docker-image
+        if: env.COMPONENT != 'service-router-envoy' || hashFiles('crates/openshell-service-router-envoy/Cargo.toml') != ''
         with:
           component: ${{ env.COMPONENT }}
           binary: ${{ env.BINARY }}
@@ -71,6 +72,15 @@ jobs:
     env:
       COMPONENT: supervisor
       BINARY: openshell-supervisor
+      TARGET_SUFFIX: unknown-linux-gnu
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps: *build_steps
+
+  service-router-envoy:
+    env:
+      COMPONENT: service-router-envoy
+      BINARY: libopenshell_service_router_envoy.so
       TARGET_SUFFIX: unknown-linux-gnu
     runs-on: ubuntu-24.04
     timeout-minutes: 20

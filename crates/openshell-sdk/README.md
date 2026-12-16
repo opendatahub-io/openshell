@@ -268,3 +268,16 @@ These helpers use the raw client's authentication slot. They do not perform OIDC
 - Async-only. Tonic is async-native; callers needing a blocking call can wrap
   with their own runtime.
 - The curated surface will grow as more RPCs graduate from `raw`.
+
+## Connection errors
+
+`SdkError::Tls` covers malformed TLS material and definitive certificate
+rejection during connection establishment, preserving the underlying reason.
+`SdkError::Connect` covers TCP failures and transient handshake interruptions;
+plaintext transports always use connection-error wording. A TLS 1.3 peer can
+report rejection with the first RPC rather than during channel setup. Use
+`SdkError::is_definitive_transport_error()` to inspect either a local TLS error
+or a preserved RPC transport cause. Structured certificate rejections are
+terminal; handshake alerts such as `InternalError`/`HandshakeFailure` and
+corrupted TLS records remain transient. Untyped `InvalidData` remains terminal
+when HTTP/2 has erased the underlying TLS type.

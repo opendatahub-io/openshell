@@ -4,6 +4,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "tests/policy-conformance"]
+exclude = ["crates/openshell-service-router-envoy"]
 
 [workspace.package]
 version = "0.0.0"

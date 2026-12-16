@@ -141,6 +141,40 @@ jobs:
           retention-days: 5
           if-no-files-found: error
 
+  service-router-envoy:
+    name: Envoy service router module (${{ matrix.arch }})
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.checkout-ref || github.sha }}
+      - uses: ./.github/actions/setup-nix
+        with:
+          prepare-shell: "true"
+          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - uses: ./.github/actions/setup-rust
+        if: hashFiles('crates/openshell-service-router-envoy/Cargo.toml') != ''
+        with:
+          cache-key: service-router-envoy-v1
+          workspaces: crates/openshell-service-router-envoy -> target
+      - uses: ./.github/actions/build-service-router-envoy
+        if: hashFiles('crates/openshell-service-router-envoy/Cargo.toml') != ''
+        with:
+          arch: ${{ matrix.arch }}
+          cargo-version: ${{ inputs.cargo-version }}
+
   runtimes:
     name: ${{ matrix.binary }} (${{ matrix.triple }})
     env:

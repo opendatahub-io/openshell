@@ -80,32 +80,35 @@ runs:
           done
         done
 
-    - name: Build ${{ inputs.component }} image
+    - name: Prepare image outputs
+      id: outputs
       shell: bash
       env:
         COMPONENT: ${{ inputs.component }}
-        DOCKER_TARGET: ${{ inputs.docker-target || inputs.component }}
-        IMAGE_TAG: ${{ inputs.image-tag }}
         PUSH_IMAGE: ${{ inputs.push }}
       run: |
         install -d artifacts/images
-        push_args=()
+        echo 'value<<EOF' >> "$GITHUB_OUTPUT"
         if [[ "${PUSH_IMAGE}" == "true" ]]; then
-          push_args+=(--output "type=image,push=true,oci-mediatypes=true,oci-artifact=true")
+          echo 'type=image,push=true,oci-mediatypes=true,oci-artifact=true' >> "$GITHUB_OUTPUT"
         fi
-        docker buildx build \
-          --builder openshell \
-          --platform linux/amd64,linux/arm64 \
-          --file deploy/docker/Dockerfile.${COMPONENT} \
-          --target "${DOCKER_TARGET}" \
-          --tag ghcr.io/ai-openshell/openshell/${COMPONENT}:${IMAGE_TAG} \
-          --cache-from type=gha,scope=${COMPONENT} \
-          --cache-to type=gha,mode=max,scope=${COMPONENT} \
-          --provenance=mode=min \
-          --attest type=sbom \
-          "${push_args[@]}" \
-          --output "type=oci,dest=artifacts/images/${COMPONENT}.tar,oci-mediatypes=true,oci-artifact=true" \
-          .
+        echo "type=oci,dest=artifacts/images/${COMPONENT}.tar,oci-mediatypes=true,oci-artifact=true" >> "$GITHUB_OUTPUT"
+        echo EOF >> "$GITHUB_OUTPUT"
+
+    - name: Build ${{ inputs.component }} image
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+      with:
+        context: .
+        builder: openshell
+        platforms: linux/amd64,linux/arm64
+        file: deploy/docker/Dockerfile.${{ inputs.component }}
+        target: ${{ inputs.docker-target || inputs.component }}
+        tags: ghcr.io/ai-openshell/openshell/${{ inputs.component }}:${{ inputs.image-tag }}
+        cache-from: type=gha,version=2,scope=${{ inputs.component }}
+        cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,version=2,mode=max,scope={0}', inputs.component) || '' }}
+        provenance: mode=min
+        sbom: true
+        outputs: ${{ steps.outputs.outputs.value }}
 
     # E2E jobs load these instead of pulling from a registry, so fork pull
     # requests, which cannot push, still run E2E. skopeo ships on the
