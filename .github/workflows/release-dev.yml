@@ -100,6 +100,7 @@ jobs:
     uses: ./.github/workflows/build-images.yml
     with:
       checkout-ref: ${{ github.sha }}
+      experimental: true
 
   prepare-integration:
     needs: [build-binaries-linux, build-binaries-macos, build-images]

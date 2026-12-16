@@ -434,7 +434,6 @@ These are the primary `mise` tasks for day-to-day development:
 | -------------------- | ------------------------------------------------------- |
 | `mise run sandbox`   | Create or reconnect to the dev sandbox                  |
 | `mise run test`      | Default test suite                                      |
-| `mise run e2e:kubernetes` | End-to-end tests against a Helm-deployed gateway   |
 | `mise run ci`        | Full local CI checks (lint, compile/type checks, tests) |
 | `mise run docs`      | Validate Fern docs locally                              |
 | `mise run helm:docs` | Regenerate the Helm chart README                        |
@@ -452,6 +451,7 @@ These are the primary `mise` tasks for day-to-day development:
 | `crates/openshell-policy-cedar-schema/` | Canonical Cedar schema and entity, action, and context names, linked only with the `experimental` feature |
 | `crates/openshell-policy-cedar-adapter/` | Cedar analysis adapted to policy messages for gateway and runtime composition |
 | `crates/openshell-policy-cedar-runtime/` | Cedar implementation of the shared runtime contracts, selected by supervisor composition |
+| `crates/openshell-policy-cedar-analysis/` | Symbolic analysis of Cedar policies with the cvc5 solver, linked only with the gateway `experimental` feature |
 | `crates/openshell-policy-runtime-interface/` | Shared policy decisions, request metadata, snapshots, and staged reload contracts; no engine implementations |
 | `crates/openshell-prover-cli/` | Standalone local policy boundary checker |
 | `proto/`        | Protocol buffer definitions and [public API conventions](proto/README.md) |

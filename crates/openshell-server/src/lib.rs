@@ -38,6 +38,8 @@ mod ocsf_log;
 mod otel_tracing;
 mod pagination;
 mod persistence;
+#[cfg(feature = "experimental")]
+mod policy_analysis;
 pub(crate) mod policy_store;
 mod provider_profile_sources;
 mod provider_refresh;
@@ -337,6 +339,10 @@ pub struct ServerState {
 
     /// Persistence store.
     pub store: Arc<Store>,
+
+    /// Symbolic analysis of Cedar policies.
+    #[cfg(feature = "experimental")]
+    pub(crate) policy_analysis: policy_analysis::PolicyAnalysis,
 
     /// Compute orchestration over the configured driver.
     pub compute: ComputeRuntime,
@@ -706,6 +712,8 @@ impl ServerState {
         Ok(Self {
             config,
             store,
+            #[cfg(feature = "experimental")]
+            policy_analysis: policy_analysis::PolicyAnalysis::discover(),
             compute,
             credentials,
             refresh,
@@ -1266,6 +1274,11 @@ pub(crate) async fn run_server(
 
     let state = Arc::new(state);
     state.configure_lifecycle_notifications();
+    #[cfg(feature = "experimental")]
+    {
+        let analysis = state.policy_analysis.clone();
+        tokio::spawn(async move { analysis.log_availability().await });
+    }
 
     // Install the recorder before the endpoint-status startup reconciliation so
     // the lock waits and timeouts recorded there are exported. Its listener
@@ -4389,11 +4402,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn discovery_certificates_never_gain_user_or_operator_authority_without_grants() {
-        for (restricted, mixed_operator) in
-            [(false, false), (true, false), (false, true), (true, true)]
-        {
-            use rustls::pki_types::CertificateDer;
+    async fn discovery_certificates_are_opt_in_and_never_gain_user_or_operator_authority() {
+        for (restricted, mixed_operator, user_auth) in [
+            (false, false, false),
+            (false, false, true),
+            (true, false, false),
+            (true, false, true),
+            (false, true, false),
+            (false, true, true),
+            (true, true, false),
+            (true, true, true),
+        ] {
             let dir = tempdir().unwrap();
             let (ca, ca_key) = generate_test_certs_with_ca(dir.path());
             let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
@@ -4414,21 +4433,17 @@ mod tests {
             let client_key = openshell_crypto::pki::generate_keypair().unwrap();
             let client =
                 openshell_crypto::pki::signed_by(params, &client_key, &ca, &ca_key).unwrap();
-            let client_cert = CertificateDer::from(client.der().to_vec());
             let key_pem = client_key.serialize_pem().unwrap();
             let client_pem_key = key_pem.clone();
-            let fingerprint = hex::encode(openshell_crypto::sha256(client_cert.as_ref()).unwrap());
-            fs::write(dir.path().join("grants.json"),serde_json::to_vec(&serde_json::json!({"readers":[{"certificate_sha256":fingerprint,"all_workspaces":true}]})).unwrap()).unwrap();
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let mut state = test_state(addr, false).await;
             let inner = Arc::get_mut(&mut state).unwrap();
-            inner.config.auth.allow_unauthenticated_users = false;
-            inner.config.mtls_auth.enabled = true;
+            inner.config.auth.allow_unauthenticated_users = !restricted;
+            inner.config.mtls_auth.enabled = user_auth;
             inner.config.mtls_auth.operator_enabled = mixed_operator;
             inner.admin_role.clear();
-            inner.config.auth.discovery_grants_file =
-                restricted.then(|| dir.path().join("grants.json"));
+            inner.config.mtls_auth.discovery_enabled = restricted;
             inner.config.supervisor_app_listener.enabled = true;
             inner.config.tls = Some(openshell_core::TlsConfig {
                 cert_path: dir.path().join("server-cert.pem"),
@@ -4559,23 +4574,6 @@ mod tests {
                 .unwrap()
                 .into_inner();
             assert!(watch.message().await.unwrap().is_some());
-            fs::write(dir.path().join("grants.json"), r#"{"readers":[]}"#).unwrap();
-            assert_eq!(
-                tokio::time::timeout(Duration::from_secs(3), watch.message())
-                    .await
-                    .unwrap()
-                    .unwrap_err()
-                    .code(),
-                tonic::Code::PermissionDenied
-            );
-            assert_eq!(
-                discovery
-                    .get_service_route_snapshot(request())
-                    .await
-                    .unwrap_err()
-                    .code(),
-                tonic::Code::PermissionDenied
-            );
             stop_listener(shutdown, handle).await;
         }
     }

@@ -780,10 +780,14 @@ pub struct GatewayAuditConfig {
 /// of each sandbox an event records.
 pub const MAX_CAPTURED_SANDBOX_LABELS: usize = 16;
 
-/// mTLS user authentication for gateway users.
+/// mTLS authentication for gateway users, operators, and discovery readers.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MtlsAuthConfig {
+    /// Enable read-only, gateway-wide discovery for verified certificates with OU=discovery.
+    /// Independent of user and operator authentication; defaults off.
+    #[serde(default)]
+    pub discovery_enabled: bool,
     /// Enable gateway-wide operators authenticated by verified certificates with OU=operator.
     /// Independent of ordinary mTLS user authentication; defaults off.
     #[serde(default)]
@@ -799,9 +803,6 @@ pub struct MtlsAuthConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GatewayAuthConfig {
-    /// Operator-managed JSON discovery certificate grant file, reloaded on requests/watches.
-    #[serde(default)]
-    pub discovery_grants_file: Option<PathBuf>,
     /// Concurrent discovery-watch admission limits, per gateway process.
     #[serde(default)]
     pub discovery: DiscoveryLimits,

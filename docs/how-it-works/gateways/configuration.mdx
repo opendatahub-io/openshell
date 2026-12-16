@@ -225,6 +225,19 @@ reads the mounted bundle and folds it into its system roots. Remote and custom
 compute drivers reject this setting because the compute-driver protocol does
 not carry the normalized material.
 
+With a shared Kubernetes supervisor topology, each sandbox generation's launch
+material carries the bundle instead of a ConfigMap. The bundle, the headers of
+the supervisor OTLP exports, including headers the gateway reads from its
+environment, and their TLS files (`ca_file`, `cert_file`, and `key_file`) must
+total at most 192 KiB as encoded in the launch material, where each line break
+counts as two bytes. Exports with the same three files count them once; a CA
+file shared by exports with different client certificates counts once for each
+export. The gateway refuses a larger total at startup. The rest of
+the 256 KiB launch limit holds each generation's credentials. Upgrade
+the shared supervisors before you configure the bundle, because older
+supervisors refuse launch material that carries it. To downgrade, remove the
+bundle and stop and start every affected sandbox first.
+
 ### Lifecycle and certificate rollover
 
 This is **global gateway configuration**, not a per-sandbox setting. Source
@@ -1052,7 +1065,7 @@ protocol = "http/protobuf"
 headers  = { x-mlflow-experiment-id = "0" }
 ```
 
-Use an `https://` endpoint for TLS over either protocol. The gateway verifies the collector certificate against the system trust roots, or only against the PEM certificates in `ca_file` when it is set. Set `cert_file` and `key_file` together to present a PEM client certificate to a collector that requires one. The gateway reads these files at startup and fails to start if one is unreadable, larger than 64 KiB, or holds no usable PEM, if the key does not match the certificate, or if one is set for an `http://` endpoint. A relative path uses the gateway's working directory. Supervisors receive each distinct set of files once, however many tables share it, and the files they receive may total at most 192 KiB. A shared supervisor's launch credentials, these files and headers included, may total at most 256 KiB, so large headers alongside large TLS files can still stop sandboxes from launching on one. Compute drivers and supervisors use the same CA and client certificate for their own exports, and the agent trace relay uses its collector's. Supervisors receive the file contents with their launch credentials, never through the sandbox environment or file system, so the collector cannot tell a supervisor's exports from the gateway's by certificate. The private key is stored with each sandbox's launch credentials wherever its compute driver keeps them, such as a Kubernetes Secret. The VM driver receives the trace collector's file paths. A standalone compute driver reads its own with `--otlp-ca-file`, `--otlp-cert-file`, and `--otlp-key-file`.
+Use an `https://` endpoint for TLS over either protocol. The gateway verifies the collector certificate against the system trust roots, or only against the PEM certificates in `ca_file` when it is set. Set `cert_file` and `key_file` together to present a PEM client certificate to a collector that requires one. The gateway reads these files at startup and fails to start if one is unreadable, larger than 64 KiB, or holds no usable PEM, if the key does not match the certificate, or if one is set for an `http://` endpoint. A relative path uses the gateway's working directory. Supervisors receive each distinct set of files once, however many tables share it, and the files they receive may total at most 192 KiB. A shared supervisor's launch credentials, these files, headers, and any additional destination CA included, may total at most 256 KiB, so large headers alongside large TLS files can still stop sandboxes from launching on one. Compute drivers and supervisors use the same CA and client certificate for their own exports, and the agent trace relay uses its collector's. Supervisors receive the file contents with their launch credentials, never through the sandbox environment or file system, so the collector cannot tell a supervisor's exports from the gateway's by certificate. The private key is stored with each sandbox's launch credentials wherever its compute driver keeps them, such as a Kubernetes Secret. The VM driver receives the trace collector's file paths. A standalone compute driver reads its own with `--otlp-ca-file`, `--otlp-cert-file`, and `--otlp-key-file`.
 
 Without `tls_reload_interval_seconds`, the files are read once, and rotating a certificate means restarting the gateway. Set `tls_reload_interval_seconds` to a whole number of seconds greater than zero, in a table that sets `ca_file`, `cert_file`, or `key_file`, and the gateway reads that table's files again at that interval. When their contents change, new connections to the collector use them, and open connections keep the settings they connected with. If the files cannot be used, such as a key that no longer matches its certificate, the gateway keeps the last valid TLS settings, reports the failure, and retries automatically. Each reload that applies, fails, or recovers is logged and recorded as an OCSF configuration change. Sandbox supervisors, the only clients of the agent collector, receive the files the gateway read at startup; reloads do not reach them, including sandboxes created after a reload. Compute drivers the gateway runs reload the trace collector's files at the same interval. A standalone compute driver reloads its own at the interval set with `--otlp-tls-reload-interval-seconds`, and otherwise, or when it comes from an earlier release, reads them once. Supervisors and external compute drivers from an earlier release than the gateway reject launch credentials that carry TLS material, and an earlier VM driver rejects the TLS file flags, so when a collector sets TLS files, upgrade them with or before the gateway. A gateway rolled back to an earlier release cannot read the stored launch credentials of sandboxes created with TLS material, so delete and recreate those sandboxes after a rollback.
 
@@ -2701,7 +2714,7 @@ and HTTP authority when routing directly to the endpoint. Remove absent routes
 from successful replacements. `expires_at` is a refresh hint, not a supervisor
 serving deadline. Consumers choose cache retention during API errors; an error
 does not mean the workspace has no routes. Watches end after one minute; reconnect and
-relist when they end. Use [discovery reader grants](#discovery-reader-grants) for noninteractive route consumers.
+relist when they end. Use [discovery reader certificates](#discovery-reader-certificates) for noninteractive route consumers.
 
 Discovery limits apply per gateway process: 4 MiB of installation payloads per
 workspace and 4 MiB per combined snapshot, with a ten-second request deadline.
@@ -2795,58 +2808,46 @@ on loopback, so clients can present an mTLS identity. The separate plaintext
 loopback service listener cannot accept a client-certificate identity or browser
 sessions; use an explicit gateway bearer credential there.
 
-### Discovery reader grants
+### Discovery reader certificates
 
-Configure an administrator-managed JSON file to authorize noninteractive route
-readers without workspace membership or operator access:
+Enable a discovery-only mTLS identity for noninteractive route consumers:
 
 ```toml
-[openshell.gateway.auth]
-discovery_grants_file = "/run/discovery/grants.json"
+[openshell.gateway.mtls_auth]
+discovery_enabled = true
 ```
 
-This requires gateway TLS and a configured client CA. Issue each reader a
-client-authentication certificate from that CA with `OU=discovery`. This reserved
-OU always restricts the certificate to discovery, including when the grants file
-is unconfigured, removed, or invalid. It never grants user or operator authority,
-even with an additional `OU=operator`. A missing mapping denies access. Map the exact
-lowercase SHA-256 fingerprint of its DER leaf certificate in the grant file:
+This setting defaults to `false`, requires TLS and a configured client CA, and
+is independent of user and operator mTLS authentication. A verified, unexpired
+client-authentication certificate with `OU=discovery` may call only
+`GetServiceRouteSnapshot` and `WatchServiceRoutes`, across all workspaces.
+Workspace selectors filter results; they do not restrict the certificate's
+authority. The application listener must also be enabled for discovery to serve
+routes.
 
-```json
-{
-  "readers": [
-    {"certificate_sha256": "<64 lowercase hex digits>", "workspaces": ["team-a", "team-b"]},
-    {"certificate_sha256": "<another certificate fingerprint>", "all_workspaces": true}
-  ]
-}
-```
+Setting `discovery_enabled` to either value leaves user mTLS automatic when
+`enabled` is omitted: it defaults on with a client CA and no OIDC issuer,
+including issuers supplied through the environment. Set `enabled` explicitly
+to override that default.
 
-The gateway validates a configured file at startup, including empty/missing paths
-and JSON/schema errors. A valid empty `readers` list denies all reader identities.
-Failed reloads deny access and emit rate-limited diagnostics with the file path
-and error category or JSON line/column; grant contents are not logged.
+Discovery identities have no user, operator, application, exec, forwarding,
+provider, or administrative authority. They remain restricted when
+`discovery_enabled=false` and takes precedence over an additional `OU=operator`.
+Combining the certificate with bearer credentials is rejected. Restrict issuance
+under the trusted client CA: an accepted discovery certificate can read route
+locations throughout the installation.
 
-Each entry selects either a nonempty workspace set or all workspaces. Only
-`GetServiceRouteSnapshot` and `WatchServiceRoutes` accept this identity. It grants
-no user, application, exec, forwarding, provider, or administrative access.
-Combining a discovery certificate with bearer credentials is rejected.
+Certificate issuance and renewal follow the
+[operator certificate pattern](/kubernetes/managing-certificates#issue-an-operator-client-certificate).
+Use `OU=discovery` and enable `discovery_enabled` instead of `operator_enabled`.
+cert-manager or another external issuer manages the certificate. Consumers adopt
+renewed certificate/key files and reconnect.
+Discovery requests and active watches recheck certificate expiry. Removing CA
+trust applies to new TLS handshakes; close existing connections when revoking
+trust. Disable discovery authentication and restart gateway replicas to disable
+this identity class.
 
-Upgrade every gateway replica to a version supporting discovery-only certificates
-before provisioning reader identities. Mount the same administrator-controlled
-mapping on every replica. Keep
-it writable only by the administrator and update it atomically. The gateway
-reloads it on requests and watch refreshes. Removing a fingerprint revokes its
-authority on existing connections. Grant-file reads have a two-second deadline;
-watches recheck at one-second refreshes and after bounded collection. Allow up
-to sixteen seconds for collection and a backpressured watch to terminate, plus
-file propagation to each replica in the deployment's revocation bound. Missing or invalid files fail
-closed; consumers choose cache retention during discovery errors.
-Certificates are also checked against their handshake-derived expiry.
-
-For rotation, add the replacement fingerprint, project the new certificate/key
-to the consumer, then remove the old fingerprint. The proxy reloads mounted
-identity and trust files on reconnect. No certificate issuance or renewal is
-performed by the gateway.
+Upgrade all gateway replicas together before provisioning discovery identities.
 
 Snapshot and watch requests reserve caller/global capacity before workspace
 lookups. Setup and each watch refresh have a ten-second deadline covering
@@ -2858,13 +2859,13 @@ Select one workspace per snapshot or watch:
 {"workspaceScope":{"workspace":"team-a"}}
 ```
 
-For a finite grant, open one watch per granted workspace and combine the views.
+To select several workspaces, open one watch per workspace and combine the views.
 Each snapshot replaces only that workspace's routes. Keep each workspace's
 replacement and error state separate. Select the whole platform with `workspaceScope.allWorkspaces`;
 all-workspaces discovery has no fixed workspace-count ceiling. It includes future
 active workspaces and omits terminating ones, with a 4-MiB active-workspace metadata
-budget and the collection deadline. A finite grant cannot request whole-platform
-scope. Ordinary workspace users retain their membership checks.
+budget and the collection deadline. Ordinary workspace users retain their membership checks; their credentials do not gain
+installation-wide authority from this setting.
 
 All-workspace requests use principal/global capacity independently of
 per-workspace tenant quotas. Installation-record limits apply per workspace;

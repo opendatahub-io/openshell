@@ -296,6 +296,9 @@ driver creates a separate managed ConfigMap in each target sandbox namespace
 and mounts it only in the dedicated supervisor Pod at
 `/etc/openshell/tls/additional/ca-bundle.pem`. That supervisor receives the
 path through `--additional-ca-bundle` and folds the bundle into system roots.
+With the shared supervisor topology, the driver creates no ConfigMap; each
+sandbox generation's launch material carries the bundle to the shared
+supervisor.
 The configured roots augment default destination trust. They do not configure
 the corporate proxy, OIDC, or gateway callback mTLS trust.
 

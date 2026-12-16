@@ -9,6 +9,43 @@ mod tls;
 pub use http::{HttpExport, OtlpHttpTestServer};
 pub use tls::{AlpnRecorder, PemIdentity, ServerTls, SilentTlsListener, TestPki};
 
+/// The running collector for a test that exercises both OTLP protocols.
+pub enum OtlpTestCollector {
+    Grpc(OtlpTestServer),
+    Http(OtlpHttpTestServer),
+}
+
+impl OtlpTestCollector {
+    /// Start a TLS collector for OTLP/HTTP when `http_protobuf` is set, gRPC otherwise.
+    pub async fn start_with_tls(tls: &ServerTls, http_protobuf: bool) -> Self {
+        if http_protobuf {
+            Self::Http(OtlpHttpTestServer::start_with_tls(tls).await)
+        } else {
+            Self::Grpc(OtlpTestServer::start_with_tls(tls).await)
+        }
+    }
+
+    #[must_use]
+    pub fn endpoint(&self) -> &str {
+        match self {
+            Self::Grpc(collector) => collector.endpoint(),
+            Self::Http(collector) => collector.endpoint(),
+        }
+    }
+}
+
+/// End one span and flush the provider on a blocking thread, leaving the
+/// async runtime free to drive the collector.
+pub fn spawn_trace_export(
+    provider: openshell_otel::SdkTracerProvider,
+    span_name: &'static str,
+) -> tokio::task::JoinHandle<opentelemetry_sdk::error::OTelSdkResult> {
+    use opentelemetry::trace::{Tracer as _, TracerProvider as _};
+
+    provider.tracer("test").in_span(span_name, |_| {});
+    tokio::task::spawn_blocking(move || provider.force_flush())
+}
+
 /// Helpers for tests that exercise the supervisor's agent trace relay from
 /// the agent side: the attribution keys the relay sets and a builder for the
 /// protobuf export request an SDK would send.
@@ -102,13 +139,50 @@ pub async fn tracing_test_lock() -> tokio::sync::MutexGuard<'static, ()> {
     guard
 }
 
+/// An in-memory exporter and its provider. The caller supplies the tracing
+/// subscriber and controls where it is installed.
+pub struct InMemorySpans {
+    exporter: opentelemetry_sdk::trace::InMemorySpanExporter,
+    provider: opentelemetry_sdk::trace::SdkTracerProvider,
+}
+
+impl Default for InMemorySpans {
+    fn default() -> Self {
+        let exporter = opentelemetry_sdk::trace::InMemorySpanExporter::default();
+        let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+            .with_simple_exporter(exporter.clone())
+            .build();
+        Self { exporter, provider }
+    }
+}
+
+impl InMemorySpans {
+    #[must_use]
+    pub fn provider(&self) -> &opentelemetry_sdk::trace::SdkTracerProvider {
+        &self.provider
+    }
+
+    /// Finished spans, after flushing the provider.
+    #[must_use]
+    pub fn finished(&self) -> Vec<opentelemetry_sdk::trace::SpanData> {
+        self.provider.force_flush().expect("flush spans");
+        self.exporter.get_finished_spans().expect("finished spans")
+    }
+
+    /// The single finished span. Panics if the test exported any other count.
+    #[must_use]
+    pub fn only_finished(&self) -> opentelemetry_sdk::trace::SpanData {
+        let [span] = self.finished().try_into().expect("one finished span");
+        span
+    }
+}
+
 /// Captures finished spans in memory for the lifetime of the value.
 ///
 /// Holds [`tracing_test_lock`] and installs a thread-local subscriber, so
 /// spans created on the test's task are exported to the in-memory exporter.
 pub struct SpanCapture {
-    exporter: opentelemetry_sdk::trace::InMemorySpanExporter,
-    provider: opentelemetry_sdk::trace::SdkTracerProvider,
+    spans: InMemorySpans,
     _subscriber: tracing::subscriber::DefaultGuard,
     _lock: tokio::sync::MutexGuard<'static, ()>,
 }
@@ -118,15 +192,11 @@ impl SpanCapture {
         use tracing_subscriber::layer::SubscriberExt as _;
 
         let lock = tracing_test_lock().await;
-        let exporter = opentelemetry_sdk::trace::InMemorySpanExporter::default();
-        let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
-            .with_simple_exporter(exporter.clone())
-            .build();
-        let subscriber =
-            tracing_subscriber::registry().with(openshell_otel::layer(&provider, "span-capture"));
+        let spans = InMemorySpans::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(openshell_otel::layer(spans.provider(), "span-capture"));
         Self {
-            exporter,
-            provider,
+            spans,
             _subscriber: tracing::subscriber::set_default(subscriber),
             _lock: lock,
         }
@@ -135,10 +205,8 @@ impl SpanCapture {
     /// Finished spans named `name`, after flushing the provider.
     #[must_use]
     pub fn finished(&self, name: &str) -> Vec<opentelemetry_sdk::trace::SpanData> {
-        self.provider.force_flush().expect("flush spans");
-        self.exporter
-            .get_finished_spans()
-            .expect("finished spans")
+        self.spans
+            .finished()
             .into_iter()
             .filter(|span| span.name == name)
             .collect()
@@ -164,12 +232,14 @@ pub async fn assert_compute_driver_tracing(
 
     let _tracing_lock = tracing_test_lock().await;
     let collector = OtlpTestServer::start().await;
-    let (provider, error) = descriptor.provider_for(
+    let (provider, error) = descriptor.provider_for_config(
         Some(collector.endpoint()),
-        &openshell_otel::CollectorTransport::default(),
-        service_version,
-        Some("test-gateway"),
-        Some(descriptor.compute_driver()),
+        openshell_otel::DriverProviderConfig {
+            transport: &openshell_otel::CollectorTransport::default(),
+            service_version,
+            gateway_name: Some("test-gateway"),
+            compute_driver: Some(descriptor.compute_driver()),
+        },
     );
     assert!(error.is_none(), "valid OTLP endpoint should configure");
     let provider = provider.expect("provider");

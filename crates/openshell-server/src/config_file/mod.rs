@@ -33,7 +33,7 @@ use openshell_core::proto::{
 use openshell_core::sandbox_env::OtlpProtocol;
 use openshell_core::{
     ExtensionBindingPolicy, GatewayAuditConfig, GatewayAuthConfig, GatewayInterceptorConfig,
-    GatewayJwtConfig, GatewayProviderProfileSourceConfig, MtlsAuthConfig, OidcConfig,
+    GatewayJwtConfig, GatewayProviderProfileSourceConfig, OidcConfig,
 };
 use rustls::pki_types::pem::{PemObject, SectionKind};
 use serde::{Deserialize, Serialize};
@@ -251,7 +251,7 @@ pub struct GatewayFileSection {
     #[serde(default)]
     pub provider_profile_sources: Option<Vec<GatewayProviderProfileSourceConfig>>,
     #[serde(default)]
-    pub mtls_auth: Option<MtlsAuthConfig>,
+    pub mtls_auth: Option<MtlsAuthFileConfig>,
     #[serde(default)]
     pub audit: Option<GatewayAuditConfig>,
     #[serde(default)]
@@ -334,6 +334,27 @@ impl SupervisorPoolConfig {
                     value as usize
                 }),
         )
+    }
+}
+
+/// Certificate authentication settings before startup resolves automatic defaults.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MtlsAuthFileConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub operator_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery_enabled: Option<bool>,
+}
+
+impl MtlsAuthFileConfig {
+    /// Discovery configuration leaves omitted user auth automatic. Tables from
+    /// before discovery retain their existing default of disabled user auth.
+    pub fn user_auth_override(&self) -> Option<bool> {
+        self.enabled
+            .or_else(|| self.discovery_enabled.is_none().then_some(false))
     }
 }
 
@@ -532,6 +553,21 @@ impl OtlpConfig {
                     })
             })
             .sum()
+    }
+
+    /// Bytes the supervisor exports' headers and TLS files take in each
+    /// shared launch bundle, as JSON-encoded there.
+    pub fn supervisor_launch_bytes(&self) -> usize {
+        fn encoded(value: &impl Serialize) -> usize {
+            serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
+        }
+        let headers = crate::otel_tracing::supervisor_otlp_headers(Some(self));
+        let tls = crate::otel_tracing::supervisor_otlp_tls(Some(self));
+        [&headers.traces, &headers.ocsf, &headers.agent]
+            .into_iter()
+            .flatten()
+            .map(encoded)
+            .fold(encoded(&tls.materials), usize::saturating_add)
     }
 
     /// The exports that compute drivers pass to supervisors.
@@ -827,6 +863,15 @@ impl std::fmt::Debug for OtlpHeaders {
 }
 
 impl OtlpCollectorConfig {
+    /// Transport for exporters built by the gateway.
+    pub(crate) fn transport(&self) -> openshell_otel::CollectorTransport {
+        openshell_otel::CollectorTransport {
+            protocol: self.protocol.into(),
+            headers: self.headers.header_map(),
+            tls: self.tls.clone(),
+        }
+    }
+
     /// How often the TLS files are read again, when they are.
     pub fn tls_reload_interval(&self) -> Option<std::time::Duration> {
         self.tls_reload_interval_seconds
