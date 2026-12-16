@@ -99,6 +99,7 @@ struct ProviderState {
     delete_provider_profile_requests: Arc<Mutex<Vec<String>>>,
     fail_configure_refresh_message: Arc<Mutex<Option<String>>>,
     fail_rotate_refresh_message: Arc<Mutex<Option<String>>>,
+    rotation_last_error: Arc<Mutex<Option<String>>>,
     fail_delete_provider_message: Arc<Mutex<Option<String>>>,
     fail_delete_provider_profile_message: Arc<Mutex<Option<String>>>,
     sandbox_providers: Arc<Mutex<HashMap<String, Vec<String>>>>,
@@ -1174,10 +1175,18 @@ impl OpenShell for TestOpenShell {
         if let Some(message) = rotate_failure {
             return Err(Status::internal(message));
         }
+        let rotation_error = self.state.rotation_last_error.lock().await.take();
         let mut refresh_statuses = self.state.refresh_statuses.lock().await;
         let status = refresh_statuses
             .get_mut(&(provider_name.clone(), credential_key.clone()))
             .ok_or_else(|| Status::not_found("provider refresh state not found"))?;
+        if let Some(error) = rotation_error {
+            status.status = "error".into();
+            status.last_error = error;
+            return Ok(Response::new(RotateProviderCredentialResponse {
+                status: Some(status.clone()),
+            }));
+        }
         status.status = "refreshed".to_string();
         status.last_refresh_time = openshell_core::time::timestamp_from_millis(1).ok();
         status.next_refresh_time = openshell_core::time::timestamp_from_millis(3_600_000).ok();
@@ -1493,9 +1502,19 @@ fn provider_wait_options() -> run::ProviderWaitOptions<'static> {
 // the test runner's descriptors or sharing the user's gateway configuration.
 async fn run_readiness_cli(server: &TestServer, args: &[&str]) -> std::process::Output {
     let config_dir = helpers::tempdir().unwrap();
-    let tls_dir = config_dir
-        .path()
-        .join("openshell/gateways/provider-readiness/mtls");
+    let mut command = isolated_cli(server, args, config_dir.path());
+    tokio::time::timeout(Duration::from_secs(8), command.output())
+        .await
+        .expect("bounded readiness CLI process")
+        .expect("readiness CLI output")
+}
+
+fn isolated_cli(
+    server: &TestServer,
+    args: &[&str],
+    config_dir: &std::path::Path,
+) -> tokio::process::Command {
+    let tls_dir = config_dir.join("openshell/gateways/provider-readiness/mtls");
     std::fs::create_dir_all(&tls_dir).unwrap();
     for filename in ["ca.crt", "tls.crt", "tls.key"] {
         std::fs::copy(
@@ -1518,12 +1537,9 @@ async fn run_readiness_cli(server: &TestServer, args: &[&str]) -> std::process::
             "never",
         ])
         .args(args)
-        .env("XDG_CONFIG_HOME", config_dir.path())
+        .env("XDG_CONFIG_HOME", config_dir)
         .kill_on_drop(true);
-    tokio::time::timeout(Duration::from_secs(8), command.output())
-        .await
-        .expect("bounded readiness CLI process")
-        .expect("readiness CLI output")
+    command
 }
 
 fn assert_readiness_output_redacted(output: &std::process::Output) {
@@ -3511,6 +3527,245 @@ async fn provider_list_json_empty() {
     )
     .await
     .expect("provider list json empty should succeed");
+}
+
+// Omitting xdg-open from PATH makes the CLI print the authorization URL and
+// lets the test drive its real loopback callback without a desktop browser.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn provider_refresh_authorize_browser_flow() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{body_string_contains, method, path},
+    };
+
+    let ts = run_server().await;
+    let issuer = MockServer::start().await;
+    let token_url = format!("{}/token", issuer.uri());
+    install_test_profile(&ts, "service", "API_TOKEN").await;
+    ts.state
+        .profiles
+        .lock()
+        .await
+        .get_mut("service")
+        .unwrap()
+        .credentials[0]
+        .refresh = Some(ProviderCredentialRefresh {
+        strategy: ProviderCredentialRefreshStrategy::Oauth2RefreshToken as i32,
+        scopes: vec!["read".into(), "offline_access".into()],
+        token_url: token_url.clone(),
+        ..Default::default()
+    });
+    run::provider_create(
+        &ts.endpoint,
+        "mine",
+        "service",
+        false,
+        &["API_TOKEN=original".into()],
+        false,
+        &[],
+        "default",
+        &ts.tls,
+    )
+    .await
+    .unwrap();
+
+    for outcome in [
+        "denied",
+        "missing",
+        "success",
+        "rotation failure",
+        "issuer failure",
+        "status only",
+    ] {
+        if outcome == "success" {
+            // Authorize a platform-bound provider through its workspace even when
+            // the workspace's effective profile points to a different issuer.
+            ts.state
+                .providers
+                .lock()
+                .await
+                .get_mut("mine")
+                .unwrap()
+                .profile_workspace
+                .clear();
+            let mut profiles = ts.state.profiles.lock().await;
+            let platform = profiles.get_mut("service").unwrap();
+            platform.scope = "platform".into();
+            let mut shadow = platform.clone();
+            shadow.scope = "workspace".into();
+            shadow.credentials[0].refresh.as_mut().unwrap().token_url =
+                "https://workspace.example/token".into();
+            ts.state
+                .scoped_profiles
+                .lock()
+                .await
+                .insert(("default".into(), "service".into()), shadow);
+            ts.state.profile_get_requests.lock().await.clear();
+            ts.state.profile_list_requests.lock().await.clear();
+        }
+        issuer.reset().await;
+        Mock::given(method("GET")).and(path("/.well-known/openid-configuration"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "issuer": issuer.uri(), "authorization_endpoint": format!("{}/authorize", issuer.uri()), "token_endpoint": token_url
+            }))).mount(&issuer).await;
+        let mut tokens =
+            serde_json::json!({"access_token":"browser-access", "token_type":"bearer"});
+        if outcome != "missing" {
+            tokens["refresh_token"] = "browser-refresh".into();
+        }
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .and(body_string_contains("code_verifier="))
+            .respond_with(ResponseTemplate::new(200).set_body_json(tokens))
+            .expect(u64::from(outcome != "denied"))
+            .mount(&issuer)
+            .await;
+        if outcome == "rotation failure" {
+            *ts.state.fail_rotate_refresh_message.lock().await = Some("synthetic failure".into());
+        } else if outcome == "issuer failure" {
+            *ts.state.rotation_last_error.lock().await = Some("issuer unreachable".into());
+        } else if outcome == "status only" {
+            *ts.state.rotation_last_error.lock().await = Some(String::new());
+        }
+        ts.state.refresh_requests.lock().await.clear();
+        let config = helpers::tempdir().unwrap();
+        let mut child = isolated_cli(
+            &ts,
+            &[
+                "provider",
+                "refresh",
+                "authorize",
+                "mine",
+                "--credential",
+                "access_token",
+                "--issuer",
+                &issuer.uri(),
+                "--client-id",
+                "provider-client",
+            ],
+            config.path(),
+        )
+        .env("PATH", config.path())
+        .stderr(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+        let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+        let output = tokio::time::timeout(Duration::from_secs(15), async {
+            let auth = loop {
+                let line = lines.next_line().await.unwrap().expect("authorization URL");
+                if let Ok(url) = reqwest::Url::parse(line.trim()) {
+                    break url;
+                }
+            };
+            let params = auth.query_pairs().collect::<HashMap<_, _>>();
+            assert_eq!(params["scope"], "read offline_access");
+            assert_eq!(params["code_challenge_method"], "S256");
+            assert_eq!(params["client_id"], "provider-client");
+            let mut callback = reqwest::Url::parse(&params["redirect_uri"]).unwrap();
+            callback
+                .query_pairs_mut()
+                .append_pair("state", &params["state"]);
+            if outcome == "denied" {
+                callback
+                    .query_pairs_mut()
+                    .append_pair("error", "access_denied");
+            } else {
+                callback.query_pairs_mut().append_pair("code", "test-code");
+            }
+            reqwest::get(callback).await.unwrap();
+            let mut stderr = String::new();
+            while let Some(line) = lines.next_line().await.unwrap() {
+                stderr.push_str(&line);
+                stderr.push('\n');
+            }
+            (child.wait_with_output().await.unwrap(), stderr)
+        })
+        .await
+        .unwrap();
+        let (output, stderr) = output;
+        for text in [&*String::from_utf8_lossy(&output.stdout), stderr.as_str()] {
+            assert!(!text.contains("browser-refresh") && !text.contains("browser-access"));
+        }
+        assert_eq!(output.status.success(), outcome == "success", "{stderr}");
+        if outcome == "success" {
+            assert!(ts.state.profile_get_requests.lock().await.is_empty());
+            let lists = ts.state.profile_list_requests.lock().await;
+            assert!(!lists.is_empty());
+            assert!(
+                lists
+                    .iter()
+                    .all(|(scope, _, _)| selected_workspace(scope) == Some("default"))
+            );
+        }
+        let requests = ts.state.refresh_requests.lock().await;
+        if matches!(outcome, "missing" | "denied") {
+            assert!(requests.is_empty());
+            assert!(
+                stderr.contains(if outcome == "missing" {
+                    "no refresh token"
+                } else {
+                    "access_denied"
+                }),
+                "{stderr}"
+            );
+            assert_eq!(
+                ts.state.providers.lock().await["mine"].credentials["API_TOKEN"],
+                "original"
+            );
+        } else {
+            assert!(matches!(&requests[..],
+                [ProviderRefreshRequestLog::Configure { credential_key, material, secret_material_keys, .. },
+                 ProviderRefreshRequestLog::Rotate {credential_key: rotated, ..}]
+                 if credential_key == "API_TOKEN" && rotated == credential_key &&
+                    material["refresh_token"] == "browser-refresh" && material["client_id"] == "provider-client" &&
+                    secret_material_keys == &["refresh_token"]
+            ));
+            if outcome == "success" {
+                assert_eq!(
+                    ts.state.providers.lock().await["mine"].credentials["API_TOKEN"],
+                    "minted-API_TOKEN"
+                );
+            } else {
+                let message = stderr
+                    .replace('│', " ")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                assert!(message.contains("Refresh material was saved"), "{stderr}");
+                if outcome == "issuer failure" {
+                    assert!(message.contains("issuer unreachable"), "{stderr}");
+                } else if outcome == "status only" {
+                    assert!(message.contains("status: error"), "{stderr}");
+                }
+            }
+        }
+    }
+
+    // A same-ID workspace profile alone cannot satisfy the stored platform binding.
+    ts.state.profiles.lock().await.remove("service");
+    let output = run_readiness_cli(
+        &ts,
+        &[
+            "provider",
+            "refresh",
+            "authorize",
+            "mine",
+            "--credential",
+            "access_token",
+            "--issuer",
+            &issuer.uri(),
+            "--client-id",
+            "provider-client",
+        ],
+    )
+    .await;
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("no visible platform or static profile")
+    );
 }
 
 #[tokio::test]
