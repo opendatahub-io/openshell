@@ -41,6 +41,7 @@ const SANDBOX_STATE_ROOT: &str = "/.openshell/state";
 
 const CAPABILITY_PROBE_SUBCOMMAND: &str = "capability-probe";
 const CAPABILITY_PROBE_LAUNCH_SUBCOMMAND: &str = "capability-probe-launch";
+const VM_INIT_SUBCOMMAND: &str = "vm-init";
 const CAPABILITY_SOCKET_CHILD_SUBCOMMAND: &str = "capability-socket-child";
 const CAPABILITY_LANDLOCK_CHILD_SUBCOMMAND: &str = "capability-landlock-child";
 const CAPABILITY_FREE_LAUNCH_SUBCOMMAND: &str = "launch-capability-free";
@@ -1929,6 +1930,16 @@ fn run_boundary(_bootstrap: &Path, _log_level: &str) -> Result<()> {
     Err(miette::miette!("openshell-sandbox requires Linux"))
 }
 
+#[cfg(target_os = "linux")]
+fn run_vm_init() -> Result<()> {
+    openshell_sandbox::vm_init::run_vm_init()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_vm_init() -> Result<()> {
+    Err(miette::miette!("openshell-sandbox vm-init requires Linux"))
+}
+
 fn main() -> Result<()> {
     let raw_args = std::env::args().collect::<Vec<_>>();
     if raw_args.get(1).map(String::as_str) == Some(COPY_SELF_SUBCOMMAND) {
@@ -1975,6 +1986,9 @@ fn main() -> Result<()> {
     }
     if raw_args.get(1).map(String::as_str) == Some(CAPABILITY_FREE_LAUNCH_SUBCOMMAND) {
         return launch_capability_free(&raw_args[2..]);
+    }
+    if raw_args.get(1).map(String::as_str) == Some(VM_INIT_SUBCOMMAND) {
+        return run_vm_init();
     }
 
     let args = BoundaryArgs::parse();
