@@ -198,6 +198,9 @@
           # Crypto backend tests need native OpenSSL and Cargo's symbol-prefixed
           # AWS-LC build. The release toolchains expose an unprefixed system
           # AWS-LC libcrypto/libssl that collides with OpenSSL when both link.
+          # Cargo builds in a crypto/ subdirectory of the target directory:
+          # this shell links differently, and Cargo's fingerprints would
+          # otherwise make each shell rebuild the other's dependencies.
           crypto = pkgs.mkShell {
             packages = [
               rustToolchain
@@ -213,6 +216,9 @@
               OPENSSL_STATIC = "0";
               AWS_LC_SYS_USE_SYSTEM = "0";
             };
+            shellHook = ''
+              export CARGO_TARGET_DIR="''${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)/target}/crypto"
+            '';
           };
 
           testing = pkgs.mkShellNoCC (
