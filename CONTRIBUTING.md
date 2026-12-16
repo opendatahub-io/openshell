@@ -508,7 +508,7 @@ See [docs/CONTRIBUTING.mdx](docs/CONTRIBUTING.mdx) for the current docs authorin
 
 ## Stale Issues and Pull Requests
 
-Issues receive `state:stale` after 28 days without activity; pull requests receive it after 14 days. Issues labeled `roadmap`, `lifecycle:frozen`, or `state:frozen` are exempt from stale handling. Both frozen labels are supported while the naming convention is being decided. Issues close after another 14 days without activity; pull requests are not automatically closed. Comment on an item to reset the inactivity timer and remove its stale label.
+Issues receive `state:stale` after 28 days without activity; pull requests receive it after 14 days. Issues and pull requests labeled `roadmap`, `lifecycle:frozen`, or `state:frozen` are exempt from stale marking and automatic closure. Both frozen labels are supported while the naming convention is being decided. Issues and pull requests close after another 14 days without activity. Comment on an item to reset the inactivity timer and remove its stale label.
 
 ## Pull Requests
 
