@@ -555,11 +555,9 @@ let
       {
         # Installs the gateway and CLI binaries and runs the gateway on the
         # environment's Docker or Podman engine. ai-openshell/desktop runs its
-        # driver suites on this installer: it stages the openshell-driver-docker
-        # and openshell-driver-podman binaries it builds at the driver inputs
-        # below, and the installer puts the one for the environment's engine
-        # where the gateway launches it. It fails if that driver is missing;
-        # core builds neither, so core has no rows on this installer.
+        # driver suites on this installer with its own gateway binary, which has
+        # the Docker and Podman drivers compiled in; core builds neither, so
+        # core has no rows on this installer.
         name = "binaries";
         use_galaxy = false;
         playbooks = [
@@ -569,8 +567,6 @@ let
         inputs = {
           openshell_cli_binary = "../../artifacts/binaries/${muslTarget}/openshell";
           openshell_gateway_binary = "../../artifacts/binaries/${gnuTarget}/openshell-gateway";
-          openshell_driver_docker_binary = "../../artifacts/drivers/${gnuTarget}/openshell-driver-docker";
-          openshell_driver_podman_binary = "../../artifacts/drivers/${gnuTarget}/openshell-driver-podman";
           openshell_e2e_python_image = e2ePythonImage;
           openshell_supervisor_image = "../../artifacts/images/openshell-supervisor-tmachine.tar";
           openshell_sandbox_image = "../../artifacts/images/openshell-sandbox-tmachine.tar";

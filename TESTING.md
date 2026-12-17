@@ -72,8 +72,8 @@ nix run .#openshell-test-runner -- run --matrix tests/suites/ci-matrix.yaml \
   --suite features/host-gateway --environment ubuntu-k3s --installer k3s
 ```
 
-Docker and Podman environments also need a staged compute driver; see
-[Docker and Podman environments](#docker-and-podman-environments).
+Docker and Podman environments also need a gateway with those drivers compiled
+in; see [Docker and Podman environments](#docker-and-podman-environments).
 
 Results and logs go to `artifacts/test-results/` by default. See
 [Running suites in a tmachine environment](#running-suites-in-a-tmachine-environment-testsrunner)
@@ -317,13 +317,15 @@ built by `nix run .#build-artifacts` or downloaded by CI.
 
 #### Docker and Podman environments
 
-Core builds no Docker or Podman compute driver. The `binaries` installer
-installs the driver for the environment's engine from
-`artifacts/drivers/<target>/openshell-driver-docker` or
-`openshell-driver-podman` (for example `x86_64-unknown-linux-gnu`) and fails if
-it is missing, so to run a suite in a Docker or Podman environment, put a
-driver built in `ai-openshell/desktop` there first. Core's own CI rows use only
-the k3s environments.
+Core builds no Docker or Podman compute driver, so core's own CI rows use only
+the k3s environments. The suites that need those drivers belong to
+[`ai-openshell/desktop`](https://github.com/ai-openshell/desktop).
+
+The `binaries` installer runs the gateway at
+`artifacts/binaries/<target>/openshell-gateway` on the environment's Docker or
+Podman engine. To run a suite in a Docker or Podman environment, put a gateway
+with the Docker and Podman drivers compiled in, such as `openshelld` built in
+`ai-openshell/desktop`, at that path.
 
 A flaky or broken test is marked `#[ignore = "<issue link>"]`, which takes it
 out of every environment until it's fixed.
@@ -641,8 +643,9 @@ array. A drop-in config can't remove a key.
 
 The `oci-image` feature suite (`tests/suites/features/oci-image`) checks OCI
 image identity and working-directory behavior shared by the Docker and Podman
-drivers against the installed gateway on Ubuntu and Fedora. It needs a Docker
-or Podman driver, so core's CI has no row for it. Stage one first (see
+drivers against the installed gateway on Ubuntu and Fedora. It needs a gateway
+with the Docker or Podman driver, so core's CI has no row for it. Stage one
+first (see
 [Docker and Podman environments](#docker-and-podman-environments)):
 
 ```shell
