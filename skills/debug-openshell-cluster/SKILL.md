@@ -1912,7 +1912,7 @@ credential failures.
 | HTTPS ingress (`grpcRoute.gateway.listener.protocol=HTTPS`) connection resets or TLS handshake hangs | Envoy terminates TLS but the gateway pod still expects TLS, so the plaintext backend hop fails | Set `server.disableTls=true` so Envoy forwards plaintext to the pod; verify the listener `certificateRefs` Secret exists in the release namespace and `openshell status` over `https://<host>` |
 | `openshell status` reports `Connected (HTTP)` with `invalid compression flag: 123`, and the GRPCRoute shows `ResolvedRefs=False` about an unsupported `appProtocol` | The Gateway API implementation (for example Traefik) rejects the default `appProtocol: grpc` on the gateway Service port, so it does not program the route | `kubectl -n openshell get grpcroute -o yaml`; set `service.appProtocol=kubernetes.io/h2c` with `server.disableTls=true`, or `https` when the pod serves TLS |
 | With `grpcRoute.replicaRouting.enabled=true`, sandbox SSH, forward, or exec still relay through a peer replica | A `<release>-replica-<i>` Service has no endpoint, so Envoy returns `Unavailable` and the CLI retries unrouted | `kubectl -n openshell get endpoints <release>-replica-0 <release>-replica-1`; confirm `workload.kind=statefulset` and the GRPCRoute status is `Accepted`/`ResolvedRefs` |
-| HTTPS ingress returns `Unauthenticated` after connecting | TLS terminates at Envoy, so the gateway never sees a client cert; no OIDC issuer is configured for identity | Configure `server.oidc.issuer` and register with `openshell gateway add https://<host> --oidc-issuer <url>`, or set `server.auth.allowUnauthenticatedUsers=true` for a trusted-proxy/dev cluster |
+| HTTPS ingress returns `Unauthenticated` after connecting | TLS terminates at Envoy, so the gateway never sees a client cert; no OIDC issuer is configured for identity | For client-certificate auth, use `grpcRoute.gateway.listener.protocol=TLS`, port 443, and explicit `grpcRoute.hostnames` to create a TLSRoute with passthrough; keep gateway TLS enabled and serve a certificate covering that hostname. For HTTPS termination, configure OIDC |
 | External server `Certificate` never becomes Ready with `certManager.serverIssuerRef` set | ACME issuer rejected internal-only SANs, a loopback IP, or a `commonName` absent from the SANs | `kubectl -n openshell describe certificate openshell-server-external`; confirm `certManager.serverDnsNames` lists only real, externally-resolvable hostnames |
 | Sandbox supervisors fail TLS handshake with `UnknownCA` after configuring `certManager.serverIssuerRef` | `server.grpcEndpoint` is set to the external hostname, forcing supervisors to receive the ACME cert (via SNI) which they can't verify against chart CA | Remove `server.grpcEndpoint` or set it to the internal service name; supervisors should connect via internal service name to receive the internal cert |
 | Browser `ERR_BAD_SSL_CLIENT_AUTH_CERT` or gateway logs show client cert verification when OIDC or direct HTTPS is expected | Listener client-CA verification still enabled (`clientCaSecretName` unset or `client_ca_path` in ConfigMap) | Set `server.tls.clientCaSecretName=""`, upgrade chart, confirm ConfigMap omits `client_ca_path` |
@@ -2193,9 +2193,36 @@ readiness and the Envoy admin listener serve different purposes; keep both
 private and check an advertised application after rollout.
 For source builds and Linux component tests, follow the router crate README;
 the router uses a separate Cargo workspace.
+The `features/service-router-envoy` E2E suite uses the `k3s-service-router-envoy`
+installer to test the chart's proxy against real discovery and shared supervisors.
 Use `workspaces: [name]` for a single workspace or `all_workspaces: true`; the
 module accepts only HTTPS with a discovery client certificate. It rejects
 loopback, link-local, unspecified, and multicast supervisor addresses. Transient
 TLS handshake alerts retain routes; certificate rejection withdraws them.
 Readiness accept failures are logged and retried. The sample bootstrap bounds
 TLS inspection to five seconds and idle TCP connections to five minutes.
+
+The Helm chart's `proxy.enabled` deploys the Envoy application proxy and enables
+`mtls_auth.discovery_enabled`. Supply a trusted discovery client certificate in
+`proxy.discovery.clientTlsSecretName`; issuance and renewal follow the operator
+certificate pattern. The chart creates no discovery issuer, grant file, or renewal
+Job. Verify the proxy ServiceAccount has no API token or RBAC binding.
+For `proxy.gateway`, check its TLS passthrough listener, wildcard TLSRoute's
+Accepted/ResolvedRefs conditions, and backend proxy Service. Supervisor
+NetworkPolicy must permit the proxy on its app port. Forward the application's
+Gateway data-plane Service for a local full-path check. The optional proxy HPA
+needs CPU requests and Metrics Server. Proxy resources default to `{}`; set
+`proxy.resources.requests.cpu` when enabling its CPU HPA.
+For chart-created API and application Gateways, inspect
+`grpcRoute.gateway.infrastructure` and `proxy.gateway.infrastructure`. Their
+`parametersRef` selects platform-managed provider configuration; verify the
+referenced resource exists and its load balancer settings select the intended
+address and source ranges. The OpenShell chart does not create that resource.
+An empty `proxy.networkPolicy.ingressFrom` renders `spec.ingress: []`; other
+NetworkPolicies can still grant ingress because Kubernetes policies are additive.
+Proxy enablement must not set `mtls_auth.enabled` unless the operator supplied
+it; gateway startup resolves user mTLS using the effective OIDC configuration.
+The application Gateway listener derives its port from `app_listener.base_url`
+unless `proxy.gateway.port` overrides external port mapping. Check TLSRoute
+`v1` support (Standard Gateway API v1.5+); the chart falls back to `v1alpha2`
+only if cluster API discovery advertises that version alone.

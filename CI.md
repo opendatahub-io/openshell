@@ -859,3 +859,17 @@ PR jobs only read this cache. Single-architecture Branch Checks image builds use
 Docker's default builder through the normal build task. Multi-architecture release
 builds use Buildx and its image cache; cache credentials stay within the image-build
 action, and `setup-buildx` exports none.
+
+The `features/service-router-envoy` testkit suite runs with the
+`k3s-service-router-envoy` installer. It deploys the chart's proxy with a discovery
+certificate and shared supervisors, then checks distinct application URLs,
+sandbox routing, WebSocket traffic, and independent withdrawal. Gateway-based
+service routing is disabled in this installation.
+
+After building the local artifacts with `nix run .#build-artifacts`, run the suite:
+
+```shell
+nix run .#openshell-test-runner -- run --matrix tests/suites/ci-matrix.yaml \
+  --suite features/service-router-envoy --environment ubuntu-k3s \
+  --installer k3s-service-router-envoy
+```

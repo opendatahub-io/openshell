@@ -2587,6 +2587,21 @@ The command reports each selected executable path and version. Each tool receive
 
 Other drivers do not require these VM tools. A VM configuration table alone does not select the VM driver. When a remote driver socket is configured, preflight reports that host tool checks were not performed; run the check on that host in the driver service's environment with a local VM configuration.
 
+## Kubernetes API TLS passthrough
+
+To preserve client-certificate authentication through a Kubernetes Gateway,
+enable `grpcRoute` and set `grpcRoute.gateway.listener.protocol=TLS`,
+`grpcRoute.gateway.listener.port=443`, and `grpcRoute.hostnames` to the public
+API hostname. Set `grpcRoute.gateway.create=true` to create the Gateway, or
+provide an existing Gateway name, namespace, and listener `sectionName`.
+The chart creates a TLSRoute instead of a GRPCRoute. Your Gateway API
+implementation must support TLSRoute and TLS passthrough.
+
+Keep `server.disableTls=false`. The OpenShell gateway terminates TLS, serves the
+certificate covering the public hostname, and authenticates client certificates.
+Do not enable `grpcRoute.backendTLSPolicy` or `grpcRoute.replicaRouting` in this
+mode. HTTP and HTTPS listener modes retain their existing GRPCRoute behavior.
+
 ## Supervisor application listener
 
 The supported `quay.io/ai-openshell/service-router-envoy:<version>` image consumes
@@ -2614,6 +2629,39 @@ The listener negotiates HTTP/2 and HTTP/1.1 through TLS ALPN. WebSocket upgrades
 use HTTP/1.1. The listener uses HTTP/1.1 to reach the sandbox service by default.
 Set `--backend-http-version 2` when exposing a service to use HTTP/2 on the
 sandbox connection. [Expose long-running services](/how-it-works/sandboxes/overview#expose-long-running-services)
+
+On Kubernetes, the Helm chart can deploy the Envoy discovery proxy with
+`proxy.enabled=true`. Keep the shared supervisor application listener enabled
+with its HTTPS `base_url` and application TLS Secret. The proxy authenticates to
+the gateway for discovery and forwards application TLS directly to the owning
+supervisor. Optional `proxy.gateway` settings create a separate Kubernetes Gateway
+and wildcard TLSRoute, or attach the route to an existing TLS passthrough listener.
+Provision the matching wildcard DNS record and supervisor certificate.
+For chart-created Gateways, `proxy.gateway.infrastructure` and
+`grpcRoute.gateway.infrastructure` pass through the standard Gateway API
+infrastructure settings. Set `parametersRef` to reference platform-managed
+provider configuration, including load balancer settings.
+An empty `proxy.networkPolicy.ingressFrom` list grants no application ingress
+through the proxy policy.
+
+Supply `proxy.discovery.clientTlsSecretName` with a trusted `OU=discovery`
+client certificate and key. The chart enables
+`openshell.gateway.mtls_auth.discovery_enabled`, following the operator
+certificate pattern; an external issuer manages issuance and renewal.
+Enabling the proxy leaves user mTLS defaults to gateway startup, including when
+OIDC is configured through environment variables; explicit user-auth settings
+are preserved. The optional application Gateway derives its listener port from
+`app_listener.base_url` unless `proxy.gateway.port` overrides it for external
+port mapping. TLSRoute uses `v1`, or `v1alpha2` on older clusters advertising
+only that version.
+`proxy.discovery.workspaces` selects a finite set of query filters; set it to
+`[]` with `allWorkspaces=true` for all current and future workspaces. The optional
+`proxy.autoscaling` CPU HPA is independent of gateway and supervisor autoscaling.
+Proxy resources are unset by default; configure `proxy.resources` for your
+deployment and set a CPU request before enabling CPU autoscaling.
+See the [chart configuration](https://github.com/ai-openshell/openshell/tree/main/deploy/helm/openshell#envoy-application-proxy)
+for prerequisites, certificate provisioning, connection budgets, and custom
+Envoy configuration.
 
 ```toml
 [openshell.supervisor.app_listener]
