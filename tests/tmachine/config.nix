@@ -110,6 +110,11 @@ let
     spire_fixture_values = "../../deploy/helm/openshell/ci/values-spire-broker-stack.yaml";
     postgres_fixture = "../support/kube/fixtures/postgres.yaml";
     otlp_collector_fixture = "../support/kube/fixtures/otlp-collector.yaml";
+    envoy_gateway_manifest = "${pkgs.fetchurl {
+      url = "https://github.com/envoyproxy/gateway/releases/download/v1.7.2/install.yaml";
+      sha256 = "6627713e21afc966d8d1101c190b43864697e21964c20a0258f7b7c614e5b9c1";
+    }}";
+    envoy_gateway_fixture = "../support/kube/fixtures/envoy-gateway.yaml";
   };
   # The setup of an environment built on `parent`: its playbooks and inputs,
   # then `extra`'s. A parent with a compute driver also passes it as
@@ -502,6 +507,7 @@ let
         fixtures = [
           "app-listener-tls"
           "service-router-pki"
+          "envoy-gateway"
         ];
         values = [
           "ansible/playbooks/files/k3s-values-app-listener.yaml"
@@ -518,6 +524,7 @@ let
         fixtures = [
           "app-listener-tls"
           "service-router-pki"
+          "envoy-gateway"
         ];
         values = [
           "ansible/playbooks/files/k3s-values-app-listener.yaml"

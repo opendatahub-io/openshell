@@ -102,7 +102,7 @@ suites:
   features/resource-limits:           { family: features, package: resource-limits }
   features/routable-host-ip:          { family: features, package: routable-host-ip }
   features/service-exposure:          { family: features, package: service-exposure }
-  features/service-router-envoy:      { family: features, package: service-router-envoy, test_threads: 1, test_timeout: 300 }
+  features/service-router-envoy:      { family: features, package: service-router-envoy, test_threads: 1, test_timeout: 420 }
   features/transparent-tcp:           { family: features, package: transparent-tcp }
 
 rows:
