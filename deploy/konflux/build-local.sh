@@ -159,9 +159,13 @@ build_image() {
             backup_cargo_config \
                 "${REPO_ROOT}/tests/suites/odh/.cargo/config.toml" \
                 "odh-config.toml"
+            backup_cargo_config \
+                "${REPO_ROOT}/tests/suites/conformance/.cargo/config.toml" \
+                "conformance-config.toml"
             prefetch_input="[
             {\"path\": \".\", \"type\": \"cargo\"},
             {\"path\": \"tests/suites/odh\", \"type\": \"cargo\"},
+            {\"path\": \"tests/suites/conformance\", \"type\": \"cargo\"},
             {\"path\": \"odh\", \"type\": \"pip\", \"requirements_files\": [\"requirements.txt\"], \"binary\": {\"packages\": \":all:\", \"arch\": \"x86_64,aarch64\", \"os\": \"linux\", \"py_version\": 311, \"py_impl\": \"cp\"}},
             {\"path\": \"${konfig_dir}\", \"type\": \"rpm\"},
             {\"path\": \"${konfig_dir}\", \"type\": \"generic\", \"lockfile\": \"generic-fetcher.yaml\"}
@@ -288,6 +292,15 @@ build_image() {
             --workspace-remap /home/odh/openshell-e2e-odh/tests/suites/drivers/kubernetes \
             --config-file /home/odh/openshell-e2e-odh/odh/e2e/workspace-managed-nextest.toml \
             --profile e2e-odh-workspace-managed --message-format json > /dev/null
+        local suite_phase suite phase
+        for suite_phase in 'conformance tier1/shared' 'connect-ssh-supervision tier1/shared' \
+            'conformance tier2/shared' 'conformance tier2/managed'; do
+            read -r suite phase <<< "${suite_phase}"
+            podman run --rm --platform "${PLATFORM}" \
+                -e OPENSHELL_E2E_LIST_TESTS=1 \
+                --entrypoint /home/odh/openshell-e2e-odh/odh/scripts/run-upstream-tests.sh \
+                "${image_name}" "${suite}" "${phase}" /tmp/odh-list.xml
+        done
     else
         podman run --rm --platform "${PLATFORM}" "openshell-${component}-konflux" --help 2>&1 | sed -n 1,3p
     fi

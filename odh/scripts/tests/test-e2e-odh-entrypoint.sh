@@ -241,7 +241,7 @@ chmod +x "${FAKE_SUCCESS_PYTHON}"
 rm -f "${RELATIVE_REPORT}"
 echo "runner preserves deploy mode and resolves relative reports"
 
-# Tier 2 executes shared nextest, shared Python, then both managed-mode Rust
+# Tier 2 executes shared Rust and Python, then managed-mode Rust
 # suites. The merger must receive reports in execution order.
 ORDERED_RESULTS_DIR="${WORKDIR}/ordered-results"
 ORDERED_DEPLOY="${WORKDIR}/successful-deploy.sh"
@@ -280,6 +280,7 @@ KUBECONFIG="${KUBECONFIG_FILE}" \
 	OPENSHELL_E2E_RESULTS_DIR="${ORDERED_RESULTS_DIR}" \
 	OPENSHELL_E2E_DEPLOY_SCRIPT="${ORDERED_DEPLOY}" \
 	OPENSHELL_E2E_PHASE_RUNNER="${ORDERED_PHASE_RUNNER}" \
+	OPENSHELL_E2E_UPSTREAM_RUNNER="${ORDERED_PHASE_RUNNER}" \
 	OPENSHELL_E2E_WORKSPACE_MANAGED_RUNNER="${ORDERED_WORKSPACE_RUNNER}" \
 	OPENSHELL_E2E_REPORT_MERGER="${ORDERED_MERGER}" \
 	OPENSHELL_E2E_PYTHON="${FAKE_SUCCESS_PYTHON}" \
@@ -289,9 +290,11 @@ KUBECONFIG="${KUBECONFIG_FILE}" \
 	PATH="${BIN_DIR}:${PATH}" \
 	"${ENTRYPOINT}" tier2 > "${WORKDIR}/ordered.log" 2>&1
 expected_order="${ORDERED_RESULTS_DIR}/e2e-odh-tier2-shared.xml
+${ORDERED_RESULTS_DIR}/e2e-odh-tier2-shared-conformance.xml
 ${ORDERED_RESULTS_DIR}/e2e-odh-tier2-shared-python.xml
 ${ORDERED_RESULTS_DIR}/e2e-odh-tier2-managed.xml
-${ORDERED_RESULTS_DIR}/e2e-odh-tier2-managed-workspace-managed.xml"
+${ORDERED_RESULTS_DIR}/e2e-odh-tier2-managed-workspace-managed.xml
+${ORDERED_RESULTS_DIR}/e2e-odh-tier2-managed-conformance.xml"
 [[ "$(cat "${ORDERED_ARGS}")" == "${expected_order}" ]] || {
 	echo "FAIL: merger report order did not match Tier 2 execution order" >&2
 	cat "${ORDERED_ARGS}" >&2

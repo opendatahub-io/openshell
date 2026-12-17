@@ -119,7 +119,7 @@ a rule and the README disagree, fix the drift rather than guessing.
 
 ## Keep tests hermetic and self-cleaning
 
-- Use the shared harness (`openshell_e2e::harness::...`, e.g. `SandboxGuard`)
-  and clean up every resource a test creates.
+- Use openshell-testkit to track sandbox and workspace cleanup. Clean up
+  OpenShift resources created directly through `oc`.
 - Never hard-code values that vary per cluster/pod (e.g. SELinux MCS
   categories); assert on stable properties only.
