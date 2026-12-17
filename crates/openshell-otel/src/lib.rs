@@ -5,9 +5,9 @@
 //!
 //! The crate has two tiers:
 //!
-//! - Trace-context propagation, always compiled in: W3C `traceparent` /
-//!   `tracestate` extraction and injection for HTTP headers, tonic metadata,
-//!   and process environments.
+//! - Trace-context propagation and span status, always compiled in: W3C
+//!   `traceparent` / `tracestate` extraction and injection for HTTP headers,
+//!   tonic metadata, and process environments, and marking failed spans.
 //! - The `export` feature (on by default): OTLP tracer and meter providers, tracing
 //!   layers, compute-driver and gRPC tracing machinery, and the OCSF log
 //!   bridge. Services that report to a collector keep the default; clients
@@ -16,6 +16,9 @@
 //!   binaries.
 
 mod propagation;
+mod span_status;
+
+pub use span_status::{ErrorStatusGuard, mark_error, record_error_result};
 
 pub use propagation::{
     EnvTraceContextInterceptor, HeaderMapExtractor, MetadataMapInjector, TRACEPARENT_ENV,

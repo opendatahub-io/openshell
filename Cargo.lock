@@ -4721,7 +4721,6 @@ dependencies = [
  "openshell-sandbox-backend",
  "openshell-supervisor-control",
  "opentelemetry",
- "opentelemetry_sdk",
  "prost",
  "prost-types",
  "rcgen",
@@ -4998,6 +4997,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "openshell-crypto",
+ "openshell-ocsf",
  "openshell-otel",
  "opentelemetry",
  "opentelemetry-proto",
@@ -5011,6 +5011,7 @@ dependencies = [
  "tokio-stream",
  "tonic",
  "tracing",
+ "tracing-core",
  "tracing-subscriber",
 ]
 

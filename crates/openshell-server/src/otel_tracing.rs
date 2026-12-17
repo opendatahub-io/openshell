@@ -551,308 +551,20 @@ where
     )
 }
 
-/// Isolated in-memory span exporters for tracing tests.
+/// In-memory span capture for gateway tracing tests.
 #[cfg(test)]
 pub mod test_exporter {
-    use std::sync::{Arc, OnceLock};
+    use openshell_otel_test_support::{BlockingSpanCapture, ScopedSubscriber};
 
-    use tracing::{Dispatch, Subscriber, dispatcher::WeakDispatch};
-
-    /// Keep parent-span cleanup on the registry that created the span.
-    ///
-    /// `SQLx` moves spans onto its `SQLite` worker without installing the test's
-    /// thread-local dispatcher. `tracing-subscriber` closes a child's parent
-    /// through the current dispatcher, so the worker can otherwise look up the
-    /// parent in the unrelated global registry when it drops the last reference.
-    struct CloseWithDispatch<S> {
-        inner: S,
-        dispatch: OnceLock<WeakDispatch>,
-        closed: Arc<tokio::sync::Notify>,
-    }
-
-    impl<S: Subscriber> Subscriber for CloseWithDispatch<S> {
-        fn on_register_dispatch(&self, dispatch: &Dispatch) {
-            self.dispatch
-                .set(dispatch.downgrade())
-                .expect("test subscriber is registered once");
-            self.inner.on_register_dispatch(dispatch);
-        }
-
-        fn register_callsite(
-            &self,
-            metadata: &'static tracing::Metadata<'static>,
-        ) -> tracing::subscriber::Interest {
-            self.inner.register_callsite(metadata)
-        }
-
-        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-            self.inner.enabled(metadata)
-        }
-
-        fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
-            self.inner.max_level_hint()
-        }
-
-        fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            self.inner.new_span(attributes)
-        }
-
-        fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-            self.inner.record(id, values);
-        }
-
-        fn record_follows_from(&self, id: &tracing::span::Id, follows: &tracing::span::Id) {
-            self.inner.record_follows_from(id, follows);
-        }
-
-        fn event_enabled(&self, event: &tracing::Event<'_>) -> bool {
-            self.inner.event_enabled(event)
-        }
-
-        fn event(&self, event: &tracing::Event<'_>) {
-            self.inner.event(event);
-        }
-
-        fn enter(&self, id: &tracing::span::Id) {
-            self.inner.enter(id);
-        }
-
-        fn exit(&self, id: &tracing::span::Id) {
-            self.inner.exit(id);
-        }
-
-        fn clone_span(&self, id: &tracing::span::Id) -> tracing::span::Id {
-            self.inner.clone_span(id)
-        }
-
-        fn try_close(&self, id: tracing::span::Id) -> bool {
-            // The span being closed owns a strong dispatcher reference. Store
-            // only a weak reference here to avoid a subscriber/dispatcher cycle.
-            let dispatch = self
-                .dispatch
-                .get()
-                .and_then(WeakDispatch::upgrade)
-                .expect("a live span keeps its test dispatcher alive");
-            let closed = tracing::dispatcher::with_default(&dispatch, || self.inner.try_close(id));
-            if closed {
-                // The simple exporter has finished before try_close returns.
-                // Wake assertions only after the owning registry and layers
-                // have completed cleanup, including recursive parent closure.
-                self.closed.notify_waiters();
-            }
-            closed
-        }
-
-        fn current_span(&self) -> tracing_core::span::Current {
-            self.inner.current_span()
-        }
-
-        // OpenTelemetrySpanExt downcasts through the subscriber to its layer.
-        // SAFETY: Forward the unchanged TypeId to the inner subscriber, which
-        // owns the returned pointer for exactly as long as this wrapper lives.
-        #[allow(unsafe_code)]
-        unsafe fn downcast_raw(&self, id: std::any::TypeId) -> Option<*const ()> {
-            if id == std::any::TypeId::of::<Self>() {
-                Some(std::ptr::from_ref(self).cast())
-            } else {
-                // SAFETY: The inner subscriber owns and validates this downcast.
-                unsafe { self.inner.downcast_raw(id) }
-            }
-        }
-    }
-
-    /// Installs a process-wide registry before any scoped test subscriber is
-    /// used.
-    ///
-    /// `tracing` caches callsite interest process-wide. The registry keeps
-    /// callsites enabled without exporting spans from unrelated tests.
-    static INITIALIZED: std::sync::LazyLock<()> = std::sync::LazyLock::new(|| {
-        tracing::subscriber::set_global_default(tracing_subscriber::registry())
-            .expect("test subscriber installs once");
-    });
-
-    /// Captures spans from the current test thread until the guard is dropped.
-    ///
-    /// Subscriber changes remain serialized because `tracing` caches callsite
-    /// interest process-wide. The exporter itself is private to this guard, so
-    /// concurrent non-tracing tests cannot contaminate or reset its spans.
+    /// Captures spans through the gateway's tracing layer.
     #[must_use]
-    pub fn install_traced() -> TracingTestGuard {
-        use tracing_subscriber::layer::SubscriberExt as _;
-
-        let lock = crate::TEST_TRACING_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        std::sync::LazyLock::force(&INITIALIZED);
-        let exporter = opentelemetry_sdk::trace::InMemorySpanExporterBuilder::new().build();
-        let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
-            .with_simple_exporter(exporter.clone())
-            .build();
-        let subscriber = tracing_subscriber::registry().with(super::layer(&provider, None));
-        let closed = Arc::new(tokio::sync::Notify::new());
-        let dispatch = Dispatch::new(CloseWithDispatch {
-            inner: subscriber,
-            dispatch: OnceLock::new(),
-            closed: Arc::clone(&closed),
-        });
-        TracingTestGuard {
-            _default: tracing::dispatcher::set_default(&dispatch),
-            _provider: provider,
-            exporter,
-            closed,
-            _lock: lock,
-        }
+    pub fn install_traced() -> BlockingSpanCapture {
+        BlockingSpanCapture::install(|provider| super::layer(provider, None))
     }
 
-    impl TracingTestGuard {
-        /// Every span recorded by this test's in-memory exporter.
-        pub fn finished_spans(&self) -> Vec<opentelemetry_sdk::trace::SpanData> {
-            self.exporter.get_finished_spans().expect("in-memory spans")
-        }
-
-        /// Wait for expected spans to finish before taking an assertion snapshot.
-        ///
-        /// A completed `SQLx` query may still have its span held by a `SQLite`
-        /// worker. Export is synchronous once the span closes, but flushing
-        /// cannot close that live span. Await closure notifications instead of
-        /// assuming the query result also means tracing cleanup has completed.
-        pub async fn wait_for_spans(
-            &self,
-            predicate: impl Fn(&[opentelemetry_sdk::trace::SpanData]) -> bool + Send + Sync,
-        ) -> Vec<opentelemetry_sdk::trace::SpanData> {
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                loop {
-                    // notify_waiters wakes futures created before notification,
-                    // even before polling. Subscribe before reading so closure
-                    // between the snapshot and await cannot lose a wakeup.
-                    let notified = self.closed.notified();
-                    let spans = self.finished_spans();
-                    if predicate(&spans) {
-                        return spans;
-                    }
-                    notified.await;
-                }
-            })
-            .await
-            .unwrap_or_else(|_| {
-                panic!(
-                    "timed out waiting for expected spans, got {:?}",
-                    self.finished_spans()
-                        .iter()
-                        .map(|span| &span.name)
-                        .collect::<Vec<_>>()
-                )
-            })
-        }
-
-        /// Wait for the completed span named `name`.
-        pub async fn wait_for_span(&self, name: &str) -> opentelemetry_sdk::trace::SpanData {
-            let spans = self
-                .wait_for_spans(|spans| spans.iter().any(|span| span.name == name))
-                .await;
-            spans
-                .into_iter()
-                .find(|span| span.name == name)
-                .expect("the awaited snapshot contains the expected span")
-        }
-
-        /// Spans named `name`.
-        pub fn spans_named(&self, name: &str) -> Vec<opentelemetry_sdk::trace::SpanData> {
-            self.finished_spans()
-                .into_iter()
-                .filter(|span| span.name == name)
-                .collect()
-        }
-
-        /// Returns the completed span named `name`.
-        pub fn span_named(&self, name: &str) -> opentelemetry_sdk::trace::SpanData {
-            self.find_span(name, |_| true)
-        }
-
-        /// The span named `name` carrying `key` = `value`.
-        pub fn span_with(
-            &self,
-            name: &str,
-            key: &str,
-            value: &str,
-        ) -> opentelemetry_sdk::trace::SpanData {
-            self.find_span(name, |span| attribute(span, key).as_deref() == Some(value))
-        }
-
-        fn find_span(
-            &self,
-            name: &str,
-            predicate: impl Fn(&opentelemetry_sdk::trace::SpanData) -> bool,
-        ) -> opentelemetry_sdk::trace::SpanData {
-            let spans = self.finished_spans();
-            spans
-                .iter()
-                .find(|span| span.name == name && predicate(span))
-                .cloned()
-                .unwrap_or_else(|| {
-                    panic!(
-                        "no matching span {name:?}, got {:?}",
-                        spans.iter().map(|s| &s.name).collect::<Vec<_>>()
-                    )
-                })
-        }
-    }
-
-    pub fn assert_is_root(span: &opentelemetry_sdk::trace::SpanData) {
-        assert_eq!(
-            span.parent_span_id,
-            opentelemetry::trace::SpanId::INVALID,
-            "{:?} should be a trace root",
-            span.name
-        );
-    }
-
-    pub fn assert_has_parent(span: &opentelemetry_sdk::trace::SpanData) {
-        assert_ne!(
-            span.parent_span_id,
-            opentelemetry::trace::SpanId::INVALID,
-            "{:?} should have a parent",
-            span.name
-        );
-    }
-
-    /// Installs `subscriber` for the current thread until dropped, for tests
-    /// asserting on log output rather than exported spans.
-    ///
-    /// Forces the global subscriber up first so callsite interest is decided
-    /// by a registry that records, not by the no-op default.
     #[must_use]
-    pub fn install_scoped(subscriber: impl Into<Dispatch>) -> ScopedTracingTestGuard {
-        let lock = crate::TEST_TRACING_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        std::sync::LazyLock::force(&INITIALIZED);
-        ScopedTracingTestGuard {
-            _default: tracing::dispatcher::set_default(&subscriber.into()),
-            _lock: lock,
-        }
-    }
-
-    /// Uninstalls the scoped subscriber before releasing the lock.
-    pub struct ScopedTracingTestGuard {
-        _default: tracing::dispatcher::DefaultGuard,
-        _lock: std::sync::MutexGuard<'static, ()>,
-    }
-
-    pub struct TracingTestGuard {
-        _default: tracing::dispatcher::DefaultGuard,
-        _provider: opentelemetry_sdk::trace::SdkTracerProvider,
-        exporter: opentelemetry_sdk::trace::InMemorySpanExporter,
-        closed: Arc<tokio::sync::Notify>,
-        _lock: std::sync::MutexGuard<'static, ()>,
-    }
-
-    /// Value of `key` on an in-memory span, if present.
-    pub fn attribute(span: &opentelemetry_sdk::trace::SpanData, key: &str) -> Option<String> {
-        span.attributes
-            .iter()
-            .find(|kv| kv.key.as_str() == key)
-            .map(|kv| kv.value.to_string())
+    pub fn install_scoped(subscriber: impl Into<tracing::Dispatch>) -> ScopedSubscriber {
+        ScopedSubscriber::install(subscriber)
     }
 }
 
@@ -1771,7 +1483,7 @@ mod tests {
             .join()
             .expect("worker closes spans without consulting the global registry");
         let child = traced.span_named("worker_child");
-        test_exporter::assert_is_root(&parent);
+        openshell_otel_test_support::assert_is_root(&parent);
         assert_eq!(child.parent_span_id, parent.span_context.span_id());
         assert_eq!(
             child.span_context.trace_id(),
@@ -1796,7 +1508,7 @@ mod tests {
             .join()
             .expect("unrelated worker records only into the global registry");
         let first = traced.span_named("isolated_test_span");
-        test_exporter::assert_is_root(&first);
+        openshell_otel_test_support::assert_is_root(&first);
         assert_eq!(traced.finished_spans().len(), 1);
         drop(traced);
 
@@ -1804,7 +1516,7 @@ mod tests {
         assert!(traced.finished_spans().is_empty());
         emit_span();
         let second = traced.span_named("isolated_test_span");
-        test_exporter::assert_is_root(&second);
+        openshell_otel_test_support::assert_is_root(&second);
         assert_eq!(traced.finished_spans().len(), 1);
         assert_ne!(
             first.span_context.trace_id(),
@@ -1825,7 +1537,7 @@ mod tests {
             })
             .await;
         assert_eq!(spans.len(), 1);
-        test_exporter::assert_is_root(&spans[0]);
+        openshell_otel_test_support::assert_is_root(&spans[0]);
     }
 
     #[tokio::test(start_paused = true)]

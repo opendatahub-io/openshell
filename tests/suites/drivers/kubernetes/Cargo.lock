@@ -2560,6 +2560,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "openshell-crypto",
+ "openshell-ocsf",
  "openshell-otel",
  "opentelemetry",
  "opentelemetry-proto",
@@ -2572,6 +2573,7 @@ dependencies = [
  "tokio-stream",
  "tonic",
  "tracing",
+ "tracing-core",
  "tracing-subscriber",
 ]
 

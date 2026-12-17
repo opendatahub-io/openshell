@@ -160,8 +160,8 @@ tokio-tungstenite = { workspace = true }
 futures-util = "0.3"
 wiremock = "0.6"
 openshell-otel-test-support = { path = "../openshell-otel-test-support" }
-# `testing` provides InMemorySpanExporter, so span assertions do not need a
-# collector, a network hop, or a flush barrier.
+# `testing` provides InMemoryMetricExporter, so metric assertions do not need
+# a collector.
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 [lints]
 workspace = true

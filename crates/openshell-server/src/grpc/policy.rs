@@ -8964,7 +8964,7 @@ mod tests {
             .wait_for_spans(|spans| {
                 spans.iter().any(|span| {
                     span.name == "store.get"
-                        && test_exporter::attribute(span, "object.id").as_deref()
+                        && openshell_otel_test_support::span_attribute(span, "object.id").as_deref()
                             == Some(sandbox_id)
                 })
             })
@@ -8972,7 +8972,8 @@ mod tests {
             .into_iter()
             .filter(|span| {
                 span.name == "store.get"
-                    && test_exporter::attribute(span, "object.id").as_deref() == Some(sandbox_id)
+                    && openshell_otel_test_support::span_attribute(span, "object.id").as_deref()
+                        == Some(sandbox_id)
             })
             .collect();
         assert_eq!(
