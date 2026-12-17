@@ -71,13 +71,9 @@ impl ComputeDriver for ComputeDriverService {
                         ..Default::default()
                     }));
                 }
-                let (sandbox_id, runtime_identity) =
-                    self.driver.authenticate_sandbox(&credential).await?;
-                Ok(Response::new(AuthenticateSandboxResponse {
-                    sandbox_id,
-                    runtime_identity,
-                    supervisor_registration: None,
-                }))
+                Ok(Response::new(
+                    self.driver.authenticate_sandbox(&credential).await?,
+                ))
             })
             .await
     }

@@ -2631,7 +2631,7 @@ Set `--backend-http-version 2` when exposing a service to use HTTP/2 on the
 sandbox connection. [Expose long-running services](/how-it-works/sandboxes/overview#expose-long-running-services)
 
 On Kubernetes, the Helm chart can deploy the Envoy discovery proxy with
-`proxy.enabled=true`. Keep the shared supervisor application listener enabled
+`proxy.enabled=true`. Keep the dedicated or shared supervisor application listener enabled
 with its HTTPS `base_url` and application TLS Secret. The proxy authenticates to
 the gateway for discovery and forwards application TLS directly to the owning
 supervisor. Optional `proxy.gateway` settings create a separate Kubernetes Gateway
@@ -2715,8 +2715,16 @@ On Kubernetes, provide a TLS Secret with `tls.crt` and `tls.key` matching
 `*.services.example.com` in each supervisor namespace, and allow your ingress
 clients to reach the app port through NetworkPolicy. The driver mounts the Secret
 only in supervisor containers. Restart supervisors after changing certificates.
-Service discovery is experimental and supports only shared supervisors
-(`supervisor_topology = "gateway"`).
+Service discovery is experimental and supports dedicated supervisors and shared
+supervisors (`supervisor_topology = "gateway"` or `"node"`). Dedicated supervisors
+register their driver-verified Pod IP through their projected Kubernetes identity
+after binding the listener. The gateway binds that registration to the runtime
+generation and credential epoch. Registration retries in the background without
+delaying sandbox startup or token issuance; discovery waits for it to succeed.
+The driver verifies the listener port against the authenticated Pod's startup
+configuration. After changing that port, replace existing dedicated Pods;
+restarting their containers retains the old configuration. Discovery withholds
+registrations using the old port. Discovery requests do not query Kubernetes.
 In the shared topology, each supervisor registers its application endpoint through
 its authenticated host session. The gateway uses the advertised runtime IP and
 its configured app port. Both listeners must be reachable on that IP.
@@ -2728,7 +2736,7 @@ the same. Without confirmation, the gateway withholds new application installati
 while sandbox management continues. Roll out supervisors after changing the listener port. After a replacement
 binds the new port and reports its installed routes, discovery publishes its new
 endpoint. Traffic can be interrupted during the rollout.
-Registration requires no compute-driver
+Shared-supervisor registration requires no compute-driver
 endpoint lookup or Kubernetes Pod/Service lookup. Keep supervisor credentials
 outside workloads and restrict ingress access to the intended supervisor network.
 Later service

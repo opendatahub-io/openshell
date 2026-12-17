@@ -77,11 +77,31 @@ app.kubernetes.io/component: proxy
 {{- end -}}
 {{- end -}}
 
+{{- define "openshell.proxySupervisorSelectorLabels" -}}
+{{- if include "openshell.supervisorEnabled" . -}}
+{{- include "openshell.supervisorSelectorLabels" . -}}
+{{- else -}}
+{{- $kubernetes := include "openshell.effectiveKubernetesConfig" . | fromYaml -}}
+openshell.ai/component: supervisor
+openshell.ai/gateway-id: {{ get $kubernetes "gateway_id" | quote }}
+{{- end -}}
+{{- end -}}
+
+{{- define "openshell.proxySupervisorNamespaces" -}}
+{{- if include "openshell.supervisorEnabled" . -}}
+matchLabels:
+  kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
+{{- else -}}
+{{- $kubernetes := include "openshell.effectiveKubernetesConfig" . | fromYaml -}}
+{{- include "openshell.supervisorSandboxNamespaces" (dict "kubernetes" $kubernetes) -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "openshell.validateProxy" -}}
 {{- if (include "openshell.proxyEnabled" .) -}}
 {{- $app := include "openshell.appListenerConfig" . | fromYaml -}}
-{{- if or (not (include "openshell.supervisorEnabled" .)) (not (get $app "enabled")) -}}
-{{- fail "proxy.enabled requires shared supervisors and supervisor app_listener.enabled=true" -}}
+{{- if not (get $app "enabled") -}}
+{{- fail "proxy.enabled requires supervisor app_listener.enabled=true" -}}
 {{- end -}}
 {{- if ne (include "openshell.gatewayClientCaEnabled" .) "true" -}}
 {{- fail "proxy.enabled requires gateway TLS and client certificate verification" -}}

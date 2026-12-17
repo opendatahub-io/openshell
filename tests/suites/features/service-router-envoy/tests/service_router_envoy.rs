@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Real discovery and shared supervisors behind the Helm-deployed Envoy router.
+//! Real discovery and dedicated or shared supervisors behind the Helm-deployed Envoy router.
 //! The k3s-service-router-envoy installer provides a trusted discovery identity,
 //! the application certificate, and a router image built from the candidate.
 
@@ -79,22 +79,29 @@ async fn discovered_services_route_and_withdraw_independently(cx: &mut Context) 
     let listener = Listener::new(ip, 443, &fixture::ca()?)?;
     let first = ExposedApp::start(cx, "one").await?;
     let second = ExposedApp::start(cx, "two").await?;
+    let third = ExposedApp::start(cx, "three").await?;
     cx.cli(["service", "expose", first.name(), "8080", "web"])
         .await?
         .success()?;
     let unnamed = host(cx, first.name(), "").await?;
     let named = host(cx, first.name(), "web").await?;
     let other = host(cx, second.name(), "").await?;
+    let last = host(cx, third.name(), "").await?;
     testkit::ensure!(
-        HashSet::from([&unnamed, &named, &other]).len() == 3,
+        HashSet::from([&unnamed, &named, &other, &last]).len() == 4,
         "services need distinct URLs"
     );
     let a = response(&listener, &unnamed).await?;
     let b = response(&listener, &named).await?;
     let c = response(&listener, &other).await?;
+    let d = response(&listener, &last).await?;
     testkit::ensure!(
         a["boot"].is_string() && a["boot"] == b["boot"] && a["boot"] != c["boot"],
         "requests reached incorrect sandboxes"
+    );
+    testkit::ensure!(
+        d["boot"].is_string() && d["boot"] != a["boot"] && d["boot"] != c["boot"],
+        "third sandbox did not receive its own traffic"
     );
     let mut stream = listener.websocket(&named).await?;
     stream.echo().await?;
@@ -121,6 +128,10 @@ async fn discovered_services_route_and_withdraw_independently(cx: &mut Context) 
     testkit::ensure!(
         response(&listener, &other).await?["boot"] == c["boot"],
         "unrelated sandbox changed"
+    );
+    testkit::ensure!(
+        response(&listener, &last).await?["boot"] == d["boot"],
+        "third sandbox changed"
     );
     Ok(())
 }

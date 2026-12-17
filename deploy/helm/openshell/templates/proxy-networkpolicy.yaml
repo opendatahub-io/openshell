@@ -39,9 +39,11 @@ spec:
         - protocol: TCP
           port: {{ .Values.service.port }}
     - to:
-        - podSelector:
+        - namespaceSelector:
+            {{- include "openshell.proxySupervisorNamespaces" . | nindent 12 }}
+          podSelector:
             matchLabels:
-              {{- include "openshell.supervisorSelectorLabels" . | nindent 14 }}
+              {{- include "openshell.proxySupervisorSelectorLabels" . | nindent 14 }}
       ports:
         - protocol: TCP
           port: {{ $appPort }}

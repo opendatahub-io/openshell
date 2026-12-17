@@ -3318,7 +3318,11 @@ async fn dedicated_registration_authenticates_only_the_original_live_physical_bi
         binding
     );
     assert_eq!(
-        driver.authenticate_sandbox("test-token").await.unwrap().0,
+        driver
+            .authenticate_sandbox("test-token")
+            .await
+            .unwrap()
+            .sandbox_id,
         sandbox.id
     );
     for path in [
@@ -3419,14 +3423,15 @@ async fn restarted_warm_sandbox_authenticates_its_new_dedicated_supervisor() {
     }
     assert_eq!(
         driver.authenticate_sandbox("test-token").await.unwrap(),
-        (
-            sandbox.id,
-            kubernetes_runtime_identity(
+        openshell_core::proto::compute::v1::AuthenticateSandboxResponse {
+            sandbox_id: sandbox.id,
+            runtime_identity: kubernetes_runtime_identity(
                 &prepared.resource.namespace,
                 &prepared.resource.uid,
                 &supervisor_uid,
             ),
-        )
+            ..Default::default()
+        }
     );
 
     // A historical label alone cannot justify accepting an unclaimed or corrupt

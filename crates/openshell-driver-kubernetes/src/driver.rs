@@ -1565,7 +1565,8 @@ impl KubernetesComputeDriver {
     pub async fn authenticate_sandbox(
         &self,
         credential: &str,
-    ) -> Result<(String, String), tonic::Status> {
+    ) -> Result<openshell_core::proto::compute::v1::AuthenticateSandboxResponse, tonic::Status>
+    {
         let (identity, pod) = self.authenticate_supervisor_pod(credential).await?;
         let sandbox_id = pod_sandbox_id(&pod)?;
         let (owner, via_proxy_control) = Self::resolve_sandbox_owner(&pod, &sandbox_id)?;
@@ -1596,10 +1597,23 @@ impl KubernetesComputeDriver {
             .uid
             .as_deref()
             .ok_or_else(|| tonic::Status::permission_denied("sandbox owner has no UID"))?;
-        Ok((
-            sandbox_id,
-            kubernetes_runtime_identity(&identity.namespace, resource_uid, &identity.pod_uid),
-        ))
+        let application_endpoint = if self.config.supervisor_topology.is_none() {
+            crate::app_listener::dedicated_endpoint(&pod, &self.config.sandbox_runtime.app_listener)
+        } else {
+            None
+        };
+        Ok(
+            openshell_core::proto::compute::v1::AuthenticateSandboxResponse {
+                sandbox_id,
+                runtime_identity: kubernetes_runtime_identity(
+                    &identity.namespace,
+                    resource_uid,
+                    &identity.pod_uid,
+                ),
+                supervisor_registration: None,
+                application_endpoint,
+            },
+        )
     }
 
     async fn authenticate_supervisor_pod(

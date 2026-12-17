@@ -16,6 +16,44 @@ release:
   name: openshell
   namespace: gateway
 tests:
+  - it: deploys the proxy with the default dedicated supervisor topology
+    template: templates/proxy-deployment.yaml
+    values: [../ci/values-proxy-dedicated.yaml]
+    asserts:
+      - isKind:
+          of: Deployment
+  - it: selects dedicated supervisor listeners for proxy egress
+    template: templates/proxy-networkpolicy.yaml
+    values: [../ci/values-proxy-dedicated.yaml]
+    asserts:
+      - equal:
+          path: spec.egress[2].to[0]
+          value:
+            namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: gateway
+            podSelector:
+              matchLabels:
+                openshell.ai/component: supervisor
+                openshell.ai/gateway-id: openshell
+  - it: grants proxy ingress to dedicated supervisors in the configured sandbox namespace
+    template: templates/proxy-supervisor-networkpolicy.yaml
+    values: [../ci/values-proxy-dedicated.yaml]
+    set:
+      server.sandboxNamespace: sandboxes
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: sandboxes
+      - equal:
+          path: spec.podSelector.matchLabels
+          value:
+            openshell.ai/component: supervisor
+            openshell.ai/gateway-id: openshell
+      - equal:
+          path: spec.ingress[0].from[0].namespaceSelector.matchLabels
+          value:
+            kubernetes.io/metadata.name: gateway
   - it: grants no ingress through the proxy policy when its peer list is empty
     template: templates/proxy-networkpolicy.yaml
     values: [../ci/values-proxy.yaml]

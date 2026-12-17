@@ -554,6 +554,18 @@ When `userns` is configured (e.g. `userns = "auto"` or `userns = "keep-id"`):
 
 ### Step 6: Check Kubernetes Helm Gateways
 
+The chart-managed Envoy router supports dedicated and shared supervisors.
+For dedicated discovery failures, check supervisor debug logs for
+`waiting to register dedicated application listener`, projected ServiceAccount authentication,
+and the gateway's generation-bound endpoint registration. Registration retries in
+the background without blocking sandbox startup or token issuance. Changing the
+listener port requires replacement dedicated Pods, not just container restarts;
+discovery withholds registrations with an outdated port. The router's
+NetworkPolicy must select dedicated Pods by `openshell.ai/component=supervisor`
+and `openshell.ai/gateway-id`; shared Pods use the chart's supervisor selectors.
+In managed/operator workspace namespaces, allow proxy ingress on the app port
+in those namespaces as well.
+
 If a gateway, supervisor, or sandbox pod shows `ImagePullBackOff`, verify that
 the nodes can reach `quay.io/ai-openshell`, or the mirror set in
 `global.image.registry`, and that the requested image tag exists there. Images
@@ -2006,9 +2018,9 @@ attachment shutdown.
 
 Both discovery RPCs return `FAILED_PRECONDITION` while the app listener is disabled.
 
-Experimental service discovery supports only shared supervisors
-(`supervisor_topology = "gateway"`); dedicated-topology discovery is unsupported.
-When upgrading from per-sandbox endpoint resolution, recreate existing sandboxes:
+Experimental service discovery supports dedicated supervisors and shared
+supervisors (`supervisor_topology = "gateway"` or `"node"`).
+For shared supervisors upgrading from per-sandbox endpoint resolution, recreate existing sandboxes:
 restarting gateways or supervisors does not add the required assignment lookups.
 During an HA rolling upgrade, sandboxes created by old gateway replicas also lack
 those lookups. Finish upgrading every gateway replica, then recreate affected

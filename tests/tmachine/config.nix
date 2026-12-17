@@ -513,6 +513,21 @@ let
         inputs.openshell_service_router_envoy_image = "../../artifacts/images/openshell-service-router-envoy-tmachine.tar";
         testEnv.OPENSHELL_TEST_APP_LISTENER_CA = "/etc/openshell-test/app-listener-ca.crt";
       })
+      (k3sInstaller {
+        name = "k3s-service-router-envoy-dedicated";
+        fixtures = [
+          "app-listener-tls"
+          "service-router-pki"
+        ];
+        values = [
+          "ansible/playbooks/files/k3s-values-app-listener.yaml"
+          "ansible/playbooks/files/k3s-values-config-push.yaml"
+          "ansible/playbooks/files/k3s-values-service-router-envoy.yaml"
+        ];
+        tls = true;
+        inputs.openshell_service_router_envoy_image = "../../artifacts/images/openshell-service-router-envoy-tmachine.tar";
+        testEnv.OPENSHELL_TEST_APP_LISTENER_CA = "/etc/openshell-test/app-listener-ca.crt";
+      })
       (appListenerInstaller {
         name = "k3s-app-listener-disabled";
         topology = "dedicated";

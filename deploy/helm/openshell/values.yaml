@@ -1022,7 +1022,7 @@ openshiftRoute:
 # Opt-in discovery-driven application data plane. Application TLS terminates
 # on supervisors, independently of the OpenShell gateway API.
 proxy:
-  # -- Deploy the Envoy discovery proxy. Requires shared supervisors and an enabled application listener with HTTPS base_url and TLS Secret.
+  # -- Deploy the Envoy discovery proxy with dedicated or shared supervisors. Requires an enabled application listener with HTTPS base_url and TLS Secret.
   enabled: false
   # -- Proxy replicas when autoscaling is disabled.
   replicas: 2

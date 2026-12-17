@@ -17,12 +17,12 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: proxy.gateway.port must be a port between 1 and 65535
-  - it: refuses a proxy without an enabled shared application listener
+  - it: refuses a proxy without an enabled application listener
     set:
       proxy.enabled: true
     asserts:
       - failedTemplate:
-          errorMessage: proxy.enabled requires shared supervisors and supervisor app_listener.enabled=true
+          errorMessage: proxy.enabled requires supervisor app_listener.enabled=true
   - it: rejects an explicit zero connection budget
     values: [../ci/values-proxy.yaml]
     set:

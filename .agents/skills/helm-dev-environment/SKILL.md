@@ -309,6 +309,18 @@ release and kubeconfig. Verify discovery-only identities cannot call user RPCs,
 workspace filters combine correctly, and proxy Pods have no Kubernetes API token.
 The optional proxy CPU HPA needs Metrics Server and CPU requests.
 
+Use `ci/values-proxy-dedicated.yaml` for one supervisor per sandbox. Dedicated
+listeners register their driver-verified Pod IP at startup using the projected
+ServiceAccount identity, without changing launch credentials or token renewal.
+Registration retries independently of sandbox startup. Change the listener port
+by replacing dedicated Pods; a container restart keeps the old Pod configuration,
+and discovery withholds endpoints whose port differs from the current gateway.
+Exercise three sandboxes with distinct service responses through the proxy;
+withdraw one service and verify the other sandboxes remain reachable. The
+`features/service-router-envoy` suite runs against both the shared and dedicated
+tmachine installers. Managed/operator workspace namespaces need their own
+NetworkPolicies allowing proxy ingress on the application port.
+
 ### 2. Deploy OpenShell
 
 **Iterative dev** (rebuilds on file changes, recommended during active development):

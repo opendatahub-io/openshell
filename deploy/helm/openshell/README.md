@@ -301,7 +301,7 @@ HTTP and HTTPS listener modes continue to use GRPCRoute.
 
 ### Envoy application proxy
 
-Enable the discovery-driven proxy alongside the shared supervisor application
+Enable the discovery-driven proxy alongside the dedicated or shared supervisor application
 listener. The gateway, supervisor, sandbox, and proxy images must use matching
 versions. Provision the application TLS Secret with a wildcard certificate for
 the `base_url` domain before installing:
@@ -326,6 +326,15 @@ proxy:
     create: true
     className: envoy
 ```
+
+Omit `supervisor_topology` to use one dedicated supervisor per sandbox, as in
+[`ci/values-proxy-dedicated.yaml`](ci/values-proxy-dedicated.yaml). The proxy uses
+the same discovery API and application URLs for both topologies. Dedicated
+supervisors register their driver-verified Pod IP after binding the app listener;
+registration does not change their launch credentials or renewal.
+The chart grants proxy access in the configured sandbox namespace. For dedicated
+supervisors in managed or operator workspace namespaces, also allow ingress from
+the proxy Pods in those namespaces' NetworkPolicies on the application port.
 
 Install a Gateway API implementation with TLS passthrough and the TLSRoute CRD
 (Standard v1.5 or later, or an older experimental bundle serving `v1alpha2`),
@@ -875,7 +884,7 @@ for peer identity policies, multi-node registrations, and authorization.
 | proxy.discovery.gatewayCaSecretName | string | `""` | Public gateway trust Secret override; defaults to server.tls.certSecretName. Only the selected public CA key is mounted. |
 | proxy.discovery.gatewayEndpoint | string | `""` | Gateway HTTPS endpoint override; defaults to the in-cluster gateway Service. |
 | proxy.discovery.workspaces | list | `["default"]` | Selected workspaces. Set [] when allWorkspaces is true. |
-| proxy.enabled | bool | `false` | Deploy the Envoy discovery proxy. Requires shared supervisors and an enabled application listener with HTTPS base_url and TLS Secret. |
+| proxy.enabled | bool | `false` | Deploy the Envoy discovery proxy with dedicated or shared supervisors. Requires an enabled application listener with HTTPS base_url and TLS Secret. |
 | proxy.extraEnv | list | `[]` | Additional proxy environment variables for a custom Envoy bootstrap. |
 | proxy.gateway.annotations | object | `{}` | Annotations on a chart-created Gateway. |
 | proxy.gateway.className | string | `"envoy"` | GatewayClass for a chart-created Gateway. |

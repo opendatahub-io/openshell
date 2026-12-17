@@ -146,6 +146,8 @@ pub enum SandboxIdentitySource {
     ComputeDriver {
         driver_name: String,
         runtime_identity: String,
+        application_endpoint:
+            Option<openshell_core::proto::compute::v1::SupervisorApplicationEndpoint>,
     },
 }
 
