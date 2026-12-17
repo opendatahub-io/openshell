@@ -145,9 +145,9 @@ rows:
   - { suite: drivers/kubernetes/trace-export,    environment: ubuntu-k3s,                                  installer: k3s-otlp }
   - { suite: drivers/kubernetes/shared-supervisor, environment: ubuntu-k3s,                                installer: k3s-shared-supervisor }
   - { suite: destructive/kubernetes-shared-supervisor, environment: ubuntu-k3s,                            installer: k3s-shared-supervisor-ha }
-  # The k3s-shared-supervisor-node, k3s-spire-node-local, k3s-warm-pool and
+  # The k3s-shared-supervisor-node, k3s-spire-node-local and
   # k3s-warm-pool-shared-supervisor rows run no tests until #6249 (several
-  # nodes), #6324 and #6502 are fixed, because unsupported.yaml skips their
+  # nodes) and #6502 are fixed, because unsupported.yaml skips their
   # tests. They stay so each installer still has to come up, and fixing an
   # issue only means dropping its skips.
   - { suite: destructive/kubernetes-shared-supervisor-node, environment: ubuntu-k3s,                       installer: k3s-shared-supervisor-node }
