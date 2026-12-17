@@ -234,7 +234,7 @@ gateway workload again. Package-upgrade continuity is tracked in #6474.
 The destructive suites (`tests/suites/destructive`) change the gateway for every
 sandbox, so each package is its own suite in `tests/suites/ci-matrix.yaml`,
 runs one test at a time, and gets a tmachine guest of its own. They run under
-`test:e2e`. See [TESTING.md](TESTING.md#destructive-suites-testssuitesdestructive).
+`test:e2e`. See [Destructive tests](tests/suites/destructive/README.md).
 
 The GitHub ruleset should require the `OpenShell / ...` statuses published by
 `Required CI Gates` plus the direct `OpenShell / Trivy Changes` result, not the

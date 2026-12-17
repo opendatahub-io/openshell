@@ -96,6 +96,7 @@ Contributor and maintainer skills live in `.agents/skills/`. They are marked int
 | --------------- | ------------------------- | --------------------------------------------------------------------------------------------------- |
 | Contributing    | `create-spike`            | Investigate a problem, produce a structured GitHub issue                                            |
 | Contributing    | `create-rfc`              | Create RFC proposals from the repository template                                                   |
+| Contributing    | `add-e2e-test`            | Add and validate a testkit test, suite or environment                                                |
 | Contributing    | `build-from-issue`        | Plan and implement work from a GitHub issue (maintainer workflow)                                   |
 | Contributing    | `create-github-issue`     | Create well-structured GitHub issues                                                                |
 | Contributing    | `create-security-advisory` | Prepare structured vulnerability reports and authorized private GitHub advisory drafts             |

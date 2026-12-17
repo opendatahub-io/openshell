@@ -173,7 +173,7 @@ ocsf_emit!(event);
 ## Sandbox Infra Changes
 
 - If you change sandbox infrastructure, ensure the relevant sandbox e2e path succeeds.
-- For new E2E tests, see [Where a new test goes](TESTING.md#where-a-new-test-goes).
+- For new E2E tests, see [Adding a test](TESTING.md#adding-a-test).
 
 ## Network Sockets
 
