@@ -2282,6 +2282,42 @@ async fn warm_claim_rejects_retirement_race_and_incompatible_shape() {
     assert!(state.lock().unwrap().activated.is_empty());
 }
 
+fn pull_secret_template() -> SandboxTemplate {
+    let Value::Object(config) = json!({"pod": {"image_pull_secrets": ["acme-registry"]}}) else {
+        unreachable!();
+    };
+    SandboxTemplate {
+        driver_config: Some(openshell_core::proto_struct::json_object_to_struct(config).unwrap()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn warm_pools_leave_caller_image_pull_secrets_to_cold_creates() {
+    let state = Arc::new(Mutex::new(State::default()));
+    let driver = fixture(state.clone());
+    let request = request();
+    let prepared = driver.prepare_warm_runtime(&request).await.unwrap();
+    let (_, _, record) = claim_object(&driver, &prepared.resource).await;
+    let mut sandbox = claiming_sandbox(&request, "logical-one");
+    sandbox.spec.as_mut().unwrap().template = Some(pull_secret_template());
+    assert!(
+        !driver.warm_shape_matches(&sandbox, &record).unwrap(),
+        "a warm runtime cannot carry a caller pull Secret, so the claim must go cold"
+    );
+
+    let mut template_request = self::request();
+    template_request.spec.template = Some(pull_secret_template());
+    let error = driver
+        .prepare_warm_runtime(&template_request)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, KubernetesDriverError::InvalidArgument(message) if message.contains("image-pull Secrets")),
+        "{error:?}"
+    );
+}
+
 fn permit_next_attempt(state: &Arc<Mutex<State>>) {
     for entry in &mut state
         .lock()
@@ -3282,7 +3318,11 @@ async fn dedicated_registration_authenticates_only_the_original_live_physical_bi
         binding
     );
     assert_eq!(
-        driver.authenticate_sandbox("test-token").await.unwrap().0,
+        driver
+            .authenticate_sandbox("test-token")
+            .await
+            .unwrap()
+            .sandbox_id,
         sandbox.id
     );
     for path in [
@@ -3383,14 +3423,15 @@ async fn restarted_warm_sandbox_authenticates_its_new_dedicated_supervisor() {
     }
     assert_eq!(
         driver.authenticate_sandbox("test-token").await.unwrap(),
-        (
-            sandbox.id,
-            kubernetes_runtime_identity(
+        openshell_core::proto::compute::v1::AuthenticateSandboxResponse {
+            sandbox_id: sandbox.id,
+            runtime_identity: kubernetes_runtime_identity(
                 &prepared.resource.namespace,
                 &prepared.resource.uid,
                 &supervisor_uid,
             ),
-        )
+            ..Default::default()
+        }
     );
 
     // A historical label alone cannot justify accepting an unclaimed or corrupt

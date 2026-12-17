@@ -13,9 +13,13 @@ LISTs exhausting Kubernetes API flow-control capacity.
 Caller driver config is disabled by default. External resource references need
 administrator-controlled approval labels in every workspace mode, including
 before restart and scheduling-gate release. GPU devices are temporarily exempt.
-Image-pull Secrets are operator-selected gateway configuration rather than caller
-attachments. Managed mode stages an immutable copy for each sandbox runtime
-generation.
+Operators may select gateway-wide image-pull Secrets, and callers may reference
+additional per-sandbox image-pull Secrets through `pod.image_pull_secrets` when
+the administrator enables both `allow_driver_config` and
+`allow_driver_config_image_pull_secrets`; caller-referenced Secrets are admitted
+as workspace-scoped attachments. Managed mode does not support caller image-pull
+Secrets and stages an immutable copy of the gateway-wide Secrets for each sandbox
+runtime generation.
 See [resource admission configuration](../../docs/how-it-works/gateways/configuration.mdx#external-resource-admission).
 
 Caller PVC mounts cannot overlap the driver-managed `/.openshell` control tree

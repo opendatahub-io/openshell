@@ -31,6 +31,8 @@ navigation:
       path: how-it-works/gateways/authentication.mdx
     - page: "Configuration"
       path: how-it-works/gateways/configuration.mdx
+    - page: "Service Router"
+      path: how-it-works/gateways/service-router.mdx
     - page: "Container Deployment"
       path: how-it-works/gateways/container-deployment.mdx
   - page: "Workspaces"

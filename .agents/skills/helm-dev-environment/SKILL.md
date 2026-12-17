@@ -298,6 +298,29 @@ withdrawal and sandbox-attachment ownership changes independently of control-ses
 liveness. Do not claim seamless socket migration or infer external ingress readiness
 from an advertisement.
 
+For the chart-managed Envoy proxy, layer `ci/values-proxy.yaml` with local image
+and authentication overlays. Supply the application TLS Secret and a trusted
+`OU=discovery` client Secret named by `proxy.discovery.clientTlsSecretName`.
+Use the existing operator certificate issuance/renewal pattern. The chart enables
+`mtls_auth.discovery_enabled` and creates no discovery issuer or grant files.
+Select the installed GatewayClass in `proxy.gateway.className`; test through its
+data-plane Service to include the Gateway/TLSRoute path. Keep a separate test
+release and kubeconfig. Verify discovery-only identities cannot call user RPCs,
+workspace filters combine correctly, and proxy Pods have no Kubernetes API token.
+The optional proxy CPU HPA needs Metrics Server and CPU requests.
+
+Use `ci/values-proxy-dedicated.yaml` for one supervisor per sandbox. Dedicated
+listeners register their driver-verified Pod IP at startup using the projected
+ServiceAccount identity, without changing launch credentials or token renewal.
+Registration retries independently of sandbox startup. Change the listener port
+by replacing dedicated Pods; a container restart keeps the old Pod configuration,
+and discovery withholds endpoints whose port differs from the current gateway.
+Exercise three sandboxes with distinct service responses through the proxy;
+withdraw one service and verify the other sandboxes remain reachable. The
+`features/service-router-envoy` suite runs against both the shared and dedicated
+tmachine installers. Managed/operator workspace namespaces need their own
+NetworkPolicies allowing proxy ingress on the application port.
+
 ### 2. Deploy OpenShell
 
 **Iterative dev** (rebuilds on file changes, recommended during active development):
@@ -570,6 +593,19 @@ KUBECONFIG=kubeconfig helm upgrade openshell deploy/helm/openshell \
 ```
 
 Use the IP that pods in that cluster use to reach listeners on the test host.
+
+### API TLS passthrough
+
+To preserve API client certificates, enable `grpcRoute` and set
+`grpcRoute.gateway.listener.protocol=TLS`, listener port 443, and explicit
+`grpcRoute.hostnames`. The chart creates a TLSRoute rather than a GRPCRoute;
+the selected controller must support TLS passthrough and TLSRoute. Keep
+`server.disableTls=false` and serve a certificate covering the API hostname.
+Use `grpcRoute.gateway.create=true` for a chart-owned Gateway, or select an
+existing Gateway and its TLS listener with name, namespace, and sectionName.
+Do not combine passthrough with BackendTLSPolicy or header-based replica routing.
+For local public-port testing, arrange a k3d mapping or port-forward for the
+Gateway's TLS listener; the default local mapping exposes only port 80.
 
 ### BackendTLSPolicy (end-to-end TLS)
 

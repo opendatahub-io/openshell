@@ -71,6 +71,25 @@
         - supervisor
         - e2e-python
 
+    # Keep the chart's default image names while sharing archives with the
+    # native Docker and Podman installers.
+    - name: Tag OpenShell images with the chart's default image names
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - ctr
+          - --namespace
+          - k8s.io
+          - images
+          - tag
+          - --force
+          - "docker.io/openshell/{{ item }}:tmachine"
+          - "quay.io/ai-openshell/{{ item }}:tmachine"
+      loop:
+        - gateway
+        - sandbox
+        - supervisor
+
     - name: Copy OpenShell Helm chart
       ansible.builtin.copy:
         src: "{{ openshell_helm_chart }}"
@@ -119,24 +138,18 @@
         dest: /var/lib/openshell/artifacts/values.yaml
         mode: "0600"
         content: |
-          global:
-            image:
-              registry: ""
           gateway:
             listenAddress: "{{ '::' if k3s_ipv6 else '0.0.0.0' }}"
             image:
-              repository: openshell/gateway
               tag: tmachine
               pullPolicy: Never
           sandboxRuntime:
             image:
-              repository: openshell/sandbox
               tag: tmachine
               pullPolicy: never
           supervisor:
             listenAddress: "{{ '::' if k3s_ipv6 else '0.0.0.0' }}"
             image:
-              repository: openshell/supervisor
               tag: tmachine
               pullPolicy: never
           networkPolicy:

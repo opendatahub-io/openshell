@@ -35,6 +35,8 @@ installers:
   k3s-app-listener-disabled-shared: {}
   k3s-app-listener-push:      {}
   k3s-app-listener-shared:    {}
+  k3s-service-router-envoy:   {}
+  k3s-service-router-envoy-dedicated: {}
   k3s-credentials-secrets:    {}
   k3s-credentials-vault:      {}
   k3s-external-driver:        { kubernetes_driver: true }
@@ -100,6 +102,7 @@ suites:
   features/resource-limits:           { family: features, package: resource-limits }
   features/routable-host-ip:          { family: features, package: routable-host-ip }
   features/service-exposure:          { family: features, package: service-exposure }
+  features/service-router-envoy:      { family: features, package: service-router-envoy, test_threads: 1, test_timeout: 300 }
   features/transparent-tcp:           { family: features, package: transparent-tcp }
 
 rows:
@@ -128,6 +131,8 @@ rows:
   - { suite: drivers/kubernetes/app-listener-disabled, environment: ubuntu-k3s,                            installer: k3s-app-listener-disabled-shared }
   - { suite: drivers/kubernetes/app-listener,    environment: ubuntu-k3s,                                  installer: k3s-app-listener-push }
   - { suite: drivers/kubernetes/app-listener,    environment: ubuntu-k3s,                                  installer: k3s-app-listener-shared }
+  - { suite: features/service-router-envoy,      environment: ubuntu-k3s,                                  installer: k3s-service-router-envoy }
+  - { suite: features/service-router-envoy,      environment: ubuntu-k3s,                                  installer: k3s-service-router-envoy-dedicated }
   - { suite: drivers/kubernetes/credential-drivers, environment: ubuntu-k3s,                               installer: k3s-credentials-secrets }
   - { suite: drivers/kubernetes/credential-drivers, environment: ubuntu-k3s,                               installer: k3s-credentials-vault }
   - { suite: conformance,                        environment: ubuntu-k3s,                                  installer: k3s-external-driver }

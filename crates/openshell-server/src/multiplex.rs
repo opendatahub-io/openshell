@@ -5896,6 +5896,7 @@ mod tests {
                         source: SandboxIdentitySource::ComputeDriver {
                             driver_name: "kubernetes".to_string(),
                             runtime_identity: "pod-uid".to_string(),
+                            application_endpoint: None,
                         },
                         trust_domain: None,
                     }),

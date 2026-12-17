@@ -9678,6 +9678,7 @@ impl ComputeDriver for NoopTestDriver {
                     sandbox_id: sandbox_id.clone(),
                     runtime_identity: runtime_identity.clone(),
                     supervisor_registration: None,
+                    application_endpoint: None,
                 },
             )),
             Some(Err((code, message))) => Err(Status::new(*code, message.clone())),

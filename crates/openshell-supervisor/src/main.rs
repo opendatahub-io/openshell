@@ -871,10 +871,17 @@ fn main() -> Result<()> {
                         "isolation-backend role started without validated runtime inputs"
                     ));
                 };
-                let app_host = openshell_supervisor::app_listener::Config::from_env()?
+                let mut app_host = openshell_supervisor::app_listener::Config::from_env()?
                     .map(openshell_supervisor::app_listener::Config::bind)
                     .transpose()?
                     .map(openshell_supervisor::app_listener::BoundListener::start);
+                if let (Some(host), Some(endpoint), Ok(credential_path)) = (
+                    app_host.as_mut(),
+                    args.openshell_endpoint.as_deref(),
+                    std::env::var(openshell_core::sandbox_env::K8S_SA_TOKEN_FILE),
+                ) {
+                    host.register_dedicated_endpoint(endpoint.to_string(), credential_path);
+                }
                 let config = openshell_supervisor::SandboxInstanceConfig {
                     app_router: app_host
                         .as_ref()

@@ -131,6 +131,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
+name = "app-listener"
+version = "0.0.0"
+dependencies = [
+ "kube-support",
+ "openshell-crypto",
+ "openshell-testkit",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "arraydeque"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4189,6 +4203,17 @@ version = "0.0.0"
 dependencies = [
  "openshell-testkit",
  "serde_json",
+]
+
+[[package]]
+name = "service-router-envoy"
+version = "0.0.0"
+dependencies = [
+ "app-listener",
+ "kube-support",
+ "openshell-testkit",
+ "serde_json",
+ "url",
 ]
 
 [[package]]

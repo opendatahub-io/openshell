@@ -79,7 +79,7 @@ runs:
         esac
         for component in $IMAGE_COMPONENTS; do
           case "$component" in
-            gateway | sandbox | supervisor) ;;
+            gateway | sandbox | supervisor | service-router-envoy) ;;
             *) echo "ERROR: unsupported OpenShell image component: $component" >&2; exit 1 ;;
           esac
           archive="$ARCHIVE_DIR/${component}-linux-${ARCH}.tar"

@@ -687,7 +687,7 @@ gatewayConfig:
 For Kubernetes service ingress directly through supervisors, set
 `[openshell.supervisor.app_listener].enabled = true` and configure the
 [supervisor application listener](#supervisor-application-listener). Pair it with
-an ingress solution, such as a TLS-passthrough proxy or a compatible Kubernetes
+an ingress solution, such as the supported Envoy service router or a compatible Kubernetes
 ingress/Gateway API integration, that consumes discovery and routes each
 advertised hostname to the current owning supervisor's app-listener IP and port.
 Preserve the application hostname as Host and TLS SNI. Enabling the listener
@@ -1206,7 +1206,7 @@ While the relay is active, the sandbox runtime sets `OTEL_EXPORTER_OTLP_ENDPOINT
 
 Every forwarded resource carries `openshell.sandbox.id`, with the same value as the supervisor's own spans, and `openshell.telemetry.source=agent`. Values the agent supplies for those two keys are replaced at the resource level; span and scope attributes pass through unchanged, so filter and join on the resource attributes. Filter on `openshell.telemetry.source` to separate agent traces from infrastructure traces, and join on `openshell.sandbox.id` to correlate them.
 
-Agents must export traces as OTLP/HTTP protobuf with compression disabled. The relay answers 415 to JSON bodies and to any `Content-Encoding` other than `identity`, 413 to bodies larger than 2 MiB, to requests with more than 512 `ResourceSpans` entries, and to requests whose resource attributes exceed 8192 in number or 256 KiB in total, 408 to requests whose body does not arrive within 30 seconds, and 503 with `Retry-After` while its buffer of 32 batches is full, which standard SDKs retry with backoff. Error responses carry a protobuf `google.rpc.Status` whose message states the reason. While the relay is off, connections to the relay address are refused immediately.
+Agents export traces to the relay address as OTLP/HTTP protobuf or OTLP/gRPC with compression disabled. The relay detects the protocol on each connection, so an exporter fixed to gRPC, such as one configured with `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=grpc`, needs no other change. Over OTLP/HTTP, the relay answers 415 to JSON bodies and to any `Content-Encoding` other than `identity`, 413 to bodies larger than 2 MiB, to requests with more than 512 `ResourceSpans` entries, and to requests whose resource attributes exceed 8192 in number or 256 KiB in total, 408 to requests whose body does not arrive within 30 seconds, and 503 with `Retry-After` while its buffer of 32 batches is full, which standard SDKs retry with backoff. Error responses carry a protobuf `google.rpc.Status` whose message states the reason. Over OTLP/gRPC, the same limits apply and are reported as gRPC statuses: `UNIMPLEMENTED` for a `grpc-encoding` other than `identity`, `RESOURCE_EXHAUSTED` for a message larger than 2 MiB or over the `ResourceSpans` and resource attribute limits, `INVALID_ARGUMENT` for a malformed request, `DEADLINE_EXCEEDED` when the message does not arrive within 30 seconds, and `UNAVAILABLE` with a one-second `RetryInfo` while the buffer is full. Each connection carries one export at a time and is closed after 10 seconds without one; exporters reconnect for their next export. While the relay is off, connections to the relay address are refused immediately.
 
 Delivery is best-effort. The relay answers 200 once a batch is buffered and makes one export attempt per batch, so a batch is lost if the collector is unavailable at that moment. The supervisor logs the first failed export and a periodic summary of failures. Before the sandbox reports that its main process exited, and before a suspended sandbox's supervisor exits, the relay flushes buffered batches for up to 5 seconds, and skips that wait when its most recent export failed. It keeps serving `openshell sandbox exec` sessions after the main process exits and flushes once more when the sandbox is torn down.
 
@@ -1531,15 +1531,37 @@ them. Kubernetes API-server and admission-webhook mutations of the live Pod are
 trusted cluster-operator behavior and are not used as Workspace User
 authorization inputs.
 
-Image-pull Secrets are selected by gateway configuration, not by sandbox
-callers, and do not participate in resource admission. In managed mode OpenShell
-creates an immutable copy of each configured Secret for every sandbox runtime
-generation and deletes it with that generation. Sandbox creation fails if a
-Secret with the generation name already exists. In shared and operator modes,
-the configured Secret must already exist in the sandbox namespace. The
-typed Kubernetes driver config does not support caller-selected Secret or
-ConfigMap volumes or environment references. Automatic service-account tokens
-and projected token volumes are prohibited.
+Image-pull Secrets are selected by gateway configuration by default and do not
+participate in resource admission. In managed mode OpenShell creates an
+immutable copy of each configured Secret for every sandbox runtime generation
+and deletes it with that generation. Sandbox creation fails if a Secret with the
+generation name already exists. In shared and operator modes, the configured
+Secret must already exist in the sandbox namespace.
+
+Callers may also select existing registry pull Secrets per request through
+`template.driver_config.kubernetes.pod.image_pull_secrets` (a list of Secret
+names, up to eight). This path is strictly opt-in: because the selection arrives
+in driver config, it requires `allow_driver_config = true`, and it additionally
+requires `allow_driver_config_image_pull_secrets = true`. The gateway also
+refuses to start with this flag unless `resource_admission.enabled = true` and at
+least one required label has the exact value `${workspace}`, because only a
+workspace-scoped label keeps one workspace from selecting another's Secrets. The
+admission opt-out and approval-only label maps that are otherwise valid
+therefore fail startup once you enable this flag. It is reference-only —
+OpenShell never uploads credentials, creates Secrets, or copies them across
+namespaces. Each selected Secret is admitted by the same workspace labels as
+caller PVCs and must exist in the sandbox namespace; the gateway appends the
+admitted names to the gateway-configured list. A caller name that duplicates a
+gateway-configured name is recorded as gateway-owned, not as the caller's own
+Secret, so if an operator later removes that name from the gateway list the
+sandbox loses it on restart and may fail to pull its image. Managed mode rejects any nonempty
+caller selection with `FailedPrecondition` before any lookup. Admitted Secrets
+are revalidated on restart and periodically, like other caller attachments; if
+an operator later disables `allow_driver_config_image_pull_secrets`, a sandbox
+that referenced caller Secrets is suspended and must be recreated. The typed
+Kubernetes driver config supports no other caller-selected Secret or ConfigMap
+volumes or environment references. Automatic service-account tokens and projected
+token volumes are prohibited.
 
 GPU device attachments are temporarily exempt from label admission. Existing
 GPU validation still applies. Explicit GPU device settings inside driver JSON
@@ -1597,9 +1619,15 @@ Helm exposes `server.drivers.kubernetes.allowDriverConfig`,
 `resourceAdmission.enabled`, and `resourceAdmission.requiredLabels`. The label
 map defaults to `null`, which uses code defaults without merging those keys
 into a custom map. The Helm chart grants PVC metadata reads only when
-`allowDriverConfig` is enabled. Split workspace releases must set the matching
-`gateway.allowDriverConfig=true` workspace-chart value. Never mark gateway
-database storage as attachable.
+`allowDriverConfig` is enabled. To enable caller-selected image-pull Secrets,
+set `allow_driver_config_image_pull_secrets` under
+`gatewayConfig."openshell.drivers.kubernetes"`; it has no `server` value. With
+`allow_driver_config` also enabled, the chart adds a namespace-scoped `get` on
+Secrets; it stays off in managed mode and never widens the managed-mode
+ClusterRole. Split workspace releases must set the
+matching `gateway.allowDriverConfig=true` and, when image-pull selection is
+enabled, `gateway.allowDriverConfigImagePullSecrets=true` workspace-chart values.
+Never mark gateway database storage as attachable.
 
 Each example is a complete TOML file for one compute driver. The examples repeat `[openshell]` and `[openshell.gateway]` so they stay copyable, and the driver tables list the accepted driver-specific keys. Drivers receive only their own tables, and the gateway rejects unknown gateway and driver fields.
 
@@ -1686,6 +1714,11 @@ service_account_name           = "openshell-sandbox"
 default_image                  = "nvcr.io/nvidia/base/ubuntu:24.04"
 image_pull_policy              = "if_not_present"
 image_pull_secrets             = ["regcred"]
+# Opt-in: let callers select existing registry pull Secrets by name via
+# template.driver_config.kubernetes.pod.image_pull_secrets. Requires
+# allow_driver_config = true as well. Reference-only and admitted by workspace
+# labels; rejected in managed mode. Defaults to false.
+# allow_driver_config_image_pull_secrets = true
 # Startup windows in seconds; defaults are 300.
 # runtime_bootstrap_grace_seconds = 900
 # sandbox_attach_request_timeout_seconds = 900
@@ -2554,7 +2587,26 @@ The command reports each selected executable path and version. Each tool receive
 
 Other drivers do not require these VM tools. A VM configuration table alone does not select the VM driver. When a remote driver socket is configured, preflight reports that host tool checks were not performed; run the check on that host in the driver service's environment with a local VM configuration.
 
+## Kubernetes API TLS passthrough
+
+To preserve client-certificate authentication through a Kubernetes Gateway,
+enable `grpcRoute` and set `grpcRoute.gateway.listener.protocol=TLS`,
+`grpcRoute.gateway.listener.port=443`, and `grpcRoute.hostnames` to the public
+API hostname. Set `grpcRoute.gateway.create=true` to create the Gateway, or
+provide an existing Gateway name, namespace, and listener `sectionName`.
+The chart creates a TLSRoute instead of a GRPCRoute. Your Gateway API
+implementation must support TLSRoute and TLS passthrough.
+
+Keep `server.disableTls=false`. The OpenShell gateway terminates TLS, serves the
+certificate covering the public hostname, and authenticates client certificates.
+Do not enable `grpcRoute.backendTLSPolicy` or `grpcRoute.replicaRouting` in this
+mode. HTTP and HTTPS listener modes retain their existing GRPCRoute behavior.
+
 ## Supervisor application listener
+
+The supported [Envoy service router](./service-router) consumes ServiceDiscovery
+and forwards application TLS directly to supervisors. Its deployment guide
+covers Helm and standalone configuration, discovery credentials, and operation.
 
 Application ingress, service discovery, and installation reports are Experimental.
 The installation-report protocol replaces serving leases. Upgrade all gateway
@@ -2572,6 +2624,39 @@ The listener negotiates HTTP/2 and HTTP/1.1 through TLS ALPN. WebSocket upgrades
 use HTTP/1.1. The listener uses HTTP/1.1 to reach the sandbox service by default.
 Set `--backend-http-version 2` when exposing a service to use HTTP/2 on the
 sandbox connection. [Expose long-running services](/how-it-works/sandboxes/overview#expose-long-running-services)
+
+On Kubernetes, the Helm chart can deploy the Envoy discovery proxy with
+`proxy.enabled=true`. Keep the dedicated or shared supervisor application listener enabled
+with its HTTPS `base_url` and application TLS Secret. The proxy authenticates to
+the gateway for discovery and forwards application TLS directly to the owning
+supervisor. Optional `proxy.gateway` settings create a separate Kubernetes Gateway
+and wildcard TLSRoute, or attach the route to an existing TLS passthrough listener.
+Provision the matching wildcard DNS record and supervisor certificate.
+For chart-created Gateways, `proxy.gateway.infrastructure` and
+`grpcRoute.gateway.infrastructure` pass through the standard Gateway API
+infrastructure settings. Set `parametersRef` to reference platform-managed
+provider configuration, including load balancer settings.
+An empty `proxy.networkPolicy.ingressFrom` list grants no application ingress
+through the proxy policy.
+
+Supply `proxy.discovery.clientTlsSecretName` with a trusted `OU=discovery`
+client certificate and key. The chart enables
+`openshell.gateway.mtls_auth.discovery_enabled`, following the operator
+certificate pattern; an external issuer manages issuance and renewal.
+Enabling the proxy leaves user mTLS defaults to gateway startup, including when
+OIDC is configured through environment variables; explicit user-auth settings
+are preserved. The optional application Gateway derives its listener port from
+`app_listener.base_url` unless `proxy.gateway.port` overrides it for external
+port mapping. TLSRoute uses `v1`, or `v1alpha2` on older clusters advertising
+only that version.
+`proxy.discovery.workspaces` selects a finite set of query filters; set it to
+`[]` with `allWorkspaces=true` for all current and future workspaces. The optional
+`proxy.autoscaling` CPU HPA is independent of gateway and supervisor autoscaling.
+Proxy resources are unset by default; configure `proxy.resources` for your
+deployment and set a CPU request before enabling CPU autoscaling.
+See the [chart configuration](https://github.com/ai-openshell/openshell/tree/main/deploy/helm/openshell#envoy-application-proxy)
+for prerequisites, certificate provisioning, connection budgets, and custom
+Envoy configuration.
 
 ```toml
 [openshell.supervisor.app_listener]
@@ -2625,8 +2710,16 @@ On Kubernetes, provide a TLS Secret with `tls.crt` and `tls.key` matching
 `*.services.example.com` in each supervisor namespace, and allow your ingress
 clients to reach the app port through NetworkPolicy. The driver mounts the Secret
 only in supervisor containers. Restart supervisors after changing certificates.
-Service discovery is experimental and supports only shared supervisors
-(`supervisor_topology = "gateway"`).
+Service discovery is experimental and supports dedicated supervisors and shared
+supervisors (`supervisor_topology = "gateway"` or `"node"`). Dedicated supervisors
+register their driver-verified Pod IP through their projected Kubernetes identity
+after binding the listener. The gateway binds that registration to the runtime
+generation and credential epoch. Registration retries in the background without
+delaying sandbox startup or token issuance; discovery waits for it to succeed.
+The driver verifies the listener port against the authenticated Pod's startup
+configuration. After changing that port, replace existing dedicated Pods;
+restarting their containers retains the old configuration. Discovery withholds
+registrations using the old port. Discovery requests do not query Kubernetes.
 In the shared topology, each supervisor registers its application endpoint through
 its authenticated host session. The gateway uses the advertised runtime IP and
 its configured app port. Both listeners must be reachable on that IP.
@@ -2638,7 +2731,7 @@ the same. Without confirmation, the gateway withholds new application installati
 while sandbox management continues. Roll out supervisors after changing the listener port. After a replacement
 binds the new port and reports its installed routes, discovery publishes its new
 endpoint. Traffic can be interrupted during the rollout.
-Registration requires no compute-driver
+Shared-supervisor registration requires no compute-driver
 endpoint lookup or Kubernetes Pod/Service lookup. Keep supervisor credentials
 outside workloads and restrict ingress access to the intended supervisor network.
 Later service
