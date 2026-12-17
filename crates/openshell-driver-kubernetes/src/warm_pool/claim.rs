@@ -651,6 +651,11 @@ impl KubernetesComputeDriver {
         sandbox: &Sandbox,
         record: &Record,
     ) -> Result<bool, KubernetesDriverError> {
+        // Warm runtimes render only gateway-wide pull Secrets, so a request that
+        // selects its own must take the cold path, which renders and records them.
+        if !caller_image_pull_secrets(sandbox).is_empty() {
+            return Ok(false);
+        }
         let names = record.names();
         let physical_id = record.physical_id();
         let (data, env) = self.warm_runtime_shape(
@@ -730,6 +735,7 @@ impl KubernetesComputeDriver {
             descriptor,
             &auth,
             generate_proxy_ca_material().map_err(KubernetesDriverError::Message)?,
+            self.network_trust_bundle.as_ref(),
         )?;
         prepared
             .validate_activation(&registration)

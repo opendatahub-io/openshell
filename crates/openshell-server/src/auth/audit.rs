@@ -645,10 +645,8 @@ pub enum AuthzDenial<'a> {
     /// The principal type may not call the method, or may not call it with
     /// these arguments.
     MethodNotPermitted,
-    /// A discovery-only principal lacks its administrator-managed grant.
-    DiscoveryGrantRequired,
-    /// The discovery grant does not authorize the selected workspace.
-    DiscoveryWorkspaceNotGranted { workspace: &'a str },
+    /// Discovery certificate authentication is disabled by gateway policy.
+    DiscoveryAuthenticationDisabled,
     /// The method is not one the gateway knows, for example one added by a
     /// newer client.
     UnknownMethod,
@@ -677,8 +675,7 @@ impl AuthzDenial<'_> {
     fn category(self) -> &'static str {
         match self {
             Self::MethodNotPermitted => "method_not_permitted",
-            Self::DiscoveryGrantRequired => "discovery_grant_required",
-            Self::DiscoveryWorkspaceNotGranted { .. } => "discovery_workspace_not_granted",
+            Self::DiscoveryAuthenticationDisabled => "discovery_authentication_disabled",
             Self::UnknownMethod => "unknown_method",
             Self::MissingRole => "missing_role",
             Self::MissingScope => "missing_scope",
@@ -699,8 +696,7 @@ impl AuthzDenial<'_> {
             Self::CrossSandboxName { name } => {
                 Some(ResourceDetails::named("sandbox", bounded(name)))
             }
-            Self::DiscoveryWorkspaceNotGranted { workspace }
-            | Self::NotWorkspaceMember { workspace }
+            Self::NotWorkspaceMember { workspace }
             | Self::InsufficientWorkspaceRole { workspace } => {
                 Some(ResourceDetails::named("workspace", bounded(workspace)))
             }

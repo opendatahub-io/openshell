@@ -255,6 +255,8 @@ openshell provider refresh configure my-provider \
 openshell provider refresh rotate my-provider --credential-key ACCESS_TOKEN
 ```
 
+For browser sign-in with a public OAuth client, use `openshell provider refresh authorize NAME --credential KEY --issuer URL --client-id ID`. This saves the refresh material and rotates the selected credential immediately. Set the requested scopes in the profile credential's `refresh.scopes`.
+
 Prefer `--secret-material-env KEY[=ENVVAR]` for secret refresh material. `--material KEY=VALUE` is for non-secret material; `--secret-material-key` marks supplied material keys as secret.
 
 When many providers share one OAuth client secret, store it once as a workspace secret and reference it with `--material-secret client_secret=NAME`. Rotating it with `openshell secret update` reaches every referencing provider at its next refresh. A secret only reaches its allowed token endpoints (`--allowed-endpoint` at creation); one without them is reveal-only and cannot be referenced. On a gateway with `enable_secret_endpoint_updates`, an mTLS operator can change them with `openshell secret update-endpoints NAME --add URL|--remove URL|--clear`. and `openshell secret delete` fails while a refresh references it; run `openshell provider refresh inline-secrets` to copy the value into the provider first. The gateway operator must set `enable_workspace_secrets`. See `openshell secret --help`.

@@ -63,6 +63,11 @@ pub type AuthedChannel = InterceptedService<Channel, AuthInterceptor>;
 /// stream. The gateway keeps configuration updates below it.
 pub const MAX_SUPERVISOR_STREAM_MESSAGE_BYTES: usize = 9 * 1024 * 1024;
 
+/// Bootstrap response metadata confirming the optional dedicated app endpoint write.
+/// Token issuance itself does not depend on that write succeeding.
+pub const APPLICATION_ENDPOINT_REGISTERED_HEADER: &str =
+    "x-openshell-application-endpoint-registered";
+
 /// Shared, refreshable Bearer header. All [`AuthInterceptor`] clones read
 /// the same slot, so the renewal task can replace the token in place without
 /// rebuilding the channel. `None` means the owning sandbox instance revoked it.
@@ -669,11 +674,44 @@ async fn acquire_sandbox_token(endpoint: &str, plain_channel: &Channel) -> Resul
     ))
 }
 
+/// Revalidate a dedicated supervisor's driver-native identity after its listener binds.
+///
+/// The gateway records driver-observed application coordinates during
+/// this exchange. Existing launch credentials and their renewal remain unchanged.
+pub async fn register_compute_application_endpoint(
+    endpoint: &str,
+    credential_path: &str,
+) -> Result<()> {
+    let channel = build_plain_channel(endpoint).await?;
+    let response = exchange_k8s_sandbox_token(endpoint, &channel, credential_path).await?;
+    if response
+        .metadata()
+        .get(APPLICATION_ENDPOINT_REGISTERED_HEADER)
+        .is_none_or(|registered| registered != "true")
+    {
+        return Err(miette::miette!(
+            "dedicated application endpoint is not registered"
+        ));
+    }
+    Ok(())
+}
+
 async fn acquire_k8s_sandbox_token(
     endpoint: &str,
     plain_channel: &Channel,
     sa_path: &str,
 ) -> Result<String> {
+    Ok(exchange_k8s_sandbox_token(endpoint, plain_channel, sa_path)
+        .await?
+        .into_inner()
+        .token)
+}
+
+async fn exchange_k8s_sandbox_token(
+    endpoint: &str,
+    plain_channel: &Channel,
+    sa_path: &str,
+) -> Result<tonic::Response<crate::proto::IssueSandboxTokenResponse>> {
     let sa_token = std::fs::read_to_string(sa_path)
         .into_diagnostic()
         .wrap_err_with(|| format!("failed to read K8s SA token from {sa_path}"))?
@@ -695,7 +733,86 @@ async fn acquire_k8s_sandbox_token(
         .await
         .into_diagnostic()
         .wrap_err("IssueSandboxToken bootstrap exchange failed")?;
-    Ok(resp.into_inner().token)
+    Ok(resp)
+}
+
+#[cfg(test)]
+mod application_registration_tests {
+    use super::*;
+    use prost::Message as _;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tonic::codegen::http;
+
+    #[tokio::test]
+    async fn bootstrap_token_success_does_not_acknowledge_a_failed_endpoint_registration() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let registered = Arc::new(AtomicBool::new(false));
+        let status = registered.clone();
+        let server = tokio::spawn(async move {
+            let mut connections = tokio::task::JoinSet::new();
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                crate::net::set_tcp_nodelay_best_effort(&stream);
+                let status = status.clone();
+                connections.spawn(async move {
+                    let mut connection = h2::server::handshake(stream).await.unwrap();
+                    while let Some(Ok((mut request, mut response))) = connection.accept().await {
+                        assert_eq!(
+                            request.uri().path(),
+                            "/openshell.v1.OpenShell/IssueSandboxToken"
+                        );
+                        while let Some(chunk) = request.body_mut().data().await {
+                            chunk.unwrap();
+                        }
+                        let mut headers =
+                            http::Response::builder().header("content-type", "application/grpc");
+                        if status.load(Ordering::SeqCst) {
+                            headers =
+                                headers.header(APPLICATION_ENDPOINT_REGISTERED_HEADER, "true");
+                        }
+                        let mut body = response
+                            .send_response(headers.body(()).unwrap(), false)
+                            .unwrap();
+                        let message = crate::proto::IssueSandboxTokenResponse {
+                            token: "test-gateway-token".into(),
+                            expiration_time: None,
+                        }
+                        .encode_to_vec();
+                        let mut frame = vec![0];
+                        frame.extend_from_slice(
+                            &u32::try_from(message.len()).unwrap().to_be_bytes(),
+                        );
+                        frame.extend_from_slice(&message);
+                        body.send_data(frame.into(), false).unwrap();
+                        let mut trailers = http::HeaderMap::new();
+                        trailers.insert("grpc-status", "0".parse().unwrap());
+                        body.send_trailers(trailers).unwrap();
+                    }
+                });
+            }
+        });
+        let credential = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(credential.path(), "test-service-account-token").unwrap();
+        let credential_path = credential.path().to_str().unwrap();
+        let channel = build_plain_channel(&endpoint).await.unwrap();
+        assert_eq!(
+            acquire_k8s_sandbox_token(&endpoint, &channel, credential_path)
+                .await
+                .unwrap(),
+            "test-gateway-token"
+        );
+        assert!(
+            register_compute_application_endpoint(&endpoint, credential_path)
+                .await
+                .is_err()
+        );
+        registered.store(true, Ordering::SeqCst);
+        register_compute_application_endpoint(&endpoint, credential_path)
+            .await
+            .unwrap();
+        server.abort();
+    }
 }
 
 /// Build an authenticated channel for direct external use (e.g. the

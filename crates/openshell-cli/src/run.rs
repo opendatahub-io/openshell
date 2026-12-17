@@ -33,6 +33,7 @@ pub use crate::commands::provider::{
     provider_refresh_inline_secrets, provider_refresh_status, provider_rotate, provider_update,
     sandbox_provider_attach, sandbox_provider_detach, sandbox_provider_list,
 };
+pub use crate::commands::provider::{ProviderRefreshAuthorizeArgs, provider_refresh_authorize};
 pub use crate::commands::provider_readiness::{ProviderWaitOptions, sandbox_provider_status};
 pub use crate::commands::secret::{
     SecretCreateInput, SecretEndpointsInput, SecretUpdateInput, SecretValueSource, secret_create,

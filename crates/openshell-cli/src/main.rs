@@ -1069,6 +1069,10 @@ enum ProviderCommands {
 
 #[derive(Subcommand, Debug)]
 enum ProviderRefreshCommands {
+    /// Populate a provider credential by signing in through a browser.
+    #[command(help_template = LEAF_HELP_TEMPLATE, next_help_heading = "FLAGS")]
+    Authorize(run::ProviderRefreshAuthorizeArgs),
+
     /// Show provider credential refresh status.
     #[command(help_template = LEAF_HELP_TEMPLATE, next_help_heading = "FLAGS")]
     Status {
@@ -4268,6 +4272,10 @@ async fn run_async() -> Result<()> {
                     .await?;
                 }
                 ProviderCommands::Refresh(command) => match command {
+                    ProviderRefreshCommands::Authorize(args) => {
+                        run::provider_refresh_authorize(endpoint, &args, &cli.workspace, &tls)
+                            .await?;
+                    }
                     ProviderRefreshCommands::Status {
                         name,
                         credential_key,

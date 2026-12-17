@@ -938,24 +938,27 @@ impl InstancePlacement for ApiTestPlacement {
 }
 
 #[tokio::test]
-#[ignore = "requires e2e/with-kube-gateway.sh with the shared-supervisor overlay"]
+#[ignore = "requires a Helm release with the shared-supervisor overlay; see the crate README"]
 async fn warm_runtime_resources_on_kubernetes() {
-    let namespace =
-        std::env::var("OPENSHELL_E2E_KUBE_NAMESPACE").expect("run with the Kubernetes E2E wrapper");
-    let release = std::env::var("OPENSHELL_E2E_KUBE_RELEASE").unwrap();
-    // Toolchain launchers can override KUBECONFIG. Use the wrapper's explicit
-    // coordinates so this test cannot accidentally target another cluster.
-    let path = std::env::var("OPENSHELL_E2E_KUBECONFIG").unwrap();
+    let namespace = std::env::var("OPENSHELL_TEST_KUBE_NAMESPACE")
+        .expect("set OPENSHELL_TEST_KUBE_NAMESPACE to the release namespace");
+    let release = std::env::var("OPENSHELL_TEST_KUBE_RELEASE")
+        .expect("set OPENSHELL_TEST_KUBE_RELEASE to the release name");
+    // Toolchain launchers can override KUBECONFIG, and a kubeconfig's current
+    // context can point at another cluster. Use an explicit kubeconfig and
+    // context so this test cannot write to a cluster other than the fixture's.
+    let path = std::env::var("OPENSHELL_TEST_KUBECONFIG")
+        .expect("set OPENSHELL_TEST_KUBECONFIG to the cluster's kubeconfig");
+    let file = kube::config::Kubeconfig::read_from(path).unwrap();
+    let context = std::env::var("OPENSHELL_TEST_KUBE_CONTEXT")
+        .expect("set OPENSHELL_TEST_KUBE_CONTEXT to the fixture cluster's context");
     let options = kube::config::KubeConfigOptions {
-        context: Some(std::env::var("OPENSHELL_E2E_KUBE_CONTEXT_ACTIVE").unwrap()),
+        context: Some(context),
         ..Default::default()
     };
-    let kube_config = kube::Config::from_custom_kubeconfig(
-        kube::config::Kubeconfig::read_from(path).unwrap(),
-        &options,
-    )
-    .await
-    .unwrap();
+    let kube_config = kube::Config::from_custom_kubeconfig(file, &options)
+        .await
+        .unwrap();
     let client = Client::try_from(kube_config).unwrap();
     let config_map = Api::<ConfigMap>::namespaced(client.clone(), &namespace)
         .get(&format!("{release}-config"))
@@ -2279,6 +2282,42 @@ async fn warm_claim_rejects_retirement_race_and_incompatible_shape() {
     assert!(state.lock().unwrap().activated.is_empty());
 }
 
+fn pull_secret_template() -> SandboxTemplate {
+    let Value::Object(config) = json!({"pod": {"image_pull_secrets": ["acme-registry"]}}) else {
+        unreachable!();
+    };
+    SandboxTemplate {
+        driver_config: Some(openshell_core::proto_struct::json_object_to_struct(config).unwrap()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn warm_pools_leave_caller_image_pull_secrets_to_cold_creates() {
+    let state = Arc::new(Mutex::new(State::default()));
+    let driver = fixture(state.clone());
+    let request = request();
+    let prepared = driver.prepare_warm_runtime(&request).await.unwrap();
+    let (_, _, record) = claim_object(&driver, &prepared.resource).await;
+    let mut sandbox = claiming_sandbox(&request, "logical-one");
+    sandbox.spec.as_mut().unwrap().template = Some(pull_secret_template());
+    assert!(
+        !driver.warm_shape_matches(&sandbox, &record).unwrap(),
+        "a warm runtime cannot carry a caller pull Secret, so the claim must go cold"
+    );
+
+    let mut template_request = self::request();
+    template_request.spec.template = Some(pull_secret_template());
+    let error = driver
+        .prepare_warm_runtime(&template_request)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, KubernetesDriverError::InvalidArgument(message) if message.contains("image-pull Secrets")),
+        "{error:?}"
+    );
+}
+
 fn permit_next_attempt(state: &Arc<Mutex<State>>) {
     for entry in &mut state
         .lock()
@@ -3279,7 +3318,11 @@ async fn dedicated_registration_authenticates_only_the_original_live_physical_bi
         binding
     );
     assert_eq!(
-        driver.authenticate_sandbox("test-token").await.unwrap().0,
+        driver
+            .authenticate_sandbox("test-token")
+            .await
+            .unwrap()
+            .sandbox_id,
         sandbox.id
     );
     for path in [
@@ -3380,14 +3423,15 @@ async fn restarted_warm_sandbox_authenticates_its_new_dedicated_supervisor() {
     }
     assert_eq!(
         driver.authenticate_sandbox("test-token").await.unwrap(),
-        (
-            sandbox.id,
-            kubernetes_runtime_identity(
+        openshell_core::proto::compute::v1::AuthenticateSandboxResponse {
+            sandbox_id: sandbox.id,
+            runtime_identity: kubernetes_runtime_identity(
                 &prepared.resource.namespace,
                 &prepared.resource.uid,
                 &supervisor_uid,
             ),
-        )
+            ..Default::default()
+        }
     );
 
     // A historical label alone cannot justify accepting an unclaimed or corrupt
