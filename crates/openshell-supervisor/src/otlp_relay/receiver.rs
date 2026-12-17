@@ -11,7 +11,6 @@
 //! both with uncompressed protobuf. No socket is ever bound.
 
 use std::convert::Infallible;
-use std::future::Ready;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -20,9 +19,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER};
 use http::{HeaderMap, HeaderValue, Version};
-use http_body_util::combinators::WithTrailers;
-use http_body_util::{BodyExt as _, Either, Full};
-use hyper::body::Incoming;
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Full, StreamBody};
+use hyper::body::{Frame, Incoming};
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
@@ -52,8 +51,7 @@ const MAX_HEADER_LIST_BYTES: u32 = 16 * 1024;
 const COMPRESSION_REFUSED: &str =
     "compression is not supported; send uncompressed messages with grpc-encoding identity";
 
-type GrpcOkBody = WithTrailers<Full<Bytes>, Ready<Option<Result<HeaderMap, Infallible>>>>;
-type ResponseBody = Either<Full<Bytes>, GrpcOkBody>;
+type ResponseBody = BoxBody<Bytes, Infallible>;
 
 /// Reservation for one relay connection.
 ///
@@ -279,7 +277,7 @@ impl OtlpConnectionServer {
         if is_grpc(&request) {
             return Ok(self.handle_grpc(request).await);
         }
-        Ok(self.handle_http(request).await.map(Either::Left))
+        Ok(self.handle_http(request).await.map(BodyExt::boxed))
     }
 
     async fn handle_http(&self, request: Request<Incoming>) -> Response<Full<Bytes>> {
@@ -577,12 +575,18 @@ fn discarded_grpc_signal(path: &str) -> Option<&'static str> {
 }
 
 /// A successful export: an empty response message, then `grpc-status: 0`.
+///
+/// The body has no exact size, so hyper adds no `content-length`; gRPC
+/// servers don't send one. Clients such as curl 8.5 stop reading at
+/// `content-length` bytes and miss the trailers.
 fn grpc_ok() -> Response<ResponseBody> {
     let mut trailers = HeaderMap::new();
     trailers.insert("grpc-status", HeaderValue::from_static("0"));
-    let body = Full::new(Bytes::from_static(&GRPC_EMPTY_RESPONSE))
-        .with_trailers(std::future::ready(Some(Ok(trailers))));
-    let mut response = Response::new(Either::Right(body));
+    let body = StreamBody::new(futures::stream::iter([
+        Ok(Frame::data(Bytes::from_static(&GRPC_EMPTY_RESPONSE))),
+        Ok(Frame::trailers(trailers)),
+    ]));
+    let mut response = Response::new(body.boxed());
     let headers = response.headers_mut();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/grpc"));
     headers.insert("grpc-accept-encoding", HeaderValue::from_static("identity"));
@@ -592,7 +596,7 @@ fn grpc_ok() -> Response<ResponseBody> {
 /// A trailers-only error reply.
 fn grpc_error(status: tonic::Status) -> Response<ResponseBody> {
     debug!(code = ?status.code(), message = status.message(), "OTLP relay rejected gRPC request");
-    let mut response = status.into_http::<Full<Bytes>>().map(Either::Left);
+    let mut response = status.into_http::<Full<Bytes>>().map(BodyExt::boxed);
     response
         .headers_mut()
         .insert("grpc-accept-encoding", HeaderValue::from_static("identity"));
@@ -1630,6 +1634,19 @@ mod tests {
         assert_eq!(
             reply.headers.get("content-type").unwrap(),
             "application/grpc"
+        );
+        assert!(
+            reply.headers.get(CONTENT_LENGTH).is_none(),
+            "a gRPC reply with content-length hides its trailers from clients such as curl 8.5"
+        );
+        assert_eq!(
+            reply
+                .trailers
+                .as_ref()
+                .and_then(|trailers| trailers.get("grpc-status"))
+                .expect("grpc-status trailer"),
+            "0",
+            "a successful export ends with a grpc-status trailer"
         );
         assert_eq!(
             reply.message.as_ref(),
