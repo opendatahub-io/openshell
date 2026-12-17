@@ -302,6 +302,9 @@ HTTP and HTTPS listener modes continue to use GRPCRoute.
 
 ### Envoy application proxy
 
+See the [service router guide](https://docs.nvidia.com/openshell/latest/how-it-works/gateways/service-router)
+for certificate provisioning, Gateway API setup, and verification.
+
 Enable the discovery-driven proxy alongside the dedicated or shared supervisor application
 listener. The gateway, supervisor, sandbox, and proxy images must use matching
 versions. Provision the application TLS Secret with a wildcard certificate for

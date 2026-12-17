@@ -2604,14 +2604,9 @@ mode. HTTP and HTTPS listener modes retain their existing GRPCRoute behavior.
 
 ## Supervisor application listener
 
-The supported `quay.io/ai-openshell/service-router-envoy:<version>` image consumes
-ServiceDiscovery and forwards application TLS directly to supervisors. Use
-matching gateway, supervisor, and router versions, a trusted discovery client
-certificate, and `workspaces` or `all_workspaces` query filters. The
-[router README](https://github.com/ai-openshell/openshell/tree/main/crates/openshell-service-router-envoy)
-documents its bootstrap and configuration keys. The published deployment guide
-is tracked in [#6638](https://github.com/ai-openshell/openshell/issues/6638) and
-must land before the first stable router image release.
+The supported [Envoy service router](./service-router) consumes ServiceDiscovery
+and forwards application TLS directly to supervisors. Its deployment guide
+covers Helm and standalone configuration, discovery credentials, and operation.
 
 Application ingress, service discovery, and installation reports are Experimental.
 The installation-report protocol replaces serving leases. Upgrade all gateway

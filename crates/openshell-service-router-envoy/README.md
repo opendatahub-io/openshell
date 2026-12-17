@@ -1,7 +1,7 @@
 # Envoy service router
 
 Routes application TLS through Envoy directly
-to shared supervisors. A Rust dynamic module watches `openshell.v1.ServiceDiscovery`
+to dedicated or shared supervisors. A Rust dynamic module watches `openshell.v1.ServiceDiscovery`
 and maps exact SNI hostnames to advertised supervisor IPs and ports. Envoy's
 `tls_inspector`, `ORIGINAL_DST` cluster, and `tcp_proxy` relay the application bytes;
 application certificates and private keys remain on the supervisor.
@@ -29,9 +29,8 @@ The image runs as UID/GID 65532. Make bind-mounted credential files readable by
 that identity; for Kubernetes Secret volumes, use an appropriate `fsGroup`.
 See the [gateway configuration guide](https://docs.nvidia.com/openshell/latest/how-it-works/gateways/configuration#supervisor-application-listener)
 for listener setup and discovery authentication.
-The published deployment guide is tracked in
-[#6638](https://github.com/ai-openshell/openshell/issues/6638) for the first stable
-router release.
+See the [service router guide](https://docs.nvidia.com/openshell/latest/how-it-works/gateways/service-router)
+for Helm and standalone deployment, certificate provisioning, and operations.
 
 Route withdrawal, installation-version changes, and endpoint changes close active
 connections. Missing workspaces, authorization failures, and invalid discovery
