@@ -674,6 +674,9 @@ pub struct KubernetesComputeConfig {
     /// Applied when a `CreateSandbox` request does not specify one.
     /// Empty string (default) = omit the field, using the cluster default.
     pub default_runtime_class_name: String,
+    /// Operator-required node labels for newly created workload Pod templates.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sandbox_node_selector: BTreeMap<String, String>,
     /// Kubernetes `runtimeClassName` for dedicated supervisor pods. Set only
     /// by the gateway administrator; sandbox creators cannot change it, and
     /// it never inherits the workload class. Empty (default) = omit the field.
@@ -804,6 +807,7 @@ impl Default for KubernetesComputeConfig {
             workspace_request_ephemeral_storage: false,
             workspace_storage_class: String::new(),
             default_runtime_class_name: String::new(),
+            sandbox_node_selector: BTreeMap::new(),
             supervisor_runtime_class_name: String::new(),
             allowed_pod_annotations: Vec::new(),
             allowed_pod_labels: Vec::new(),
@@ -844,6 +848,7 @@ impl KubernetesComputeConfig {
         self.validate_supervisor_topology()?;
         self.validate_workspace_mode()?;
         self.validate_workspace_sizes()?;
+        self.validate_sandbox_node_selector()?;
         self.validate_provider_spiffe_workload_api_socket_path()?;
         self.validate_sandbox_identity_config()?;
         self.validate_proxy_uid()?;
@@ -900,6 +905,25 @@ impl KubernetesComputeConfig {
             return Err(
                 "allow_driver_config_image_pull_secrets requires a resource_admission required label scoped to the caller workspace (value \"${workspace}\")".into(),
             );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_sandbox_node_selector(&self) -> Result<(), String> {
+        for (key, value) in &self.sandbox_node_selector {
+            let (prefix, name) = key
+                .split_once('/')
+                .map_or((None, key.as_str()), |(prefix, name)| (Some(prefix), name));
+            if prefix.is_some_and(|prefix| !is_dns1123_subdomain(prefix))
+                || !is_qualified_name_segment(name)
+            {
+                return Err(format!("sandbox_node_selector: invalid label key {key:?}"));
+            }
+            if !value.is_empty() && !is_qualified_name_segment(value) {
+                return Err(format!(
+                    "sandbox_node_selector: invalid label value {value:?} for {key:?}"
+                ));
+            }
         }
         Ok(())
     }
@@ -2045,6 +2069,31 @@ mod tests {
         });
         let cfg: KubernetesComputeConfig = serde_json::from_value(json).unwrap();
         assert_eq!(cfg.service_account_name, "openshell-sandbox");
+    }
+
+    #[test]
+    fn sandbox_node_selector_validates_kubernetes_labels() {
+        let mut cfg: KubernetesComputeConfig = toml::from_str(
+            r#"sandbox_node_selector = { "example.com/node-pool" = "sandboxes", marker = "" }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.sandbox_node_selector["example.com/node-pool"],
+            "sandboxes"
+        );
+        cfg.validate_configuration().unwrap();
+        for (key, value) in [
+            ("Bad.example/pool", "sandbox"),
+            ("example.com/", "sandbox"),
+            ("pool", "bad value"),
+        ] {
+            cfg.sandbox_node_selector = BTreeMap::from([(key.to_string(), value.to_string())]);
+            assert!(
+                cfg.validate_configuration()
+                    .unwrap_err()
+                    .contains("sandbox_node_selector")
+            );
+        }
     }
 
     #[test]

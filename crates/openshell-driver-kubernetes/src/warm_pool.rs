@@ -188,6 +188,7 @@ impl KubernetesComputeDriver {
                     .workspace_request_ephemeral_storage,
                 workspace_storage_class: &self.config.workspace_storage_class,
                 default_runtime_class_name: &self.config.default_runtime_class_name,
+                sandbox_node_selector: &self.config.sandbox_node_selector,
                 sandbox_uid: uid,
                 sandbox_gid: gid,
                 boundary_port: self.config.sandbox_runtime.boundary_port,

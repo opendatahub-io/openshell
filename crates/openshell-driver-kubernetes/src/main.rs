@@ -359,6 +359,7 @@ async fn main() -> Result<()> {
                 .unwrap_or_default(),
             default_runtime_class_name: std::env::var("OPENSHELL_K8S_DEFAULT_RUNTIME_CLASS_NAME")
                 .unwrap_or_default(),
+            sandbox_node_selector: BTreeMap::new(),
             supervisor_runtime_class_name: std::env::var(
                 "OPENSHELL_K8S_SUPERVISOR_RUNTIME_CLASS_NAME",
             )

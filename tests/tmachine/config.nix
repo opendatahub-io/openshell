@@ -180,6 +180,7 @@ let
         // pkgs.lib.mapAttrs' (name: pkgs.lib.nameValuePair "openshell_k3s_test_env_${name}") testEnv;
     };
   chartValues = file: "../../deploy/helm/openshell/ci/${file}";
+  sandboxNodeSelectorValues = "ansible/playbooks/files/k3s-values-sandbox-node-selector.yaml";
   # A k3s installer for the app-listener suites
   # (tests/suites/drivers/kubernetes/app-listener*): the listener's TLS
   # Secret, its settings, and `topology`'s supervisors, then `values`, which
@@ -334,21 +335,29 @@ let
       ++ podmanUsernsEnvironments;
 
     installers = [
-      (k3sInstaller { name = "k3s"; })
+      (k3sInstaller {
+        name = "k3s";
+        values = [ sandboxNodeSelectorValues ];
+      })
       (k3sInstaller {
         name = "k3s-ha";
         fixtures = [ "postgres" ];
-        values = [ "ansible/playbooks/files/k3s-values-ha.yaml" ];
+        values = [
+          "ansible/playbooks/files/k3s-values-ha.yaml"
+          sandboxNodeSelectorValues
+        ];
         tls = true;
       })
       # The default install on the other Agent Sandbox releases CI tests.
       (k3sInstaller {
         name = "k3s-agent-sandbox-v1alpha1";
         agentSandbox = "v1alpha1";
+        values = [ sandboxNodeSelectorValues ];
       })
       (k3sInstaller {
         name = "k3s-agent-sandbox-v1";
         agentSandbox = "v1";
+        values = [ sandboxNodeSelectorValues ];
       })
       # A six-member shared supervisor pool behind the HA gateway. The shared
       # supervisor requires gateway TLS.
