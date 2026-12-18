@@ -13,6 +13,7 @@
   flake-parts,
   system,
   tmachineModule,
+  toolchains,
 }:
 let
   consumerFile = {
@@ -282,6 +283,7 @@ in
   # module sets.
   tmachine-flake-module =
     let
+      guest = toolchains."${pkgs.stdenv.hostPlatform.parsed.cpu.name}-musl";
       consumerWith =
         environments:
         flake-parts.lib.mkFlake { inputs.self = { }; } {
@@ -290,6 +292,7 @@ in
           perSystem.tmachine = {
             inherit environments;
             installers = [ "binaries" ];
+            runner.runtimeEnv = guest.env;
           };
         };
       consumer = consumerWith {
@@ -322,6 +325,9 @@ in
       docker: ${builtins.unsafeDiscardStringContext envs.docker.drvPath}
       podman: ${builtins.unsafeDiscardStringContext envs.podman.drvPath}
       tmachine: ${builtins.unsafeDiscardStringContext consumer.packages.${system}.tmachine.drvPath}
+      runner: ${
+        builtins.unsafeDiscardStringContext consumer.packages.${system}.openshell-test-runner.drvPath
+      }
       matrix: ${
         builtins.unsafeDiscardStringContext consumer.packages.${system}.openshell-test-matrix.drvPath
       }

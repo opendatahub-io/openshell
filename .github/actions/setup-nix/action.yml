@@ -32,23 +32,21 @@ runs:
         extra-conf: |
           http2 = false
 
+    - name: Read Cachix push filter
+      if: inputs.cachix-auth-token != ''
+      id: cachix
+      shell: bash
+      working-directory: ${{ github.action_path }}/../../..
+      run: |
+        filter=$(nix eval --raw .#lib.cachixPushFilter)
+        echo "filter=$filter" >> "$GITHUB_OUTPUT"
+
     - uses: cachix/cachix-action@5f2d7c5294214f71b873db4b969586b980625e71 # v17
       with:
         name: openshell
         authToken: ${{ inputs.cachix-auth-token }}
         skipPush: ${{ inputs.cachix-auth-token == '' }}
-        # Kept out of the shared Cachix plan, which they would fill:
-        # - tmachine environment directories with uncompressed delivery archives;
-        # - a package-manager layer's builder disk and staging layer, which
-        #   are intermediates;
-        # - container images, the k3s airgap bundle and the inputs disks
-        #   built from them: each is pinned by digest or hash and fetched
-        #   from its registry or release, and an inputs disk is rebuilt from
-        #   them in about 13 s, where storing it would add up to a gigabyte
-        #   whenever any of its images changes.
-        # dockerTools.pullImage supplies docker-image-; the upstream k3s
-        # release filename supplies k3s-airgap-images- (tests/tmachine/guest-inputs.nix).
-        pushFilter: "(-tmachine-env-|-tmachine-package-builder-|-tmachine-layer-package-builder-|-tmachine-inputs-|-docker-image-|-k3s-airgap-images-)"
+        pushFilter: ${{ steps.cachix.outputs.filter }}
 
     - name: Prepare Nix development shell
       if: inputs.prepare-shell == 'true'

@@ -147,11 +147,14 @@ A repository on [flake-parts](https://flake.parts) imports core's module and lis
 
 The module sets `legacyPackages.tmachine-envs` (which the wrappers build on demand) and `packages.tmachine`, `openshell-test-runner`, `openshell-test-runner-prebuilt` and `openshell-test-matrix`, built with core's nixpkgs so environments built from core's features and bases are core's derivations and come from core's Cachix. Nested features are named with a dot (`podman-userns.auto`). A feature that can't run on its base, or a misspelled name, fails at evaluation with a message naming it.
 
-Without flake-parts, use the library the module wraps, `lib.<system>.tmachine`:
+For `openshell-test-runner build`, select `guest = inputs.openshell.lib.${system}.tmachine.toolchains."${pkgs.stdenv.hostPlatform.parsed.cpu.name}-musl"` in `perSystem`. Set `tmachine.runner.runtimeEnv = guest.env;` and `tmachine.runner.runtimeInputs = [ (rustToolchain.override { targets = [ guest.target ]; }) ];` using your repository's Rust toolchain.
+
+The module wraps `lib.<system>.tmachine`, which you can also use directly:
 
 | Name | What it is |
 |---|---|
 | `pkgs` | The nixpkgs core builds with |
+| `toolchains` | Core's `x86_64-gnu`, `x86_64-musl`, `aarch64-gnu` and `aarch64-musl` toolchains, plus `aarch64-darwin` on Darwin. Each provides a Rust `target` and `env` for the runner or a `mkShell` dev shell. |
 | `bases` | Core's base environments (`ubuntu`, `fedora`, `ubuntu-docker-rootful`, `ubuntu-k3s`, `fedora-podman-rootful`, `fedora-podman-rootless`) |
 | `features` | Core's features, by name |
 | `tmachineLib` | The helpers features use for their files and images (see "Adding a feature") |
@@ -166,7 +169,7 @@ Expose its environments as `legacyPackages.<system>.tmachine-envs` (or the `envs
 - **Build your own features with core's `tmachineLib`,** so their layers are built with core's nixpkgs like everything else in the environment.
 - **Inputs:** stage the installers' inputs (OpenShell's binaries and images) under `<repository root>/artifacts`, or point `TMACHINE_ARTIFACTS` elsewhere; a missing one fails the run. Your own installers are `{ name; playbooks; inputs; vars; }`: playbooks are store paths, `inputs` files (store paths or artifacts-relative paths) and `vars` literal values.
 - **One package-manager layer per environment:** a base that has one (`ubuntu-docker-rootful`, the Fedora Podman bases) can't take another. Building one with `mkPackageLayer` boots a VM inside the Nix build, so it needs KVM (or HVF on macOS) in the builder.
-- **Caching:** core's CI pushes core's bases and layers (for `x86_64-linux`) to the shared Cachix; inputs disks and container images aren't cached and come from their registries. Your own layers are built by your jobs, or by whichever Cachix you push to.
+- **Caching:** core's CI pushes core's bases and layers (for `x86_64-linux`) to the shared Cachix; inputs disks and container images aren't cached and come from their registries. To use the same exclusions, re-export `lib.cachixPushFilter = inputs.openshell.lib.cachixPushFilter;` and pass the output of `nix eval --raw .#lib.cachixPushFilter` to `cachix-action` as `pushFilter`.
 
 The wrapper keeps a temporary Nix GC root for the selected environment through installation and the session. If you supply `--environment-dir`, keep its files available yourself.
 

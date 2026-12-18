@@ -51,11 +51,27 @@
       tmachineModule = import ./tests/tmachine/flake-module.nix {
         tmachineFor = system: self.lib.${system}.tmachine;
       };
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "aarch64-darwin"
+      ];
+      eachSystem =
+        f:
+        let
+          perSystem = flake-utils.lib.eachSystem systems f;
+        in
+        perSystem
+        // {
+          flakeModules.tmachine = tmachineModule;
+          lib = perSystem.lib // {
+            # Exclude large delivery archives, intermediate builder disks and
+            # inputs cheaply rebuilt from pinned registry images and k3s releases.
+            cachixPushFilter = "(-tmachine-env-|-tmachine-package-builder-|-tmachine-layer-package-builder-|-tmachine-inputs-|-docker-image-|-k3s-airgap-images-)";
+          };
+        };
     in
-    {
-      flakeModules.tmachine = tmachineModule;
-    }
-    // flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (
+    eachSystem (
       system:
       let
         pkgs = import nixpkgs {
@@ -227,9 +243,14 @@
         # The tmachine library, for repositories that define their own
         # environments (tests/tmachine/README.md, "Using tmachine from
         # another repository").
-        lib.tmachine = testMachines.lib;
+        lib.tmachine = testMachines.lib // {
+          inherit toolchains;
+        };
 
-        checks = testMachines.checks { inherit flake-parts system tmachineModule; };
+        checks = testMachines.checks {
+          inherit flake-parts system tmachineModule;
+          inherit (self.lib.${system}.tmachine) toolchains;
+        };
 
         devShells = {
           default = pkgs.mkShellNoCC commonDevShell;
