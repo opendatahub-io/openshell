@@ -53,9 +53,10 @@
   environments:
     - ubuntu-k3s/k3s-shared-supervisor-node
 
-# With a shared supervisor, a create right after a gateway restart can
-# cold-start instead of claiming the ready spare.
+# A create right after a gateway restart can cold-start with either supervisor
+# topology while the ready spare reconnects.
 - test: kubernetes_warm_pool::claims_existing_pod_refills_pool_and_restarts_with_fresh_identity
   issue: https://github.com/ai-openshell/openshell/issues/6502
   environments:
+    - ubuntu-k3s/k3s-warm-pool
     - ubuntu-k3s/k3s-warm-pool-shared-supervisor
