@@ -16,13 +16,14 @@ REPO_ROOT = PLAN_FILE.parents[2]
 _BINARY = re.compile(r"[A-Za-z0-9_-]+\Z")
 _FILTER = re.compile(r"[A-Za-z0-9_:]+\Z")
 # The runners a phase may execute, in order. "nextest" runs the standalone
-# ODH Rust selection; "workspace-managed" runs the upstream Kubernetes
-# workspace lifecycle package; "python" runs the upstream Python gateway E2E.
-_RUNNERS = frozenset({"nextest", "python", "workspace-managed"})
+# ODH Rust selection. The other runners select cases from upstream suites.
+_RUNNERS = frozenset({"nextest", "python", "workspace-managed", "conformance", "connect-ssh-supervision"})
 _RUNNER_REPORT_SUFFIX = {
     "nextest": "",
     "python": "-python",
     "workspace-managed": "-workspace-managed",
+    "conformance": "-conformance",
+    "connect-ssh-supervision": "-connect-ssh-supervision",
 }
 
 

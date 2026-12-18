@@ -48,9 +48,9 @@ printf '%s' "${tier2_plan}" | "${PYTHON_BIN}" -c '
 import json, sys
 plan = json.load(sys.stdin)
 shared = next(p for p in plan["phases"] if p["name"] == "shared")
-assert shared["runners"] == ["nextest", "python"], shared["runners"]
+assert shared["runners"] == ["nextest", "conformance", "python"], shared["runners"]
 managed = next(p for p in plan["phases"] if p["name"] == "managed")
-assert managed["runners"] == ["nextest", "workspace-managed"], managed["runners"]
+assert managed["runners"] == ["nextest", "workspace-managed", "conformance"], managed["runners"]
 assert managed["mode"] == "managed", managed["mode"]
 print("ok")
 '
@@ -196,11 +196,51 @@ for tier in raw.keys() - {"modes"}:
         }
         assert selected, f"{tier}/{phase['name']} selects no tests from the standalone suite"
 print("ok: every Rust phase selects real tests from the ungated standalone ODH target")
+
+selection_file = root / "odh/e2e/upstream-tests.txt"
+sections = {}
+for line in selection_file.read_text().splitlines():
+    if line.startswith("["):
+        section = line[1:-1]
+        assert section not in sections, section
+        sections[section] = set()
+    elif line:
+        assert line not in sections[section], line
+        sections[section].add(line)
+
+planned = {
+    f"{tier}/{phase['name']}.{runner}"
+    for tier in raw.keys() - {"modes"}
+    for phase in resolver.load_plan(tier)["phases"]
+    for runner in phase["runners"]
+    if runner in {"conformance", "connect-ssh-supervision"}
+}
+assert set(sections) == planned, (set(sections), planned)
+assert {section: len(names) for section, names in sections.items()} == {
+    "tier1/shared.conformance": 17,
+    "tier1/shared.connect-ssh-supervision": 2,
+    "tier2/shared.conformance": 2,
+    "tier2/managed.conformance": 1,
+}
+for section, names in sections.items():
+    for name in names:
+        if section.endswith(".conformance"):
+            module, function = name.split("::")
+            source = root / f"tests/suites/conformance/src/{module}.rs"
+        else:
+            function = name
+            source = root / (
+                "tests/suites/features/connect-ssh-supervision/tests/connect_ssh_supervision.rs"
+            )
+        assert re.search(rf"#\[testkit::test\]\s+async fn {function}\(", source.read_text()), (
+            section, name
+        )
+print("ok: upstream selectors match testkit registrations")
 PY
 
-echo ">> the upstream managed-workspace archive is built, shipped, and prefetched"
+echo ">> upstream archives use the prefetched Cargo dependencies"
 "${PYTHON_BIN}" - "${ROOT}" <<'PY'
-import re
+import json
 import sys
 import tomllib
 from pathlib import Path
@@ -228,17 +268,21 @@ for required in (
     'directory = "/opt/openshell/cargo-vendor"',
     "(cd tests/suites/odh && cargo nextest archive",
     "(cd tests/suites/drivers/kubernetes/workspace-managed && \\",
+    "(cd tests/suites/features && cargo nextest archive --config ../conformance/.cargo/config.toml "
+    "--locked -p connect-ssh-supervision",
 ):
     assert required in dockerfile, f"Dockerfile missing {required!r}"
 assert "--archive-file /opt/openshell/workspace-managed.tar.zst" in build_local
 assert "workspace-managed-nextest.toml" in build_local
+prefetch_paths = {".", "tests/suites/odh", "tests/suites/conformance"}
 for path in (root / ".tekton").glob("odh-openshell-e2e-*.yaml"):
-    contents = path.read_text()
-    assert '"path": "tests/suites/odh"' in contents, f"ODH Hermeto input missing from {path}"
-    assert not re.search(r'"path":\s*"tests/suites/drivers/kubernetes"', contents), (
-        f"upstream wildcard workspace must not be a Hermeto input in {path}"
-    )
-assert r'{\"path\": \"tests/suites/odh\", \"type\": \"cargo\"}' in build_local
+    prefetch = path.read_text().split("- name: prefetch-input", 1)[1].split("[", 1)[1]
+    inputs, _ = json.JSONDecoder().raw_decode("[" + prefetch)
+    cargo_paths = {entry["path"] for entry in inputs if entry["type"] == "cargo"}
+    assert cargo_paths == prefetch_paths, f"unexpected Cargo prefetch inputs in {path}: {cargo_paths}"
+for path in prefetch_paths:
+    assert rf'{{\"path\": \"{path}\", \"type\": \"cargo\"}}' in build_local
+assert r'{\"path\": \"tests/suites/features\", \"type\": \"cargo\"}' not in build_local
 assert r'{\"path\": \"tests/suites/drivers/kubernetes\", \"type\": \"cargo\"}' not in build_local
 workflow = (root / ".github/workflows/odh-python-gates.yml").read_text()
 for required in (
@@ -265,7 +309,7 @@ assert '"kubernetes-config.toml"' not in build_local, (
     "local helper must not back up the Kubernetes workspace Cargo config; it is not a Hermeto input"
 )
 for required in (
-    "-E 'binary(=kubernetes-workspace-managed) and not test(=managed_gateway_cannot_read_or_modify_workspace_secrets)'",
+    "-E 'binary(=kubernetes-workspace-managed) and (test(=managed_creates_namespace_with_labels) or test(=managed_isolates_workspaces_into_separate_namespaces) or test(=managed_supervisor_reads_client_tls_from_its_bootstrap_secret) or test(=managed_rejects_namespace_owned_by_different_gateway) or test(=managed_full_lifecycle_with_multiple_sandboxes))'",
 ):
     assert required in runner, f"managed-workspace runner missing {required!r}"
 assert "--test kubernetes-workspace-managed" not in runner, (
@@ -280,17 +324,16 @@ def locked_packages(lockfile):
         if package.get("source")
     }
 
-kubernetes_lock = locked_packages(root / "tests/suites/drivers/kubernetes/Cargo.lock")
+hermeto_locks = set().union(*(locked_packages(root / path / "Cargo.lock") for path in prefetch_paths))
 crates_io_source = "registry+https://github.com/rust-lang/crates.io-index"
-assert all(package[2] == crates_io_source for package in kubernetes_lock), (
-    "the combined vendor configuration supports crates.io packages only"
-)
-hermeto_locks = locked_packages(root / "Cargo.lock") | locked_packages(
-    root / "tests/suites/odh/Cargo.lock"
-)
-missing = sorted(kubernetes_lock - hermeto_locks)
-assert not missing, f"workspace-managed lock has dependencies absent from Hermeto inputs: {missing[:10]}"
-print("ok: the full workspace archive uses the combined vendor inputs and has locked crates.io coverage")
+for workspace in ("tests/suites/drivers/kubernetes", "tests/suites/features"):
+    packages = locked_packages(root / workspace / "Cargo.lock")
+    assert all(package[2] == crates_io_source for package in packages), (
+        f"{workspace}: the combined vendor configuration supports crates.io packages only"
+    )
+    missing = sorted(packages - hermeto_locks)
+    assert not missing, f"{workspace} has locked dependencies absent from Hermeto inputs: {missing[:10]}"
+print("ok: the managed-workspace and SSH supervision archives have locked crates.io coverage")
 PY
 
 echo ">> validation: unknown runner, phase-scoped python runner, python-only without selection"
@@ -365,7 +408,7 @@ rm -rf "${config_backup_dir}"
 echo "ok: all config restores were attempted, backups survived, and the build status was preserved"
 
 echo ">> the upstream managed-workspace package is selected only in managed mode"
-sed '/^\[tier2\]$/,/^\[/ { s/runners = \["nextest", "python"\]/runners = ["nextest", "workspace-managed"]/; }' \
+sed '/^\[tier2\]$/,/^\[/ { s/runners = \["nextest", "conformance", "python"\]/runners = ["nextest", "workspace-managed"]/; }' \
 	"${TIERS_FILE}" > "${WORKDIR}/workspace-managed-shared.toml"
 if mode_error="$("${PYTHON_BIN}" "${PLAN_RESOLVER}" tier2 "${WORKDIR}/workspace-managed-shared.toml" 2>&1)"; then
 	echo "FAIL: upstream workspace-managed runner accepted outside managed mode" >&2
@@ -543,11 +586,92 @@ assert (
 assert args[args.index("--workspace-remap") + 1] == str(root / "tests/suites/drivers/kubernetes"), args
 assert args[args.index("--profile") + 1] == "e2e-odh-workspace-managed", args
 assert args[args.index("-E") + 1] == (
-    "binary(=kubernetes-workspace-managed) and not test(=managed_gateway_cannot_read_or_modify_workspace_secrets)"
+    "binary(=kubernetes-workspace-managed) and (test(=managed_creates_namespace_with_labels) or test(=managed_isolates_workspaces_into_separate_namespaces) or test(=managed_supervisor_reads_client_tls_from_its_bootstrap_secret) or test(=managed_rejects_namespace_owned_by_different_gateway) or test(=managed_full_lifecycle_with_multiple_sandboxes))"
 ), args
 assert "--test" not in args, args
 assert Path(sys.argv[2]).is_file(), sys.argv[2]
 PY
 echo "ok: upstream archive, report path, and managed cluster variables"
+
+echo ">> upstream SSH supervision runs on Linux and reports skips on macOS"
+UPSTREAM_WORKDIR="${WORKDIR}/upstream-runner"
+mkdir -p "${UPSTREAM_WORKDIR}/bin"
+cat > "${UPSTREAM_WORKDIR}/bin/uname" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "${TEST_HOST_OS}"
+SH
+cat > "${UPSTREAM_WORKDIR}/bin/cargo" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "${OPENSHELL_BIN}" "$@" > "${TEST_REPORT}.cargo"
+printf '%s\n' "${OPENSHELL_TEST_PYTHON_IMAGE:-}" > "${TEST_REPORT}.image"
+if [[ "$2" == run ]]; then
+	printf '<testsuite tests="1"><testcase name="fake"/></testsuite>\n' > "${TEST_REPORT}"
+fi
+SH
+chmod +x "${UPSTREAM_WORKDIR}/bin/"{cargo,uname}
+
+run_upstream() (
+	export TEST_HOST_OS="$1" TEST_REPORT="$2" OPENSHELL_BIN="$3"
+	export OPENSHELL_E2E_LIST_TESTS="${4:-0}" PYTHON_BIN
+	export OPENSHELL_E2E_CONNECT_SSH_SUPERVISION_NEXTEST_ARCHIVE="${UPSTREAM_WORKDIR}/ssh.tar.zst"
+	export PATH="${UPSTREAM_WORKDIR}/bin:${PATH}"
+	cd "${UPSTREAM_WORKDIR}"
+	"${ROOT}/odh/scripts/run-upstream-tests.sh" "${5:-connect-ssh-supervision}" tier1/shared "${TEST_REPORT}"
+)
+
+linux_report="${UPSTREAM_WORKDIR}/linux.xml"
+run_upstream Linux "${linux_report}" ./target/debug/openshell
+grep -Fxq "${ROOT}/./target/debug/openshell" "${linux_report}.cargo"
+grep -Fxq 'fail' "${linux_report}.cargo"
+grep -Fxq 'test(=connect_recovers_its_ssh_transport) or test(=connect_forwards_pid_targeted_termination_and_reaps_ssh)' "${linux_report}.cargo"
+
+mac_report="${UPSTREAM_WORKDIR}/mac.xml"
+mac_output="$(run_upstream Darwin "${mac_report}" openshell)"
+[[ "${mac_output}" == *"Skipping tier1/shared/connect-ssh-supervision"* ]]
+[[ ! -e "${mac_report}.cargo" ]]
+OPENSHELL_E2E_RESULTS_DIR="${UPSTREAM_WORKDIR}" "${PYTHON_BIN}" \
+	"${ROOT}/odh/scripts/merge-e2e-odh-reports.py" tier1 "${linux_report}" "${mac_report}"
+"${PYTHON_BIN}" - "${UPSTREAM_WORKDIR}/agent-ops_xunit.xml" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+root = ET.parse(sys.argv[1]).getroot()
+assert root.attrib["skipped"] == "2", root.attrib
+assert root.attrib["failures"] == "0", root.attrib
+assert {
+    case.attrib["name"] for case in root.findall("./testsuite/testcase[skipped]")
+} == {
+    "connect_recovers_its_ssh_transport",
+    "connect_forwards_pid_targeted_termination_and_reaps_ssh",
+}
+PY
+
+list_report="${UPSTREAM_WORKDIR}/list.xml"
+run_upstream Darwin "${list_report}" openshell 1
+[[ ! -e "${list_report}" ]]
+[[ "$(head -n 1 "${list_report}.cargo")" == openshell ]]
+grep -Fxq 'list' "${list_report}.cargo"
+echo "ok: Linux requires both cases and the macOS skips survive report merging"
+
+echo ">> the Tier 1 restart case receives the configured workload image"
+restart_report="${UPSTREAM_WORKDIR}/restart.xml"
+mirror="mirror.example.com/openshell/workload"
+base_image="mirror.example.com/openshell/base:custom"
+digest="sha256:$(printf '%064d' 1)"
+WORKLOAD_IMAGE="${mirror}" WORKLOAD_IMAGE_TAG=custom WORKLOAD_IMAGE_DIGEST='' \
+	OPENSHELL_TEST_PYTHON_IMAGE='' OPENSHELL_TEST_BASE_IMAGE="${base_image}" \
+	run_upstream Darwin "${restart_report}" openshell 0 conformance
+[[ "$(cat "${restart_report}.image")" == "${mirror}:custom" ]]
+
+WORKLOAD_IMAGE="${mirror}" WORKLOAD_IMAGE_TAG=custom WORKLOAD_IMAGE_DIGEST="${digest}" \
+	OPENSHELL_TEST_PYTHON_IMAGE='' \
+	run_upstream Darwin "${restart_report}" openshell 0 conformance
+[[ "$(cat "${restart_report}.image")" == "${mirror}@${digest}" ]]
+
+WORKLOAD_IMAGE="${mirror}:custom" OPENSHELL_TEST_PYTHON_IMAGE="${base_image}" \
+	run_upstream Darwin "${restart_report}" openshell 0 conformance
+[[ "$(cat "${restart_report}.image")" == "${base_image}" ]]
+echo "ok: the runner forwards mirrors and digest pins and honors explicit test overrides"
 
 echo "tier plan runner checks passed"

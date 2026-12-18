@@ -29,13 +29,15 @@ if [[ "${report_parent}" != "${results_dir}" || "${report_name}" != *.xml ]]; th
 fi
 report="${results_dir}/${report_name}"
 
-export OPENSHELL_TEST_KUBECONFIG="${OPENSHELL_TEST_KUBECONFIG:-${KUBECONFIG:-}}"
-export OPENSHELL_TEST_KUBE_NAMESPACE="${OPENSHELL_TEST_KUBE_NAMESPACE:-${NAMESPACE:-openshell}}"
-export OPENSHELL_TEST_KUBE_RELEASE="${OPENSHELL_TEST_KUBE_RELEASE:-${RELEASE:-openshell}}"
-export OPENSHELL_TEST_KUBE_IMAGE_PULL_SECRET="${OPENSHELL_TEST_KUBE_IMAGE_PULL_SECRET:-e2e-regcred}"
-if [[ -z "${OPENSHELL_TEST_KUBECONFIG}" || ! -f "${OPENSHELL_TEST_KUBECONFIG}" ]]; then
-	echo "ERROR: OPENSHELL_TEST_KUBECONFIG must name the active cluster kubeconfig" >&2
-	exit 2
+if [[ "${OPENSHELL_E2E_LIST_TESTS:-0}" != 1 ]]; then
+	export OPENSHELL_TEST_KUBECONFIG="${OPENSHELL_TEST_KUBECONFIG:-${KUBECONFIG:-}}"
+	export OPENSHELL_TEST_KUBE_NAMESPACE="${OPENSHELL_TEST_KUBE_NAMESPACE:-${NAMESPACE:-openshell}}"
+	export OPENSHELL_TEST_KUBE_RELEASE="${OPENSHELL_TEST_KUBE_RELEASE:-${RELEASE:-openshell}}"
+	export OPENSHELL_TEST_KUBE_IMAGE_PULL_SECRET="${OPENSHELL_TEST_KUBE_IMAGE_PULL_SECRET:-e2e-regcred}"
+	if [[ -z "${OPENSHELL_TEST_KUBECONFIG}" || ! -f "${OPENSHELL_TEST_KUBECONFIG}" ]]; then
+		echo "ERROR: OPENSHELL_TEST_KUBECONFIG must name the active cluster kubeconfig" >&2
+		exit 2
+	fi
 fi
 
 config_file="$(mktemp)"
@@ -51,16 +53,12 @@ if text.count(placeholder) != 1:
 destination.write_text(text.replace(placeholder, json.dumps(str(report))))
 PY
 
-# The managed chart only grants reads for named source Secrets, so this upstream
-# test's expectation of an unnamed Secret read in the gateway namespace does not
-# match the managed-mode contract.
 # `--test` selects a Cargo target and cannot be combined with archive replay.
 # Select the archived target through nextest's filterset instead.
 nextest_args=(
 	--profile e2e-odh-workspace-managed
 	--config-file "${config_file}"
-	--no-tests fail
-	-E 'binary(=kubernetes-workspace-managed) and not test(=managed_gateway_cannot_read_or_modify_workspace_secrets)'
+	-E 'binary(=kubernetes-workspace-managed) and (test(=managed_creates_namespace_with_labels) or test(=managed_isolates_workspaces_into_separate_namespaces) or test(=managed_supervisor_reads_client_tls_from_its_bootstrap_secret) or test(=managed_rejects_namespace_owned_by_different_gateway) or test(=managed_full_lifecycle_with_multiple_sandboxes))'
 )
 if [[ -n "${OPENSHELL_E2E_WORKSPACE_MANAGED_NEXTEST_ARCHIVE:-}" ]]; then
 	nextest_args+=(
@@ -75,10 +73,14 @@ else
 	)
 fi
 
+if [[ "${OPENSHELL_E2E_LIST_TESTS:-0}" == 1 ]]; then
+	cargo nextest list "${nextest_args[@]}"
+	exit
+fi
 echo ">> Running upstream Kubernetes workspace-managed tests against ${OPENSHELL_TEST_KUBE_NAMESPACE}/${OPENSHELL_TEST_KUBE_RELEASE}"
 rm -f "${report}"
 cd "${ROOT}"
-cargo nextest run "${nextest_args[@]}"
+cargo nextest run --no-tests fail "${nextest_args[@]}"
 if [[ ! -f "${report}" ]]; then
 	echo "ERROR: cargo-nextest did not write a JUnit report" >&2
 	exit 1

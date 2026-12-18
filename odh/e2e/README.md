@@ -11,8 +11,7 @@ deployment helpers live under `odh/scripts/`.
 ODH-specific Rust qualification lives in the downstream-owned
 tests/suites/odh workspace. Add or change those tests there, using its
 [suite README](../../tests/suites/odh/README.md) for test layout and commands.
-The legacy e2e/rust target registration has been removed so upstream can
-remove that tree without carrying ODH-only manifest changes.
+The migration removes the legacy ODH test directory under `e2e/rust/tests`.
 
 Generic Kubernetes managed-workspace behavior remains covered by the upstream
 package at `tests/suites/drivers/kubernetes/workspace-managed`. The ODH gate
@@ -40,10 +39,12 @@ expected_helm_values = { server = { drivers = { kubernetes = { workspaceMode = "
 
 [tier2]
 odh_filter = "tier2::"
+excluded_odh_filters = ["tier2::managed_identity::"]
+runners = ["nextest", "conformance", "python"]
 
 [tier2.managed]
 odh_filter = "tier2::managed_identity::"
-runners = ["nextest", "workspace-managed"]
+runners = ["nextest", "workspace-managed", "conformance"]
 ```
 
 Smoke covers gateway reachability, sandbox lifecycle, and image provenance.
@@ -130,7 +131,10 @@ plus the image provenance test (see below).
 - Python 3.11 or newer, `cargo-nextest`, and `xsltproc` installed for tiered
   runs and HTML reports.
 - The local task builds `openshell-cli` when `OPENSHELL_BIN` is unset. Set
-  `OPENSHELL_BIN` to use another CLI binary.
+  `OPENSHELL_BIN` to use another CLI binary. When running
+  `odh/scripts/e2e-odh-entrypoint.sh` directly, use an absolute path for
+  `OPENSHELL_BIN`. The deploy script resolves relative paths from the current
+  working directory.
 
 ### The `KUBECONFIG` gotcha
 
@@ -163,7 +167,7 @@ context you happen to have active elsewhere. This means:
 | Command | What runs |
 |---|---|
 | `mise run e2e:odh:smoke` | Standalone ODH Smoke tier (includes image provenance) |
-| `mise run e2e:odh:tier1` | Standalone ODH Tier 1 plus image provenance |
+| `mise run e2e:odh:tier1` | Standalone ODH Tier 1, image provenance, conformance, and Linux-only SSH supervision |
 | `mise run e2e:odh:tier2` | Standalone ODH Tier 2, supported Python gateway E2E, and image provenance |
 | `mise run e2e:odh:tier3` | ODH Tier 3 image provenance and HA gateway failover |
 | `mise run e2e:odh:python` | Supported upstream Python gateway E2E in the shared OpenShift mode |
@@ -294,12 +298,35 @@ the standalone `odh` target has no required feature. The shared entrypoint reads
 the same tier plan locally and in the image, deploying and running one phase at
 a time. Tier 2 runs its shared phase, then its managed phase. The managed phase
 runs the upstream `workspace-managed` package from a separate nextest archive
-alongside the ODH managed-identity tests. Other upstream conformance, SSH, and
-workspace lifecycle selections removed during the filter migration are not yet
-restored and need a separate follow-up. Phase JUnit files are named
+alongside the ODH managed-identity tests and the conformance CLI name validation.
+Tier 1 runs selected conformance and SSH supervision cases. The two SSH
+supervision cases require Linux. The Konflux image runs both, and other test
+hosts record them as skipped in JUnit. For the on-failure restart case, the
+runner uses `OPENSHELL_TEST_PYTHON_IMAGE` when set, then the workload reference
+from `WORKLOAD_IMAGE` and its tag or digest settings. Without either override,
+it uses `OPENSHELL_TEST_BASE_IMAGE` or the chart's default Ubuntu image. Set
+`WORKLOAD_IMAGE` to match the deployed image when running against an existing
+gateway with a custom workload image. Tier 2 shared runs selected workspace
+conformance cases and the existing Python lane. Phase JUnit files are named
 `e2e-odh-<tier>-<phase>.xml`; the entrypoint merges them into
 `agent-ops_xunit.xml` with one `agent-ops` suite for Jenkins discovery and
 `e2e-odh-<tier>.html` in `results/`.
+
+### List and run selections
+
+Use the [suite README](../../tests/suites/odh/README.md) for the ODH filter
+for each phase and the command to run one ODH test against an existing
+gateway. List the upstream selections with the same filters the runner uses.
+
+```shell
+export OPENSHELL_E2E_LIST_TESTS=1
+odh/scripts/run-upstream-tests.sh conformance tier1/shared /tmp/odh-list.xml
+odh/scripts/run-upstream-tests.sh connect-ssh-supervision tier1/shared /tmp/odh-list.xml
+odh/scripts/run-upstream-tests.sh conformance tier2/shared /tmp/odh-list.xml
+OPENSHELL_E2E_RESULTS_DIR=/tmp odh/scripts/run-workspace-managed-tests.sh /tmp/odh-list.xml
+odh/scripts/run-upstream-tests.sh conformance tier2/managed /tmp/odh-list.xml
+unset OPENSHELL_E2E_LIST_TESTS
+```
 
 ### Image provenance runs in every nextest-backed tier
 
@@ -393,8 +420,8 @@ verifies whichever are requested:
 ## E2E container image
 
 The ODH Konflux e2e image builds the OpenShell CLI plus separate nextest
-archives for the downstream ODH suite and the upstream workspace-managed
-package. It includes cargo, cargo-nextest, oc, kubectl, Helm, Python 3.11,
+archives for the downstream ODH suite and the upstream conformance, SSH
+supervision, and managed-workspace suites. It includes cargo, cargo-nextest, oc, kubectl, Helm, Python 3.11,
 xsltproc, Git, and the SSH client used by sandbox lifecycle tests.
 See [the ODH image build overview](../../deploy/konflux/e2e-odh/README.md)
 for its build and runtime boundaries.
