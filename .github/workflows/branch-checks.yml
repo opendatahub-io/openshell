@@ -399,7 +399,7 @@ jobs:
       matrix:
         suite:
           - label: build modes
-            checks: [build_modes]
+            checks: [build_modes, platform_build]
           - label: lint
             checks: [lint]
           - label: test
@@ -415,8 +415,9 @@ jobs:
           ${{ fromJSON(github.event_name == 'workflow_dispatch'
             && '[{
               "platform": {"runner":"macos-15-xlarge","system":"aarch64-darwin"},
-              "suite": {"label":"checks","checks":["build_modes","lint","test"]},
-              "timeout_minutes": 90
+              "suite": {"label":"checks","checks":["platform_build","lint","test"]},
+              "timeout_minutes": 90,
+              "test_threads": "10"
             }]'
             || '[]') }}
     runs-on: ${{ matrix.platform.runner }}
@@ -445,10 +446,16 @@ jobs:
           tasks/scripts/verify-telemetry-compiled-out.sh absent target/debug/openshell-gateway
           cargo build --locked -p openshell-supervisor --bin openshell-supervisor --no-default-features --features defaults-without-telemetry
           tasks/scripts/verify-telemetry-compiled-out.sh absent target/debug/openshell-supervisor
-          cargo check --locked -p openshell-supervisor --all-targets --no-default-features --features system-ca-roots
+
+      # The telemetry checks above test Cargo features, which both Linux rows
+      # cover. The steps below depend on the platform, so macOS runs them too.
+      - name: Verify system CA roots build
+        if: contains(matrix.suite.checks, 'platform_build')
+        shell: nix develop -c bash -euo pipefail {0}
+        run: cargo check --locked -p openshell-supervisor --all-targets --no-default-features --features system-ca-roots
 
       - name: Verify system CA roots dependency boundary
-        if: contains(matrix.suite.checks, 'build_modes')
+        if: contains(matrix.suite.checks, 'platform_build')
         shell: nix develop -c bash -euo pipefail {0}
         run: |
           cargo tree --locked -p openshell-supervisor --prefix none --no-default-features --features system-ca-roots > /tmp/openshell-supervisor-dependencies.txt
@@ -459,7 +466,7 @@ jobs:
           fi
 
       - name: Verify standalone prover dependency boundary
-        if: contains(matrix.suite.checks, 'build_modes')
+        if: contains(matrix.suite.checks, 'platform_build')
         shell: nix develop -c bash -euo pipefail {0}
         run: |
           cargo tree --locked -p openshell-prover-cli --edges normal --prefix none > /tmp/openshell-prover-dependencies.txt
@@ -548,6 +555,9 @@ jobs:
           # Share the root target directory across sub-workspaces without changing the setup-rust cache key.
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
           OPENSHELL_TELEMETRY_ENABLED: "false"
+          # Most tests wait on I/O and timers, so the 5-vCPU macOS runner
+          # finishes sooner with more threads than CPUs.
+          NEXTEST_TEST_THREADS: ${{ matrix.test_threads || 'num-cpus' }}
         run: |
           cargo nextest run --locked --profile ci --workspace --features openshell-server/test-support,experimental
           cargo nextest run --locked --config-file .config/nextest.toml --profile ci --manifest-path examples/supervisor-middleware-content-guard/Cargo.toml

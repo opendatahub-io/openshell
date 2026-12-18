@@ -759,7 +759,7 @@ Maintainers should add ready PRs to the queue rather than pressing a direct merg
 
 | File | Role |
 |---|---|
-| `.github/workflows/branch-checks.yml` | Required non-E2E checks. Rust build modes, lint, and tests run in parallel on Linux and share one Apple silicon macOS job on `workflow_dispatch` only. Rust workspace lint and tests use `--features experimental`. |
+| `.github/workflows/branch-checks.yml` | Required non-E2E checks. Rust build modes, lint, and tests run in parallel on Linux and share one Apple silicon macOS job on `workflow_dispatch` only. The macOS job skips the telemetry build-mode checks, which both Linux rows cover. Rust workspace lint and tests use `--features experimental`. |
 | `.github/workflows/branch-e2e.yml` | Standard, Kubernetes credential-driver, and continuity E2E. PRs use the `test:e2e` label; merge groups do not run E2E. Jobs load the images this run builds from workflow artifacts, so fork PRs need no registry write access. |
 | `.github/workflows/build-binaries-{linux,macos}.yml` | Per-platform binary builds. Branch E2E uses the Linux workflows; release workflows use both platforms. Its build steps stay inline rather than in a local action because release builds check out the release tag, which may predate the action. `experimental: true` selects `--features experimental` for the gateway and supervisor; Release Dev and branch E2E enable it, while prerelease and stable builds use the default of `false`. |
 | `.github/workflows/build-images.yml` | Builds multi-platform images and uploads them as OCI archives plus per-platform Docker archives for E2E. Release callers also push them; Branch E2E Checks does not. |
