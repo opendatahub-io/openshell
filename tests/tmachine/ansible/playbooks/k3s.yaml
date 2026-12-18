@@ -124,6 +124,15 @@
         - name: envoy-gateway.yaml
           src: "{{ envoy_gateway_fixture }}"
 
+    # Some chart images (including SPIRE's post-install kubectl) are selected
+    # from the Kubernetes version. Render with the same version Helm sees
+    # when it installs the chart in the guest.
+    - name: Read the K3s server version for fixture rendering
+      ansible.builtin.command:
+        argv: [/usr/local/bin/k3s, kubectl, version, --output=json]
+      register: k3s_server_version
+      changed_when: false
+
     - name: Render the OpenBao fixture
       ansible.builtin.command:
         argv:
@@ -131,6 +140,8 @@
           - template
           - openbao
           - /var/lib/openshell/k3s/openbao.tgz
+          - --kube-version
+          - "{{ (k3s_server_version.stdout | from_json).serverVersion.gitVersion }}"
           - --values=/var/lib/openshell/k3s/openbao-values.yaml
       register: k3s_openbao_render
       changed_when: false
@@ -143,8 +154,28 @@
           - spire
           - /var/lib/openshell/k3s/spire.tgz
           - --namespace=spire
+          - --kube-version
+          - "{{ (k3s_server_version.stdout | from_json).serverVersion.gitVersion }}"
           - --values=/var/lib/openshell/k3s/spire-values.yaml
       register: k3s_spire_render
+      changed_when: false
+
+    # The provisioner starts its helper only when a PVC is first used. SPIRE
+    # creates its first PVC in the installer VM, which should need no pulls.
+    - name: Read the K3s local-path storage helper manifest
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - --namespace=kube-system
+          - get
+          - configmap
+          - local-path-config
+          - --output=jsonpath={.data.helperPod\.yaml}
+      register: k3s_storage_helper
+      until: k3s_storage_helper.rc == 0 and k3s_storage_helper.stdout | trim | length > 0
+      retries: 12
+      delay: 5
       changed_when: false
 
     - name: Pull the images the staged manifests use
@@ -158,6 +189,7 @@
           {{ lookup('ansible.builtin.file', otlp_collector_fixture) }}
           {{ k3s_openbao_render.stdout }}
           {{ k3s_spire_render.stdout }}
+          {{ k3s_storage_helper.stdout }}
           {{ lookup('ansible.builtin.file', envoy_gateway_fixture) }}
         k3s_image_pattern: 'image:[ \t]*"?([^\s"]+)'
       ansible.builtin.command:
