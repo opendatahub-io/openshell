@@ -251,6 +251,18 @@ build_image() {
     empty_secrets=$(mktemp -d)
     CLEANUP_PATHS+=("${empty_secrets}")
 
+    # The gateway image defaults to 2 Cargo jobs so the RHDS in-cluster
+    # x86_64 build fits in 8Gi. A local build has the whole machine.
+    local build_args=()
+    if [[ "$component" == "gateway" ]]; then
+        local build_jobs
+        build_jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)"
+        if [[ -z "${build_jobs}" || "${build_jobs}" == "0" ]]; then
+            build_jobs="$(sysctl -n hw.ncpu 2>/dev/null || echo 2)"
+        fi
+        build_args+=(--build-arg "CARGO_BUILD_JOBS=${build_jobs}")
+    fi
+
     podman build \
         -f "${hermetic_dockerfile}" \
         --platform "${PLATFORM}" \
@@ -259,6 +271,7 @@ build_image() {
         --volume "$(realpath "${repos_dir}"):/etc/yum.repos.d:Z" \
         --volume "${sm_conf}:/etc/dnf/plugins/subscription-manager.conf:Z" \
         --volume "${empty_secrets}:/run/secrets:Z" \
+        "${build_args[@]}" \
         --network none \
         -t "${image_name}" \
         "${REPO_ROOT}"
