@@ -4229,52 +4229,92 @@ async fn forward_retries_when_ssh_loses_the_port_after_the_check() {
     assert_eq!(attempts, 2);
 }
 
-fn spawn_service_forward(
-    server: &TestServer,
-    sandbox: &str,
-    port: u16,
-) -> tokio::task::JoinHandle<Result<(), miette::Report>> {
-    let endpoint = server.endpoint.clone();
-    let tls = test_tls(server);
-    let sandbox = sandbox.to_string();
-    tokio::spawn(async move {
-        run::service_forward_tcp(
-            &endpoint,
-            &sandbox,
-            Some(&format!("127.0.0.1:{port}")),
-            "127.0.0.1",
-            8080,
-            &tls,
+struct ServiceForward {
+    process: tokio::process::Child,
+    address: std::net::SocketAddr,
+    stderr: std::path::PathBuf,
+    _config: TempDir,
+}
+
+/// Let the forwarder bind port zero and publish its actual address before
+/// connecting, so no other test can claim a selected port during startup.
+async fn spawn_service_forward(server: &TestServer, sandbox: &str) -> ServiceForward {
+    let config = helpers::tempdir().unwrap();
+    prepare_cli_xdg(server, &config, "openshell");
+    let stderr = config.path().join("service-forward.stderr");
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_openshell"));
+    for (key, _) in std::env::vars().filter(|(key, _)| key.starts_with("OPENSHELL_")) {
+        command.env_remove(key);
+    }
+    let mut process = command
+        .args([
+            "--gateway",
+            "openshell",
+            "--gateway-endpoint",
+            &server.endpoint,
+            "--workspace",
             "default",
-        )
-        .await
-    })
+            "--color",
+            "never",
+            "forward",
+            "service",
+            sandbox,
+            "--local",
+            "127.0.0.1:0",
+            "--target-host",
+            "127.0.0.1",
+            "--target-port",
+            "8080",
+        ])
+        .env("XDG_CONFIG_HOME", config.path())
+        .env("HOME", config.path())
+        .env("OPENSHELL_TELEMETRY_ENABLED", "false")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(fs::File::create(&stderr).unwrap())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let output = fs::read(&stderr).unwrap();
+        let output = String::from_utf8_lossy(&output);
+        assert!(
+            process.try_wait().unwrap().is_none(),
+            "service forward exited before the local listener opened:\n{output}"
+        );
+        if let Some(address) = output.lines().find_map(|line| {
+            let (_, rest) = line.split_once("Forwarding ")?;
+            let (address, _) = rest.split_once(" -> ")?;
+            address.parse::<std::net::SocketAddr>().ok()
+        }) {
+            assert_ne!(address.port(), 0, "forwarder must report its bound port");
+            return ServiceForward {
+                process,
+                address,
+                stderr,
+                _config: config,
+            };
+        }
+        assert!(
+            Instant::now() < deadline,
+            "service forward never reported its local listener:\n{output}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 }
 
 /// Send `payload` through the local forward, expect the mock gateway to echo it
 /// back, then close the local connection.
-async fn echo_through_local_forward<T>(
-    forward: &tokio::task::JoinHandle<T>,
-    port: u16,
-    payload: &[u8],
-) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut stream = loop {
-        assert!(
-            !forward.is_finished(),
-            "service forward exited before the local listener opened"
-        );
-        match openshell_core::net::connect_tcp_nodelay_best_effort(("127.0.0.1", port)).await {
-            Ok(stream) => break stream,
-            Err(err) => {
-                assert!(
-                    Instant::now() < deadline,
-                    "local forward on 127.0.0.1:{port} never opened: {err}"
-                );
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-        }
-    };
+async fn echo_through_local_forward(forward: &mut ServiceForward, payload: &[u8]) {
+    assert!(
+        forward.process.try_wait().unwrap().is_none(),
+        "service forward exited:\n{}",
+        fs::read_to_string(&forward.stderr).unwrap()
+    );
+    let mut stream = openshell_core::net::connect_tcp_nodelay_best_effort(forward.address)
+        .await
+        .expect("connect to the published local listener");
     stream.write_all(payload).await.unwrap();
     let mut echoed = vec![0u8; payload.len()];
     tokio::time::timeout(Duration::from_secs(10), stream.read_exact(&mut echoed))
@@ -4307,11 +4347,10 @@ fn forward_tokens(inits: &[TcpForwardInit]) -> Vec<&str> {
 async fn service_forward_omits_session_tokens_when_the_gateway_authorizes_the_principal() {
     let server = run_server().await;
     let state = &server.openshell.state;
-    let port = reserve_local_port();
-    let forward = spawn_service_forward(&server, "svc-sandbox", port);
+    let mut forward = spawn_service_forward(&server, "svc-sandbox").await;
 
-    echo_through_local_forward(&forward, port, b"first connection").await;
-    echo_through_local_forward(&forward, port, b"second connection").await;
+    echo_through_local_forward(&mut forward, b"first connection").await;
+    echo_through_local_forward(&mut forward, b"second connection").await;
 
     let inits = state.forward_inits.lock().await.clone();
     assert_eq!(inits.len(), 2, "one ForwardTcp stream per local connection");
@@ -4345,7 +4384,7 @@ async fn service_forward_omits_session_tokens_when_the_gateway_authorizes_the_pr
         "nothing to revoke"
     );
     assert_eq!(state.forward_token_rejections.load(Ordering::SeqCst), 0);
-    forward.abort();
+    forward.process.kill().await.unwrap();
 }
 
 #[tokio::test]
@@ -4355,12 +4394,11 @@ async fn service_forward_falls_back_to_session_tokens_once_for_a_legacy_gateway(
     state
         .forward_requires_session_token
         .store(true, Ordering::SeqCst);
-    let port = reserve_local_port();
-    let forward = spawn_service_forward(&server, "svc-sandbox", port);
+    let mut forward = spawn_service_forward(&server, "svc-sandbox").await;
 
     // First connection: the token-less open is rejected once, the CLI mints a
     // session, retries on the same local socket, and data still flows.
-    echo_through_local_forward(&forward, port, b"first connection").await;
+    echo_through_local_forward(&mut forward, b"first connection").await;
     wait_for_count(&state.ssh_session_revocations, 1, "revocation").await;
     let inits = state.forward_inits.lock().await.clone();
     assert_eq!(forward_tokens(&inits), vec!["", "token-id-svc-sandbox"]);
@@ -4369,7 +4407,7 @@ async fn service_forward_falls_back_to_session_tokens_once_for_a_legacy_gateway(
 
     // Second connection on the same forward: straight to token mode, no
     // second rejection, one more create/revoke pair.
-    echo_through_local_forward(&forward, port, b"second connection").await;
+    echo_through_local_forward(&mut forward, b"second connection").await;
     wait_for_count(&state.ssh_session_revocations, 2, "revocations").await;
     let inits = state.forward_inits.lock().await.clone();
     assert_eq!(
@@ -4383,7 +4421,7 @@ async fn service_forward_falls_back_to_session_tokens_once_for_a_legacy_gateway(
             .iter()
             .all(|init| matches!(init.target, Some(tcp_forward_init::Target::Tcp(_))))
     );
-    forward.abort();
+    forward.process.kill().await.unwrap();
 }
 
 #[tokio::test]
