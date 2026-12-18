@@ -63,7 +63,7 @@ async fn gateway_node_selector_places_workload_without_runtime_class(
     cx.expect_compute_driver("kubernetes").await?;
     let cluster = Cluster::from_env().await?;
     let sandbox = cx
-        .sandbox("placement")
+        .sandbox("place")
         .command(["sleep", "infinity"])
         .create_ready()
         .await?;

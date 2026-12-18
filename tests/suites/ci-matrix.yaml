@@ -89,6 +89,7 @@ suites:
   features/gpu:                       { family: features, package: gpu, test_timeout: 1200 }
   features/host-gateway:              { family: features, package: host-gateway }
   features/keycloak-provider-refresh: { family: features, package: keycloak-provider-refresh }
+  features/mcp-conformance:           { family: features, package: mcp-conformance, test_timeout: 600 }
   features/middleware-http-hooks:     { family: features, package: middleware-http-hooks }
   features/oci-image:                 { family: features, package: oci-image }
   features/ocsf:                      { family: features, package: ocsf }
@@ -163,3 +164,4 @@ rows:
   - { suite: drivers/kubernetes/workspace-operator, environment: ubuntu-k3s,                               installer: k3s-workspace-operator }
   - { suite: conformance,                        environment: ubuntu-k3s-ipv6,                             installer: k3s-ha }
   - { suite: features/policy-dns-ipv6,           environment: ubuntu-k3s-ipv6,                             installer: k3s-ha }
+  - { suite: features/mcp-conformance,           environment: ubuntu-k3s-mcp-conformance,                  installer: k3s }
