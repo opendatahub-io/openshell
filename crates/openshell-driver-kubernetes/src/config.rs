@@ -510,10 +510,43 @@ impl WarmPoolConfig {
     }
 }
 
+/// Administrator-owned admission contract for one injected, trusted sidecar.
+/// Presence opts in; sandbox requests cannot supply or override this contract.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrustedSidecarConfig {
+    pub name: String,
+    pub image: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub token_volume: String,
+    pub token_audience: String,
+    pub token_path: String,
+    pub token_mount_path: String,
+    pub max_token_expiration_seconds: u32,
+    /// Workload-denied destination ports, including sidecar management listeners.
+    #[serde(default)]
+    pub protected_ports: Vec<u16>,
+    /// Exact volume names the sidecar may mount. Private unless listed below.
+    pub allowed_volumes: Vec<String>,
+    /// Public metadata/CA volumes that may also be mounted by other containers.
+    #[serde(default)]
+    pub shared_volumes: Vec<String>,
+    #[serde(default)]
+    pub pod_labels: BTreeMap<String, String>,
+    #[serde(default)]
+    pub pod_annotations: BTreeMap<String, String>,
+    /// Control-plane DNS aliases; bootstrap `NetworkPolicy` remains operator-owned.
+    #[serde(default)]
+    pub host_aliases: BTreeMap<String, std::net::Ipv4Addr>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct KubernetesComputeConfig {
+    /// Experimental, administrator-approved injected sidecar; absent by default.
+    pub trusted_sidecar: Option<TrustedSidecarConfig>,
     /// Template-driven spare capacity, disabled by default.
     pub warm_pool: WarmPoolSettings,
     /// Supervise new sandbox generations with one supervisor shared by the
@@ -757,6 +790,7 @@ pub const ANNOTATION_SCC_SUPPLEMENTAL_GROUPS: &str = "openshift.io/sa.scc.supple
 impl Default for KubernetesComputeConfig {
     fn default() -> Self {
         Self {
+            trusted_sidecar: None,
             warm_pool: WarmPoolSettings::default(),
             supervisor_topology: None,
             shared_supervisor: None,
@@ -843,6 +877,7 @@ impl KubernetesComputeConfig {
     }
     /// Validate startup configuration without connecting to Kubernetes.
     pub fn validate_configuration(&self) -> Result<(), String> {
+        self.validate_trusted_sidecar()?;
         self.validate_bootstrap_windows()?;
         self.validate_warm_pools()?;
         self.validate_supervisor_topology()?;

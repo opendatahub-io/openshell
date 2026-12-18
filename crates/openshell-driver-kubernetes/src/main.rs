@@ -283,6 +283,7 @@ async fn main() -> Result<()> {
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let driver = KubernetesComputeDriver::new(
         KubernetesComputeConfig {
+            trusted_sidecar: None,
             warm_pool: openshell_driver_kubernetes::config::WarmPoolSettings::default(),
             supervisor_topology: None,
             shared_supervisor: None,
