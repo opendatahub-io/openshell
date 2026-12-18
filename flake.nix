@@ -25,19 +25,37 @@
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Only for checks.tmachine-flake-module, which evaluates a consumer of
+    # flakeModules.tmachine the way other repositories use it.
+    flake-parts = {
+      url = "github:hercules-ci/flake-parts";
+      inputs.nixpkgs-lib.follows = "nixpkgs";
+    };
 
   };
 
   outputs =
     {
+      self,
       flake-utils,
+      flake-parts,
       nixpkgs,
       nixpkgs-test-guest,
       treefmt-nix,
       rust-overlay,
       ...
     }:
-    flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (
+    let
+      # A flake-parts module for repositories with their own tmachine
+      # environments (tests/tmachine/flake-module.nix).
+      tmachineModule = import ./tests/tmachine/flake-module.nix {
+        tmachineFor = system: self.lib.${system}.tmachine;
+      };
+    in
+    {
+      flakeModules.tmachine = tmachineModule;
+    }
+    // flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (
       system:
       let
         pkgs = import nixpkgs {
@@ -195,10 +213,23 @@
           tmachine-config = testMachines.config;
           tmachine-unwrapped = testMachines.unwrapped;
           openshell-test-runner = testMachines.testRunner;
+          # The runner without the Rust toolchains, for prebuilt tests.
+          openshell-test-runner-prebuilt = testMachines.testRunnerPrebuilt;
           # The runner without the VM tools `run` and `build` need, for
           # `matrix`, which only reads the matrix file.
           openshell-test-matrix = testMachines.testRunnerUnwrapped;
         };
+
+        # Each tmachine environment's boot files, which tmachine builds on
+        # demand (`nix build .#tmachine-envs.<environment>`).
+        legacyPackages.tmachine-envs = testMachines.environments;
+
+        # The tmachine library, for repositories that define their own
+        # environments (tests/tmachine/README.md, "Using tmachine from
+        # another repository").
+        lib.tmachine = testMachines.lib;
+
+        checks = testMachines.checks { inherit flake-parts system tmachineModule; };
 
         devShells = {
           default = pkgs.mkShellNoCC commonDevShell;
@@ -237,10 +268,6 @@
                 pkgs.sshpass
                 testMachines.package
               ];
-
-              shellHook = ''
-                export ANSIBLE_CONFIG="$(git rev-parse --show-toplevel)/tests/tmachine/ansible/ansible.cfg"
-              '';
             }
           );
         };

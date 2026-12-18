@@ -37,6 +37,18 @@ runs:
         name: openshell
         authToken: ${{ inputs.cachix-auth-token }}
         skipPush: ${{ inputs.cachix-auth-token == '' }}
+        # Kept out of the shared Cachix plan, which they would fill:
+        # - tmachine environment directories with uncompressed delivery archives;
+        # - a package-manager layer's builder disk and staging layer, which
+        #   are intermediates;
+        # - container images, the k3s airgap bundle and the inputs disks
+        #   built from them: each is pinned by digest or hash and fetched
+        #   from its registry or release, and an inputs disk is rebuilt from
+        #   them in about 13 s, where storing it would add up to a gigabyte
+        #   whenever any of its images changes.
+        # dockerTools.pullImage supplies docker-image-; the upstream k3s
+        # release filename supplies k3s-airgap-images- (tests/tmachine/guest-inputs.nix).
+        pushFilter: "(-tmachine-env-|-tmachine-package-builder-|-tmachine-layer-package-builder-|-tmachine-inputs-|-docker-image-|-k3s-airgap-images-)"
 
     - name: Prepare Nix development shell
       if: inputs.prepare-shell == 'true'

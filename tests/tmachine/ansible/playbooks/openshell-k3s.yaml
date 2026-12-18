@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 ---
-# The installer's inputs (tests/tmachine/config.nix, k3sInstaller) shape the
+# The installer's inputs (tests/tmachine/installers.nix, k3sInstaller) shape the
 # install:
 #
 # - openshell_k3s_values_<NN>: Helm values files, applied in order after the
@@ -103,7 +103,7 @@
     # networking gives every boot the same guest address (10.0.2.15), so the
     # value stays valid when the disk is reused.
     # The first address is IPv4, or IPv6 on an IPv6-only cluster
-    # (playbooks/k3s-ipv6.yaml).
+    # (the k3s-ipv6 feature layer).
     - name: Discover the K3s node address
       ansible.builtin.command:
         argv:
@@ -168,7 +168,7 @@
         mode: "0600"
       loop: "{{ k3s_values }}"
 
-    # Staged by the setup layer (k3s.yaml).
+    # Staged by baseK3s in tests/tmachine/runtimes/k3s.nix.
     - name: Install Agent Sandbox
       ansible.builtin.command:
         argv:

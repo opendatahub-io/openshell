@@ -34,8 +34,12 @@ workflow enforces it.
 `.github/workflows/e2e-suites.yml` implements this model. It downloads
 exact-revision binaries and OCI image artifacts and runs one job per row of
 `tests/suites/ci-matrix.yaml` on KVM-enabled runners, through
-`openshell-test-runner run --matrix`. The workflow caches prepared disks, while
-`tmachine` gives each run a fresh writable overlay. Core's rows use the k3s
+`openshell-test-runner run --matrix`. Nix and Cachix cache the distro bases and
+file layers. Each job pulls pinned container images, builds its inputs disk
+and combines only the selected layers into a tar archive. The first boot
+applies that archive to a writable overlay of the cached distro disk before
+systemd starts. Each test session uses a disposable overlay (see
+[tests/tmachine/README.md](tests/tmachine/README.md)). Core's rows use the k3s
 environments; the Docker and Podman rows live in `ai-openshell/desktop`.
 The Kubernetes and Windows workflows provide the coverage that has not migrated
 to tmachine.
@@ -212,6 +216,9 @@ installers. The Kubernetes driver suite (`tests/suites/drivers/kubernetes`) runs
 each package on the k3s installers that configure the chart the way it needs,
 such as `k3s-workspace-managed` or `k3s-credentials-vault` (see `TESTING.md`).
 The Kubernetes driver suite runs only in `Branch E2E Checks`.
+The required core E2E result also checks five tmachine boots: Ubuntu, Fedora,
+rootful Docker on Ubuntu, and rootful and rootless Podman on Fedora.
+Without a Cachix write token, each job builds any missing tools locally.
 
 One opt-in label enables the long-running E2E suites:
 

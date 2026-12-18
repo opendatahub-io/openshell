@@ -9,8 +9,9 @@
 # registers as spiffe://openshell.local/openshell/broker-agents, the parent
 # of the entries tests create. A spire-broker Service fronts the agents'
 # Broker API unless spire_node_local is "true", when the gateway reaches the
-# agent on its own node. The setup layer (k3s.yaml) staged the charts, the
-# values and the images.
+# agent on its own node. The environment's baseK3s layer
+# (tests/tmachine/runtimes/k3s.nix) staged the charts and the values, and the k3s
+# inputs disk carries the images.
 ---
 - name: Stage SPIRE for the SPIFFE Broker API
   hosts: all

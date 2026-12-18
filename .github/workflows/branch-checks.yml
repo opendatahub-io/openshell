@@ -567,6 +567,14 @@ jobs:
           cargo nextest run --locked --config-file .config/nextest.toml --profile ci --manifest-path tests/support/Cargo.toml
           tasks/scripts/check-conformance-program.sh
 
+      - name: Check tmachine layers and flake module
+        if: contains(matrix.suite.checks, 'test')
+        env:
+          SYSTEM: ${{ matrix.platform.system }}
+        run: |
+          checks=(".#checks.${SYSTEM}.tmachine-layers" ".#checks.${SYSTEM}.tmachine-flake-module")
+          nix build --no-link "${checks[@]}" || nix build --no-link "${checks[@]}"
+
   rust-postgres-test:
     name: Rust PostgreSQL tests
     # Bare runner: the test script starts a disposable PostgreSQL container

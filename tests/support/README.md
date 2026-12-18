@@ -24,8 +24,9 @@ Scope observations to the test's own requests; never reset a shared service.
 
 ## Environment contract
 
-[tmachine](../tmachine/README.md) publishes `OPENSHELL_TEST_*` variables and
-the runner forwards them. For a local deployment, set them yourself. Missing
+[tmachine](../tmachine/README.md) publishes `OPENSHELL_TEST_*` variables in
+`/etc/openshell-test/env.d/*.env` with `testEnvFile` or the install-time
+`test-env.yaml` playbook. The runner forwards them. For a local deployment, set them yourself. Missing
 required variables fail the test; never skip it.
 
 Document service variables and their source in the consuming crate. For gateway

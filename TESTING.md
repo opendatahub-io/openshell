@@ -78,7 +78,7 @@ nix run .#openshell-test-runner -- run --matrix tests/suites/ci-matrix.yaml \
 
 For a new package, environment or installer, [run without the matrix](tests/runner/README.md#run-without-the-matrix)
 first. Then [check or add the CI row](tests/runner/README.md#adding-a-ci-row)
-and request the `test:e2e` label on the PR. Core CI uses k3s only.
+and request the `test:e2e` label on the PR. Core runs testkit suites on k3s and boot checks on Ubuntu, Fedora, Docker and Podman.
 
 ## Running Tests
 
