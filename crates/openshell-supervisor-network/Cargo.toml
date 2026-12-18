@@ -16,7 +16,7 @@ openshell-sandbox-backend = { path = "../openshell-sandbox-backend" }
 sha2 = { workspace = true }
 openshell-binary-identity = { path = "../openshell-binary-identity" }
 openshell-crypto = { workspace = true }
-openshell-core = { path = "../openshell-core", features = ["oauth"] }
+openshell-core = { path = "../openshell-core", features = ["oauth", "otel"] }
 openshell-isolation-interface = { path = "../openshell-isolation-interface" }
 openshell-ocsf = { path = "../openshell-ocsf" }
 openshell-policy = { path = "../openshell-policy" }

@@ -119,6 +119,10 @@
           src: "{{ spire_chart }}"
         - name: spire-values.yaml
           src: "{{ spire_fixture_values }}"
+        - name: envoy-gateway-install.yaml
+          src: "{{ envoy_gateway_manifest }}"
+        - name: envoy-gateway.yaml
+          src: "{{ envoy_gateway_fixture }}"
 
     - name: Render the OpenBao fixture
       ansible.builtin.command:
@@ -154,10 +158,13 @@
           {{ lookup('ansible.builtin.file', otlp_collector_fixture) }}
           {{ k3s_openbao_render.stdout }}
           {{ k3s_spire_render.stdout }}
+          {{ lookup('ansible.builtin.file', envoy_gateway_fixture) }}
         k3s_image_pattern: 'image:[ \t]*"?([^\s"]+)'
       ansible.builtin.command:
         argv: [/usr/local/bin/k3s, crictl, pull, "{{ item }}"]
-      loop: "{{ k3s_staged_manifests | regex_findall(k3s_image_pattern) | unique }}"
+      # The upstream Envoy Gateway manifest contains CRD documentation with
+      # image examples. Pull its actual controller image, not those examples.
+      loop: "{{ (k3s_staged_manifests | regex_findall(k3s_image_pattern) + ['docker.io/envoyproxy/gateway:v1.7.2']) | unique }}"
       register: k3s_image_pull
       until: k3s_image_pull.rc == 0
       retries: 5

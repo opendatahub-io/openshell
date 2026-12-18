@@ -110,6 +110,11 @@ let
     spire_fixture_values = "../../deploy/helm/openshell/ci/values-spire-broker-stack.yaml";
     postgres_fixture = "../support/kube/fixtures/postgres.yaml";
     otlp_collector_fixture = "../support/kube/fixtures/otlp-collector.yaml";
+    envoy_gateway_manifest = "${pkgs.fetchurl {
+      url = "https://github.com/envoyproxy/gateway/releases/download/v1.7.2/install.yaml";
+      sha256 = "6627713e21afc966d8d1101c190b43864697e21964c20a0258f7b7c614e5b9c1";
+    }}";
+    envoy_gateway_fixture = "../support/kube/fixtures/envoy-gateway.yaml";
   };
   # The setup of an environment built on `parent`: its playbooks and inputs,
   # then `extra`'s. A parent with a compute driver also passes it as
@@ -175,6 +180,7 @@ let
         // pkgs.lib.mapAttrs' (name: pkgs.lib.nameValuePair "openshell_k3s_test_env_${name}") testEnv;
     };
   chartValues = file: "../../deploy/helm/openshell/ci/${file}";
+  sandboxNodeSelectorValues = "ansible/playbooks/files/k3s-values-sandbox-node-selector.yaml";
   # A k3s installer for the app-listener suites
   # (tests/suites/drivers/kubernetes/app-listener*): the listener's TLS
   # Secret, its settings, and `topology`'s supervisors, then `values`, which
@@ -329,21 +335,29 @@ let
       ++ podmanUsernsEnvironments;
 
     installers = [
-      (k3sInstaller { name = "k3s"; })
+      (k3sInstaller {
+        name = "k3s";
+        values = [ sandboxNodeSelectorValues ];
+      })
       (k3sInstaller {
         name = "k3s-ha";
         fixtures = [ "postgres" ];
-        values = [ "ansible/playbooks/files/k3s-values-ha.yaml" ];
+        values = [
+          "ansible/playbooks/files/k3s-values-ha.yaml"
+          sandboxNodeSelectorValues
+        ];
         tls = true;
       })
       # The default install on the other Agent Sandbox releases CI tests.
       (k3sInstaller {
         name = "k3s-agent-sandbox-v1alpha1";
         agentSandbox = "v1alpha1";
+        values = [ sandboxNodeSelectorValues ];
       })
       (k3sInstaller {
         name = "k3s-agent-sandbox-v1";
         agentSandbox = "v1";
+        values = [ sandboxNodeSelectorValues ];
       })
       # A six-member shared supervisor pool behind the HA gateway. The shared
       # supervisor requires gateway TLS.
@@ -502,6 +516,7 @@ let
         fixtures = [
           "app-listener-tls"
           "service-router-pki"
+          "envoy-gateway"
         ];
         values = [
           "ansible/playbooks/files/k3s-values-app-listener.yaml"
@@ -518,6 +533,7 @@ let
         fixtures = [
           "app-listener-tls"
           "service-router-pki"
+          "envoy-gateway"
         ];
         values = [
           "ansible/playbooks/files/k3s-values-app-listener.yaml"
@@ -555,11 +571,9 @@ let
       {
         # Installs the gateway and CLI binaries and runs the gateway on the
         # environment's Docker or Podman engine. ai-openshell/desktop runs its
-        # driver suites on this installer: it stages the openshell-driver-docker
-        # and openshell-driver-podman binaries it builds at the driver inputs
-        # below, and the installer puts the one for the environment's engine
-        # where the gateway launches it. It fails if that driver is missing;
-        # core builds neither, so core has no rows on this installer.
+        # driver suites on this installer with its own gateway binary, which has
+        # the Docker and Podman drivers compiled in; core builds neither, so
+        # core has no rows on this installer.
         name = "binaries";
         use_galaxy = false;
         playbooks = [
@@ -569,8 +583,6 @@ let
         inputs = {
           openshell_cli_binary = "../../artifacts/binaries/${muslTarget}/openshell";
           openshell_gateway_binary = "../../artifacts/binaries/${gnuTarget}/openshell-gateway";
-          openshell_driver_docker_binary = "../../artifacts/drivers/${gnuTarget}/openshell-driver-docker";
-          openshell_driver_podman_binary = "../../artifacts/drivers/${gnuTarget}/openshell-driver-podman";
           openshell_e2e_python_image = e2ePythonImage;
           openshell_supervisor_image = "../../artifacts/images/openshell-supervisor-tmachine.tar";
           openshell_sandbox_image = "../../artifacts/images/openshell-sandbox-tmachine.tar";

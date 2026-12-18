@@ -213,11 +213,5 @@ missing_fields_in_debug = "allow"  # Manual Debug impls often intentionally omit
 [profile.release]
 strip = true
 
-[profile.dev]
-# Faster compile times for dev builds
-debug = 1
-
-# Executable identity hashes the (100+ MiB) test binary. Unoptimized SHA-256
-# is ~10x slower, which times out broker tests.
-[profile.dev.package.sha2]
-opt-level = 3
+# [profile.dev] lives in .cargo/config.toml, so the test and example workspaces
+# that share target/ with this one use the same dev profile.

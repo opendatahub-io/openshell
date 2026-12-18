@@ -152,8 +152,13 @@ jobs:
           key=$(nix run .#tmachine -- layer-key "${ENVIRONMENT}")
           echo "key=${key}" >> "$GITHUB_OUTPUT"
 
-      - name: Cache tmachine disks
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      # Release Dev saves these layers from main, where every branch can
+      # restore them. Other refs only restore: a save from any other ref is
+      # visible to that ref alone, and those 1.4 GB duplicates evict the Rust
+      # caches from the repository's 10 GB quota.
+      - name: Restore tmachine disks
+        id: tmachine-disks
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           # Only the setup layers, which depend on the environment alone. The
           # install layers under disks/install hold this commit's build (and
@@ -228,6 +233,15 @@ jobs:
             --installer "${INSTALLER}" \
             "${selection[@]}" \
             --results artifacts/test-results
+
+      - name: Save tmachine disks
+        if: >-
+          success() && github.ref == 'refs/heads/main'
+          && steps.tmachine-disks.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/tmachine/disks/setup/*.qcow2
+          key: ${{ steps.tmachine-disks.outputs.cache-primary-key }}
 
       # The results directory holds the JUnit report (junit.xml), the nextest
       # log, and the guest's diagnostics when the run failed. The log and the

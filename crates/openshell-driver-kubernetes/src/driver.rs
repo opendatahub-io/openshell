@@ -1420,6 +1420,9 @@ impl KubernetesComputeDriver {
             .validate_allowed_pod_labels()
             .map_err(KubernetesDriverError::Precondition)?;
         config
+            .validate_sandbox_node_selector()
+            .map_err(KubernetesDriverError::Precondition)?;
+        config
             .validate_supervisor_topology()
             .map_err(KubernetesDriverError::Precondition)?;
         // Read the bundle once at startup so an unreadable path or a
@@ -2184,12 +2187,6 @@ impl KubernetesComputeDriver {
         Ok(())
     }
 
-    fn validate_driver_config_for_sandbox(
-        sandbox: &Sandbox,
-    ) -> Result<KubernetesSandboxDriverConfig, String> {
-        kubernetes_driver_config_for_spec(sandbox.spec.as_ref())
-    }
-
     /// Gate caller-selected image-pull Secrets before any metadata lookup. The
     /// opt-in is layered on top of `allow_driver_config` (the selection arrives
     /// in driver config, which that flag already gates), and managed workspace
@@ -2467,8 +2464,15 @@ impl KubernetesComputeDriver {
             .resource_admission
             .validate()
             .map_err(tonic::Status::failed_precondition)?;
-        let _ = Self::validate_driver_config_for_sandbox(sandbox)
-            .map_err(tonic::Status::invalid_argument)?;
+        let spec = sandbox.spec.as_ref();
+        let config =
+            kubernetes_driver_config_for_spec(spec).map_err(tonic::Status::invalid_argument)?;
+        effective_node_selector(
+            spec.and_then(|spec| spec.template.as_ref()),
+            &config.pod.node_selector,
+            &self.config.sandbox_node_selector,
+        )
+        .map_err(tonic::Status::invalid_argument)?;
         self.validate_pod_metadata_for_sandbox(sandbox)
             .map_err(tonic::Status::invalid_argument)?;
         match self.config.workspace_mode {
@@ -2545,6 +2549,7 @@ impl KubernetesComputeDriver {
             default_image: &self.config.default_image,
             image_pull_secrets: &self.config.image_pull_secrets,
             default_runtime_class_name: &self.config.default_runtime_class_name,
+            sandbox_node_selector: &self.config.sandbox_node_selector,
             service_account_name: &self.config.service_account_name,
             workspace_default_storage_size: self.config.effective_workspace_default_storage_size(),
             workspace_volume: self.config.workspace_volume,
@@ -2887,6 +2892,7 @@ impl KubernetesComputeDriver {
             workspace_request_ephemeral_storage: self.config.workspace_request_ephemeral_storage,
             workspace_storage_class: &self.config.workspace_storage_class,
             default_runtime_class_name: &self.config.default_runtime_class_name,
+            sandbox_node_selector: &self.config.sandbox_node_selector,
             sandbox_uid: resolved_user_id,
             sandbox_gid: resolved_group_id,
             boundary_port: self.config.sandbox_runtime.boundary_port,
@@ -8965,6 +8971,7 @@ struct SandboxPodParams<'a> {
     workspace_request_ephemeral_storage: bool,
     workspace_storage_class: &'a str,
     default_runtime_class_name: &'a str,
+    sandbox_node_selector: &'a BTreeMap<String, String>,
     /// Resolved sandbox UID for supervisor `runAsUser` and env var.
     sandbox_uid: u32,
     /// Resolved sandbox GID for PVC init container operations.
@@ -8977,6 +8984,7 @@ struct SandboxPodParams<'a> {
 
 impl Default for SandboxPodParams<'_> {
     fn default() -> Self {
+        static EMPTY_NODE_SELECTOR: BTreeMap<String, String> = BTreeMap::new();
         Self {
             default_image: "",
             image_pull_policy: None,
@@ -8992,6 +9000,7 @@ impl Default for SandboxPodParams<'_> {
             workspace_request_ephemeral_storage: false,
             workspace_storage_class: "",
             default_runtime_class_name: "",
+            sandbox_node_selector: &EMPTY_NODE_SELECTOR,
             sandbox_uid: DEFAULT_SANDBOX_UID,
             sandbox_gid: DEFAULT_SANDBOX_UID,
             boundary_port: 5500,
@@ -9092,7 +9101,7 @@ fn sandbox_to_k8s_spec(
                     inject_workspace,
                     &workspace,
                     params,
-                ),
+                )?,
             );
             if !template.agent_socket_path.is_empty() {
                 root.insert(
@@ -9130,7 +9139,7 @@ fn sandbox_to_k8s_spec(
                 inject_workspace,
                 &workspace,
                 params,
-            ),
+            )?,
         );
     }
 
@@ -9161,6 +9170,7 @@ fn sandbox_template_to_k8s(
         &workspace,
         params,
     )
+    .expect("test pod template should render")
 }
 
 #[cfg(test)]
@@ -9184,6 +9194,7 @@ fn sandbox_template_to_k8s_with_gpu_requirements(
         &workspace,
         params,
     )
+    .expect("test pod template should render")
 }
 
 fn sandbox_template_to_k8s_with_validated_config(
@@ -9194,7 +9205,7 @@ fn sandbox_template_to_k8s_with_validated_config(
     inject_workspace: bool,
     workspace: &ResolvedWorkspace,
     params: &SandboxPodParams<'_>,
-) -> serde_json::Value {
+) -> Result<serde_json::Value, String> {
     let mut metadata = serde_json::Map::new();
     let pod_labels = template
         .labels
@@ -9245,7 +9256,11 @@ fn sandbox_template_to_k8s_with_validated_config(
             serde_json::json!(runtime_class),
         );
     }
-    if let Some(node_selector) = platform_config_struct(template, "node_selector") {
+    if let Some(node_selector) = effective_node_selector(
+        Some(template),
+        &driver_config.pod.node_selector,
+        params.sandbox_node_selector,
+    )? {
         spec.insert("nodeSelector".to_string(), node_selector);
     }
     if let Some(tolerations) = platform_config_struct(template, "tolerations") {
@@ -9370,20 +9385,43 @@ fn sandbox_template_to_k8s_with_validated_config(
         );
     }
 
-    result
+    Ok(result)
+}
+
+fn effective_node_selector(
+    template: Option<&SandboxTemplate>,
+    caller: &BTreeMap<String, String>,
+    operator: &BTreeMap<String, String>,
+) -> Result<Option<serde_json::Value>, String> {
+    let mut selector =
+        template.and_then(|template| platform_config_struct(template, "node_selector"));
+    if !caller.is_empty() {
+        merge_string_map(
+            selector.get_or_insert_with(|| serde_json::json!({})),
+            caller,
+        );
+    }
+    if !operator.is_empty() {
+        let selector = selector.get_or_insert_with(|| serde_json::json!({}));
+        for (key, value) in operator {
+            if selector
+                .get(key)
+                .is_some_and(|requested| requested != value.as_str())
+            {
+                return Err(format!(
+                    "pod.node_selector key {key:?} conflicts with the gateway sandbox_node_selector"
+                ));
+            }
+        }
+        merge_string_map(selector, operator);
+    }
+    Ok(selector)
 }
 
 fn apply_pod_driver_config(
     spec: &mut serde_json::Map<String, serde_json::Value>,
     config: &KubernetesPodDriverConfig,
 ) {
-    if !config.node_selector.is_empty() {
-        let node_selector = spec
-            .entry("nodeSelector".to_string())
-            .or_insert_with(|| serde_json::json!({}));
-        merge_string_map(node_selector, &config.node_selector);
-    }
-
     if !config.priority_class_name.is_empty() {
         spec.entry("priorityClassName".to_string())
             .or_insert_with(|| serde_json::json!(config.priority_class_name));
@@ -12291,17 +12329,13 @@ mod tests {
 
     #[tokio::test]
     async fn tracing_create_sandbox_failure_exports_a_kubernetes_operation_span() {
-        use opentelemetry_sdk::trace::{InMemorySpanExporterBuilder, SdkTracerProvider};
         use tracing::instrument::WithSubscriber as _;
         use tracing_subscriber::layer::SubscriberExt as _;
 
         let _tracing_lock = openshell_otel_test_support::tracing_test_lock().await;
-        let exporter = InMemorySpanExporterBuilder::new().build();
-        let provider = SdkTracerProvider::builder()
-            .with_simple_exporter(exporter.clone())
-            .build();
-        let subscriber =
-            tracing_subscriber::registry().with(crate::otel_tracing::TRACING.layer(&provider));
+        let in_memory = openshell_otel_test_support::InMemorySpans::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(crate::otel_tracing::TRACING.layer(in_memory.provider()));
         let driver = KubernetesComputeDriver::new_for_test(KubernetesComputeConfig::default());
 
         driver
@@ -12309,9 +12343,8 @@ mod tests {
             .with_subscriber(subscriber)
             .await
             .expect_err("missing sandbox name should fail");
-        provider.force_flush().unwrap();
 
-        let spans = exporter.get_finished_spans().unwrap();
+        let spans = in_memory.finished();
         let span = spans
             .iter()
             .find(|span| span.name == "kubernetes.provision")
@@ -12320,22 +12353,18 @@ mod tests {
             span.status,
             opentelemetry::trace::Status::Error { .. }
         ));
-        provider.shutdown().unwrap();
+        in_memory.provider().shutdown().unwrap();
     }
 
     #[tokio::test]
     async fn start_sandbox_span_does_not_capture_launch_authentication() {
-        use opentelemetry_sdk::trace::{InMemorySpanExporterBuilder, SdkTracerProvider};
         use tracing::instrument::WithSubscriber as _;
         use tracing_subscriber::layer::SubscriberExt as _;
 
         let _tracing_lock = openshell_otel_test_support::tracing_test_lock().await;
-        let exporter = InMemorySpanExporterBuilder::new().build();
-        let provider = SdkTracerProvider::builder()
-            .with_simple_exporter(exporter.clone())
-            .build();
-        let subscriber =
-            tracing_subscriber::registry().with(crate::otel_tracing::TRACING.layer(&provider));
+        let in_memory = openshell_otel_test_support::InMemorySpans::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(crate::otel_tracing::TRACING.layer(in_memory.provider()));
         let driver = KubernetesComputeDriver::new_for_test(KubernetesComputeConfig::default());
 
         driver
@@ -12348,9 +12377,8 @@ mod tests {
             .with_subscriber(subscriber)
             .await
             .expect_err("invalid generation must fail before contacting Kubernetes");
-        provider.force_flush().unwrap();
 
-        let spans = exporter.get_finished_spans().unwrap();
+        let spans = in_memory.finished();
         let span = spans
             .iter()
             .find(|span| span.name == "kubernetes.start_sandbox")
@@ -12361,21 +12389,17 @@ mod tests {
                 "launch_authentication" | "encoded_authentication"
             )
         }));
-        provider.shutdown().unwrap();
+        in_memory.provider().shutdown().unwrap();
     }
 
     #[tokio::test]
     async fn provisioning_trace_propagates_to_sandbox_annotations_and_cold_supervisors() {
-        use opentelemetry_sdk::trace::{InMemorySpanExporterBuilder, SdkTracerProvider};
         use tracing_subscriber::layer::SubscriberExt as _;
 
         let _tracing_lock = openshell_otel_test_support::tracing_test_lock().await;
-        let exporter = InMemorySpanExporterBuilder::new().build();
-        let provider = SdkTracerProvider::builder()
-            .with_simple_exporter(exporter)
-            .build();
-        let subscriber =
-            tracing_subscriber::registry().with(crate::otel_tracing::TRACING.layer(&provider));
+        let in_memory = openshell_otel_test_support::InMemorySpans::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(crate::otel_tracing::TRACING.layer(in_memory.provider()));
 
         let annotations = tracing::subscriber::with_default(subscriber, || {
             let span = tracing::info_span!("kubernetes.provision");
@@ -12413,7 +12437,7 @@ mod tests {
         assert!(traceparent.starts_with("00-"));
         assert_eq!(traceparent.len(), 55);
 
-        provider.shutdown().unwrap();
+        in_memory.provider().shutdown().unwrap();
     }
 
     fn json_struct(value: serde_json::Value) -> Struct {
@@ -16020,6 +16044,80 @@ mod tests {
         assert!(!env.iter().any(|entry| {
             entry["name"] == openshell_core::sandbox_env::NETWORK_RUNTIME_CAPABILITIES
         }));
+    }
+
+    #[test]
+    fn gateway_node_selector_is_independent_of_runtime_class() {
+        let selector = BTreeMap::from([("example.com/pool".into(), "sandboxes".into())]);
+        let mut params = SandboxPodParams::default();
+        let unconfigured = sandbox_to_k8s_spec(None, &params).unwrap();
+        assert!(
+            unconfigured["spec"]["podTemplate"]["spec"]
+                .get("nodeSelector")
+                .is_none()
+        );
+
+        params.sandbox_node_selector = &selector;
+        let rendered = sandbox_to_k8s_spec(None, &params).unwrap();
+        let pod = &rendered["spec"]["podTemplate"]["spec"];
+        assert_eq!(
+            pod["nodeSelector"],
+            serde_json::json!({"example.com/pool": "sandboxes"})
+        );
+        assert!(pod.get("runtimeClassName").is_none());
+
+        params.default_runtime_class_name = "default-class";
+        let with_default = sandbox_to_k8s_spec(None, &params).unwrap();
+        let with_default = &with_default["spec"]["podTemplate"]["spec"];
+        assert_eq!(with_default["runtimeClassName"], "default-class");
+        assert_eq!(with_default["nodeSelector"], pod["nodeSelector"]);
+
+        let spec = SandboxSpec {
+            template: Some(SandboxTemplate {
+                driver_config: Some(json_struct(serde_json::json!({
+                    "pod": {
+                        "node_selector": {"example.com/pool": "sandboxes", "zone": "local"},
+                        "runtime_class_name": "caller-class"
+                    }
+                }))),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let rendered = sandbox_to_k8s_spec(Some(&spec), &params).unwrap();
+        let pod = &rendered["spec"]["podTemplate"]["spec"];
+        assert_eq!(pod["runtimeClassName"], "caller-class");
+        assert_eq!(
+            pod["nodeSelector"],
+            serde_json::json!({"example.com/pool": "sandboxes", "zone": "local"})
+        );
+    }
+
+    #[tokio::test]
+    async fn conflicting_caller_node_selector_is_rejected_before_create() {
+        let driver = KubernetesComputeDriver::new_for_test(KubernetesComputeConfig {
+            allow_driver_config: true,
+            sandbox_node_selector: BTreeMap::from([("pool".into(), "sandboxes".into())]),
+            ..Default::default()
+        });
+        let sandbox = Sandbox {
+            spec: Some(SandboxSpec {
+                template: Some(SandboxTemplate {
+                    driver_config: Some(json_struct(
+                        serde_json::json!({"pod": {"node_selector": {"pool": "general"}}}),
+                    )),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let status = driver.validate_sandbox_create(&sandbox).await.unwrap_err();
+        assert_eq!(status.code(), tonic::Code::InvalidArgument);
+        assert!(status.message().contains("key \"pool\" conflicts"));
+        assert!(
+            sandbox_to_k8s_spec(sandbox.spec.as_ref(), &driver.admission_pod_params()).is_err()
+        );
     }
 
     #[test]

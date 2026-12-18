@@ -60,14 +60,10 @@ impl SshAdmissionError {
         let Self::Rpc(status) = self else {
             return false;
         };
-        match status.code() {
-            tonic::Code::Unavailable | tonic::Code::DeadlineExceeded => true,
-            tonic::Code::Unknown | tonic::Code::Internal | tonic::Code::Cancelled => {
-                std::error::Error::source(status)
-                    .is_some_and(crate::transport_errors::is_expected_transport_close_error)
-            }
-            _ => false,
-        }
+        matches!(
+            status.code(),
+            tonic::Code::Unavailable | tonic::Code::DeadlineExceeded
+        ) || crate::transport_errors::is_transport_loss_status(status)
     }
 }
 
@@ -443,11 +439,14 @@ mod tests {
     use crate::test_environment::{Environment, fixture_dir};
 
     #[test]
-    fn transport_loss_requires_a_local_cause_for_ambiguous_statuses() {
+    fn retries_only_transport_loss_for_ambiguous_statuses() {
         let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
         let local = tonic::Status::from_error(Box::new(reset));
         assert_eq!(local.code(), tonic::Code::Unknown);
         assert!(SshAdmissionError::Rpc(local).is_retryable());
+        // tonic's own status for a relay that ended without trailers after admission.
+        let truncated = tonic::Status::unknown("protocol error: missing grpc-status trailer");
+        assert!(SshAdmissionError::Rpc(truncated).is_retryable());
         for code in [
             tonic::Code::Unknown,
             tonic::Code::Internal,

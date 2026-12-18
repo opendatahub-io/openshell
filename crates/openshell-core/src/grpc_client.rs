@@ -27,14 +27,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::endpoint_status::{EndpointResult, EndpointStatusSnapshot};
 use crate::proto::{
     DenialSummary, EndpointObservation as ProtoEndpointObservation,
-    EndpointResult as ProtoEndpointResult, ExchangeProviderSubjectTokenRequest,
-    GetDraftPolicyRequest, GetSandboxConfigRequest, GetSandboxProviderEnvironmentRequest,
+    EndpointResult as ProtoEndpointResult, GetDraftPolicyRequest, GetSandboxConfigRequest,
     GetSandboxProviderEnvironmentResponse, IssueSandboxTokenRequest, NetworkActivitySummary,
     PolicyChunk, PolicySource, PolicyStatus, RefreshSandboxTokenRequest,
     ReportEndpointStatusRequest, ReportPolicyStatusRequest, SandboxPolicy as ProtoSandboxPolicy,
     SubmitPolicyAnalysisRequest, SubmitPolicyAnalysisResponse, UpdateConfigRequest,
     open_shell_client::OpenShellClient,
 };
+#[cfg(feature = "otel")]
+use crate::proto::{ExchangeProviderSubjectTokenRequest, GetSandboxProviderEnvironmentRequest};
 use crate::sandbox_env;
 use crate::time::{duration_to_std, timestamp_to_millis};
 use crate::token_grant_failure::{TokenGrantFailure, TokenGrantFailureKind, TokenGrantStage};
@@ -456,34 +457,6 @@ async fn build_plain_channel(endpoint: &str) -> Result<Channel> {
         .await
         .into_diagnostic()
         .wrap_err("failed to connect to OpenShell server")
-}
-
-/// Marks the current client span failed unless the call finishes successfully.
-struct ClientSpanStatus {
-    span: tracing::Span,
-    finished: bool,
-}
-
-impl ClientSpanStatus {
-    fn current() -> Self {
-        Self {
-            span: tracing::Span::current(),
-            finished: false,
-        }
-    }
-
-    fn finish<T, E>(mut self, result: std::result::Result<T, E>) -> std::result::Result<T, E> {
-        self.finished = result.is_ok();
-        result
-    }
-}
-
-impl Drop for ClientSpanStatus {
-    fn drop(&mut self) {
-        if !self.finished {
-            self.span.record("otel.status_code", "ERROR");
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1367,6 +1340,7 @@ pub async fn fetch_policy(
 /// this snapshot instead of re-fetching metadata after policy construction.
 /// The snapshot also carries the external middleware registrations required
 /// by the policy.
+#[cfg(feature = "otel")]
 #[tracing::instrument(
     name = "supervisor.gateway.fetch_settings_snapshot",
     skip_all,
@@ -1376,7 +1350,7 @@ pub async fn fetch_settings_snapshot(
     gateway: &GatewayEndpoint,
     sandbox_name: &str,
 ) -> Result<SettingsPollResult> {
-    let status = ClientSpanStatus::current();
+    let status = openshell_otel::ErrorStatusGuard::current();
     debug!(endpoint = %gateway.url(), sandbox_name = %sandbox_name, "Connecting to fetch OpenShell settings snapshot");
     let mut client = connect(gateway).await?;
     status.finish(
@@ -1502,6 +1476,7 @@ pub async fn sync_policy(
 }
 
 /// Sync an enriched policy and return the authoritative revision snapshot.
+#[cfg(feature = "otel")]
 #[tracing::instrument(
     name = "supervisor.gateway.sync_policy_and_fetch_snapshot",
     skip_all,
@@ -1513,7 +1488,7 @@ pub async fn sync_policy_and_fetch_snapshot(
     policy: &ProtoSandboxPolicy,
     workspace: &str,
 ) -> Result<SettingsPollResult> {
-    let status = ClientSpanStatus::current();
+    let status = openshell_otel::ErrorStatusGuard::current();
     let mut client = connect(gateway).await?;
     sync_policy_with_client(&mut client, sandbox, policy, workspace).await?;
     status.finish(
@@ -1529,6 +1504,7 @@ pub async fn sync_policy_and_fetch_snapshot(
 
 /// Report an exact runtime configuration generation. Pending registration uses
 /// the snapshot's instance fence; retain that snapshot across registration retries.
+#[cfg(feature = "otel")]
 #[tracing::instrument(
     name = "supervisor.gateway.report_sandbox_configuration",
     skip_all,
@@ -1542,7 +1518,7 @@ pub async fn report_sandbox_configuration(
     state: crate::proto::ConfigurationAdmissionState,
     error: &str,
 ) -> Result<()> {
-    let status = ClientSpanStatus::current();
+    let status = openshell_otel::ErrorStatusGuard::current();
     let mut client = connect(gateway).await?;
     client
         .report_sandbox_configuration(crate::proto::ReportSandboxConfigurationRequest {
@@ -1572,6 +1548,7 @@ pub async fn report_sandbox_configuration(
 /// Returns the credential snapshot and its exact readiness identity. An empty
 /// environment represents a sandbox without provider credentials. Transport
 /// failure returns an error so callers can revoke credentials and retry.
+#[cfg(feature = "otel")]
 pub async fn fetch_provider_environment(
     gateway: &GatewayEndpoint,
     sandbox_id: &str,
@@ -1584,6 +1561,7 @@ pub async fn fetch_provider_environment(
 /// Ordinary credentials remain compatible with gateways predating stable delivery.
 /// Callers retain the requirement across refresh failures until an acknowledged
 /// snapshot removes the last external stable credential.
+#[cfg(feature = "otel")]
 #[tracing::instrument(
     name = "supervisor.gateway.fetch_provider_environment",
     skip_all,
@@ -1594,7 +1572,7 @@ pub async fn fetch_provider_environment_with_stable_placeholders(
     sandbox_id: &str,
     requires_stable_placeholders: bool,
 ) -> Result<ProviderEnvironmentResult> {
-    let status = ClientSpanStatus::current();
+    let status = openshell_otel::ErrorStatusGuard::current();
     debug!(endpoint = %gateway.url(), sandbox_id = %sandbox_id, "Fetching provider environment");
 
     let mut client = connect(gateway).await?;
@@ -1815,6 +1793,7 @@ mod provider_environment_tests {
 /// grant classification. Plaintext responses remain safe unknown failures.
 /// A `request_id` travels as `x-request-id` metadata, which the gateway keeps
 /// on its request span and failure log line.
+#[cfg(feature = "otel")]
 #[tracing::instrument(
     name = "supervisor.gateway.exchange_provider_subject_token",
     skip_all,
@@ -1828,7 +1807,7 @@ pub async fn exchange_provider_subject_token(
     supervisor_jwt_svid: &str,
     request_id: Option<&str>,
 ) -> std::result::Result<ProviderSubjectTokenExchangeResult, TokenGrantFailure> {
-    let status = ClientSpanStatus::current();
+    let status = openshell_otel::ErrorStatusGuard::current();
     let endpoint = token_grant_gateway_endpoint(gateway.url())?;
     if sandbox_id.is_empty() || provider.is_empty() || credential_key.is_empty() {
         return Err(gateway_grant_failure(TokenGrantFailureKind::Configuration));
@@ -1967,6 +1946,7 @@ impl SandboxProviderTokenClient {
 /// Attach the exchange's request ID as `x-request-id` gRPC metadata.
 ///
 /// A value that is not valid metadata is omitted, never rewritten.
+#[cfg(feature = "otel")]
 fn provider_subject_token_exchange_request(
     body: ExchangeProviderSubjectTokenRequest,
     request_id: Option<&str>,
@@ -2059,6 +2039,7 @@ mod token_grant_exchange_tests {
         );
     }
 
+    #[cfg(feature = "otel")]
     #[test]
     fn exchange_request_carries_only_a_valid_request_id() {
         let request_id = "5c4b3a29-1807-4f6e-8d5c-4b3a29180716";

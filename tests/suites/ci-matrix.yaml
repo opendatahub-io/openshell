@@ -89,6 +89,7 @@ suites:
   features/gpu:                       { family: features, package: gpu, test_timeout: 1200 }
   features/host-gateway:              { family: features, package: host-gateway }
   features/keycloak-provider-refresh: { family: features, package: keycloak-provider-refresh }
+  features/mcp-conformance:           { family: features, package: mcp-conformance, test_timeout: 600 }
   features/middleware-http-hooks:     { family: features, package: middleware-http-hooks }
   features/oci-image:                 { family: features, package: oci-image }
   features/ocsf:                      { family: features, package: ocsf }
@@ -102,7 +103,7 @@ suites:
   features/resource-limits:           { family: features, package: resource-limits }
   features/routable-host-ip:          { family: features, package: routable-host-ip }
   features/service-exposure:          { family: features, package: service-exposure }
-  features/service-router-envoy:      { family: features, package: service-router-envoy, test_threads: 1, test_timeout: 300 }
+  features/service-router-envoy:      { family: features, package: service-router-envoy, test_threads: 1, test_timeout: 420 }
   features/transparent-tcp:           { family: features, package: transparent-tcp }
 
 rows:
@@ -145,9 +146,9 @@ rows:
   - { suite: drivers/kubernetes/trace-export,    environment: ubuntu-k3s,                                  installer: k3s-otlp }
   - { suite: drivers/kubernetes/shared-supervisor, environment: ubuntu-k3s,                                installer: k3s-shared-supervisor }
   - { suite: destructive/kubernetes-shared-supervisor, environment: ubuntu-k3s,                            installer: k3s-shared-supervisor-ha }
-  # The k3s-shared-supervisor-node, k3s-spire-node-local, k3s-warm-pool and
+  # The k3s-shared-supervisor-node, k3s-spire-node-local and
   # k3s-warm-pool-shared-supervisor rows run no tests until #6249 (several
-  # nodes), #6324 and #6502 are fixed, because unsupported.yaml skips their
+  # nodes) and #6502 are fixed, because unsupported.yaml skips their
   # tests. They stay so each installer still has to come up, and fixing an
   # issue only means dropping its skips.
   - { suite: destructive/kubernetes-shared-supervisor-node, environment: ubuntu-k3s,                       installer: k3s-shared-supervisor-node }
@@ -163,3 +164,4 @@ rows:
   - { suite: drivers/kubernetes/workspace-operator, environment: ubuntu-k3s,                               installer: k3s-workspace-operator }
   - { suite: conformance,                        environment: ubuntu-k3s-ipv6,                             installer: k3s-ha }
   - { suite: features/policy-dns-ipv6,           environment: ubuntu-k3s-ipv6,                             installer: k3s-ha }
+  - { suite: features/mcp-conformance,           environment: ubuntu-k3s-mcp-conformance,                  installer: k3s }

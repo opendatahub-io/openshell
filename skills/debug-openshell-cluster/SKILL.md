@@ -654,6 +654,13 @@ named PriorityClass exists (`kubectl get priorityclass`), and check that topolog
 spread selectors match the gateway pod labels and that eligible nodes have the
 required topology labels. These values apply only to gateway pods.
 
+For sandbox workload placement, check `sandbox_node_selector` under
+`gatewayConfig."openshell.drivers.kubernetes"` and inspect the workload Pod's
+`spec.nodeSelector` and scheduling events. The selected RuntimeClass can add
+requirements or reject conflicting selector values. With
+`supervisor_topology = "node"`, verify that the supervisor DaemonSet covers the
+selected nodes. Sandbox stop/start retains the stored selector.
+
 #### Additional destination CA ConfigMap
 
 When `supervisor.network.additionalCaConfigMapName` is set, Helm must mount the

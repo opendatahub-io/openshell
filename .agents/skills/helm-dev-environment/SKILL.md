@@ -318,7 +318,12 @@ and discovery withholds endpoints whose port differs from the current gateway.
 Exercise three sandboxes with distinct service responses through the proxy;
 withdraw one service and verify the other sandboxes remain reachable. The
 `features/service-router-envoy` suite runs against both the shared and dedicated
-tmachine installers. Managed/operator workspace namespaces need their own
+tmachine installers. Both install the pinned Envoy Gateway fixture with an
+internal ClusterIP data plane. The suite checks direct-router traffic and the
+chart-created Gateway/TLSRoute path using the same routing and withdrawal
+assertions. A local run needs the fixture's `eg` GatewayClass, chart-owned
+`<release>-apps` Gateway and `<release>-proxy` TLSRoute, and access to cluster IPs.
+Managed/operator workspace namespaces need their own
 NetworkPolicies allowing proxy ingress on the application port.
 
 ### 2. Deploy OpenShell

@@ -14761,26 +14761,27 @@ mod tests {
             "sandbox.id",
             "sb-trace",
         );
-        test_exporter::assert_has_parent(&driver_span);
+        openshell_otel_test_support::assert_has_parent(&driver_span);
         assert_eq!(
-            test_exporter::attribute(&driver_span, "driver.name").as_deref(),
+            openshell_otel_test_support::span_attribute(&driver_span, "driver.name").as_deref(),
             Some("test-driver"),
             "the span names which driver was called"
         );
         assert_eq!(
-            test_exporter::attribute(&driver_span, "sandbox.id").as_deref(),
+            openshell_otel_test_support::span_attribute(&driver_span, "sandbox.id").as_deref(),
             Some("sb-trace"),
         );
         assert_eq!(
-            test_exporter::attribute(&driver_span, "rpc.method").as_deref(),
+            openshell_otel_test_support::span_attribute(&driver_span, "rpc.method").as_deref(),
             Some("openshell.compute.v1.ComputeDriver/CreateSandbox"),
         );
         assert!(
-            test_exporter::attribute(&driver_span, "rpc.service").is_none(),
+            openshell_otel_test_support::span_attribute(&driver_span, "rpc.service").is_none(),
             "the current RPC semantic conventions integrate the service into rpc.method"
         );
         assert_eq!(
-            test_exporter::attribute(&driver_span, "rpc.response.status_code").as_deref(),
+            openshell_otel_test_support::span_attribute(&driver_span, "rpc.response.status_code")
+                .as_deref(),
             Some("OK"),
         );
         assert_eq!(
@@ -14825,7 +14826,8 @@ mod tests {
             .expect("watch client span should finish with the stream");
         assert_eq!(span.span_kind, opentelemetry::trace::SpanKind::Client);
         assert_eq!(
-            test_exporter::attribute(span, "rpc.response.status_code").as_deref(),
+            openshell_otel_test_support::span_attribute(span, "rpc.response.status_code")
+                .as_deref(),
             Some("OK"),
         );
     }
@@ -14978,7 +14980,8 @@ mod tests {
             driver_span.status
         );
         assert_eq!(
-            test_exporter::attribute(&driver_span, "rpc.response.status_code").as_deref(),
+            openshell_otel_test_support::span_attribute(&driver_span, "rpc.response.status_code")
+                .as_deref(),
             Some("UNAVAILABLE"),
             "the gRPC code names the cause without reading the message"
         );
@@ -19822,9 +19825,9 @@ mod tests {
         let root = traced.wait_for_span("driver_watch.sandbox_deleted").await;
         let spans = traced.finished_spans();
 
-        test_exporter::assert_is_root(&root);
+        openshell_otel_test_support::assert_is_root(&root);
         assert_eq!(
-            test_exporter::attribute(&root, "sandbox.id").as_deref(),
+            openshell_otel_test_support::span_attribute(&root, "sandbox.id").as_deref(),
             Some("sb-1"),
             "the span names which sandbox the driver reported on"
         );
@@ -19836,7 +19839,7 @@ mod tests {
                     && span.span_context.trace_id() == root.span_context.trace_id()
             })
             .expect("the event records its store operation");
-        test_exporter::assert_has_parent(store_span);
+        openshell_otel_test_support::assert_has_parent(store_span);
     }
 
     /// The reconciler runs on a timer with no inbound request, so without a
@@ -19876,7 +19879,7 @@ mod tests {
                 })
             })
             .expect("the sweep records its driver and store operations");
-        test_exporter::assert_is_root(root);
+        openshell_otel_test_support::assert_is_root(root);
 
         let driver_span = spans
             .iter()
@@ -19885,7 +19888,7 @@ mod tests {
                     && span.span_context.trace_id() == root.span_context.trace_id()
             })
             .expect("the sweep records its driver call");
-        test_exporter::assert_has_parent(driver_span);
+        openshell_otel_test_support::assert_has_parent(driver_span);
         let store_span = spans
             .iter()
             .find(|span| {
@@ -19893,7 +19896,7 @@ mod tests {
                     && span.span_context.trace_id() == root.span_context.trace_id()
             })
             .expect("the sweep records its store operation");
-        test_exporter::assert_has_parent(store_span);
+        openshell_otel_test_support::assert_has_parent(store_span);
     }
 
     #[tokio::test]
@@ -20794,7 +20797,7 @@ mod tests {
         .unwrap();
 
         let initialization = traced.span_with("driver.initialize", "driver.name", "test-driver");
-        test_exporter::assert_is_root(&initialization);
+        openshell_otel_test_support::assert_is_root(&initialization);
     }
 
     #[tokio::test]

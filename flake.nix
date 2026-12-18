@@ -74,8 +74,16 @@
           zstd
           buf
         ];
+        # rust-overlay's macOS cargo wrapper exports DYLD_LIBRARY_PATH, which
+        # makes dyld skip launch closures for every process Cargo starts
+        # (~25 ms each, more than doubling the workspace tests' CPU time). The
+        # unwrapped binary links the system libcurl, as rustup's cargo does.
+        # Listed before rustToolchain so it wins on PATH.
+        devShellRust =
+          pkgs.lib.optional pkgs.stdenv.hostPlatform.isDarwin rustToolchain.availableComponents.cargo
+          ++ [ rustToolchain ];
         commonDevShell = {
-          packages = [ rustToolchain ] ++ commonDevShellPackages;
+          packages = devShellRust ++ commonDevShellPackages;
           env = pkgs.lib.foldl' (env: toolchain: env // toolchain.env) { } (builtins.attrValues toolchains);
         };
         treefmtEval = treefmt-nix.lib.evalModule pkgs {
@@ -202,8 +210,7 @@
           # this shell links differently, and Cargo's fingerprints would
           # otherwise make each shell rebuild the other's dependencies.
           crypto = pkgs.mkShell {
-            packages = [
-              rustToolchain
+            packages = devShellRust ++ [
               pkgs.cmakeMinimal
               pkgs.pkg-config
               pkgs.uv
