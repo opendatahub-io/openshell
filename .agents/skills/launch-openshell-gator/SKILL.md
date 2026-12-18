@@ -248,9 +248,9 @@ refuses PRs changing `.github/`, which need manual inspection and approval.
 Do not reuse an old launch assignment's `/ok to test` authorization as permission
 to approve workflow runs. Request explicit workflow-approval authorization.
 
-When a new payload is published, replace still-active older watchers after checking
-their current state. Baked skills cannot update in place. Keep private-advisory
-watchers scoped to their private repository and review-only authorization.
+To adopt a newly published payload, restart the watcher when the operator
+requests it. Baked skills cannot update in place. Keep private-advisory watchers
+scoped to their private repository and review-only authorization.
 
 ### Run As The GitHub App
 
@@ -407,7 +407,7 @@ If `sandbox get` is not supported by the local CLI shape, use `openshell sandbox
 | `status=waiting` | Normal watch wait. | Leave sandbox running. |
 | `status=blocked` | Human/process blocker. | Read reason; decide whether a human action is needed. |
 | `status=transient_failure` | Retryable infrastructure/auth/transport issue. | Let supervisor retry unless repeated failures hit the configured cap. |
-| `status=terminal_failure` | Unrecoverable or stale immutable payload. | Inspect the reason; rebuild/relaunch for `stale_gator_payload`. |
+| `status=terminal_failure` | Unrecoverable runtime failure. | Inspect the reason before rebuilding or relaunching. |
 | `status=complete` | Target closed, merged, or one-shot complete. | Delete sandbox if no longer needed. |
 
 Prefer the state snapshot over scraping transient `/tmp` cycle output. Use the
@@ -431,9 +431,10 @@ Restart when the payload must change, the sandbox is wedged without a sentinel, 
 Increment `payload_version` in `.agents/agents/gator/agent.yaml` whenever a
 merged change alters the Gator prompt, gate skill, reviewer contract, write
 guard, ledger, thread resolver, or bundled validator. Existing immutable
-watchers cannot replace their own payload. New-version watchers detect later
-published versions and stop with `stale_gator_payload`; relaunch every
-still-active older watcher after the version bump is published.
+watchers cannot replace their own payload, but continue monitoring when newer
+versions are published. Relaunch a watcher when the operator wants it to adopt
+the newer payload; publication alone does not require a restart. Watchers
+launched before this behavior changed may still exit on version drift.
 
 Before deleting, check that the sandbox is truly stale or that the operator asked for a restart. If a bounded review cycle is actively running and still producing useful output, prefer leaving it alone.
 
@@ -490,7 +491,11 @@ Gator may recover by using supported `gh pr view` fields plus REST calls. If it 
 
 ### Same-SHA Duplicate Guard Blocks A Needed Comment
 
-The wrapper blocks duplicate same-head dispositions from the active GitHub identity. A relaunch with the same identity should not post again for the same SHA unless one of these applies:
+The wrapper blocks duplicate same-head code-review dispositions from the active
+GitHub identity. Material changes to outstanding actions use the gate's
+`Gator Status Update` snapshot format on the same SHA; unchanged snapshots stay
+silent. These updates neither rerun review nor reset budgets. For another
+code-review disposition on the same SHA, one of these must apply:
 
 - Maintainer explicitly requests a same-SHA public response.
 - The PR is merged or closed and needs terminal cleanup.
