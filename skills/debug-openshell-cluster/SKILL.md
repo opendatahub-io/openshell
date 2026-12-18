@@ -595,6 +595,15 @@ set an explicit gateway class or disable the check. Set
 PVCs. Check `server.workspaceStorageClass` separately when the cluster has no
 default class.
 
+If `openshell sandbox get <name>` shows `Ready=False` with reason
+`WorkspaceInitFailed`, check the condition message for the failing path or exit
+code. For permission errors, verify that group 0 can read the image's files
+under `/sandbox` and read and traverse every directory, including `/sandbox`
+itself. If admission rejects the Pod before initialization, check namespace
+events. Admission policy must allow `runAsGroup: 0` for `workspace-init` only.
+Keep the agent's configured sandbox group. See
+[Sandbox User Identity](https://docs.nvidia.com/openshell/latest/how-it-works/sandboxes/runtimes#sandbox-user-identity).
+
 If Kubernetes rejects `app.kubernetes.io/version` on a resource or certgen hook,
 inspect the rendered label and chart app version. Charts normalize SemVer build
 metadata for labels (`0.1.9+build.1` becomes `0.1.9_build.1`) without changing

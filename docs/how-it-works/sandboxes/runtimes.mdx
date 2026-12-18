@@ -447,4 +447,10 @@ On Docker and Podman, the image's `WORKDIR` becomes the workspace. Images with n
 
 The default `/sandbox` workspace, which is also the sandbox user's `HOME`, belongs to the sandbox user, and other users cannot write to it. Docker, Podman, and Kubernetes create it with mode `0700`. MicroVM gives the image's `/sandbox` to the sandbox user and keeps the image's mode, so an image for MicroVM must not make `/sandbox` group- or world-writable. On Kubernetes, new sandboxes store the `seed-private-workspace` init command, which earlier `openshell-sandbox` binaries do not recognize; delete and recreate those sandboxes after rolling back to an earlier release.
 
+On Kubernetes, `workspace-init` copies the image's `/sandbox` into a new workspace on first use. If the image has no `/sandbox`, the workspace starts empty. Restarting with the same workspace preserves your changes.
+
+For new sandboxes, the copy runs as the sandbox UID with group 0. Restarting an existing sandbox keeps its stored init group. To use group 0 with an older template, back up your workspace and recreate the sandbox. For OpenShift images, give group 0 read access to files and read and execute access to directories under `/sandbox`, including `/sandbox` itself. The agent runs with its configured sandbox group, not group 0.
+
+Finish upgrading all gateway replicas before creating or restarting sandboxes with group 0 initialization. An older gateway can restart a sandbox with a binary that leaves newly copied files in group 0 instead of the sandbox group. Cluster admission policy must allow group 0 for `workspace-init`.
+
 Custom Docker and Podman workspaces use the workload container's writable layer, not a managed named volume. Files survive stop/start of the same container, but removing or replacing that container removes its workspace changes. Export files you need to retain before deleting the sandbox.

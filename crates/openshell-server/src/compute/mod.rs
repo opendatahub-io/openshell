@@ -6225,6 +6225,15 @@ impl ComputeRuntime {
                 SandboxPhase::try_from(sandbox.phase()).unwrap_or(SandboxPhase::Unknown)
             });
 
+        let workspace_failure = driver_snapshot_reports_workspace_failure(incoming);
+        if workspace_failure
+            && !matches!(
+                existing_phase,
+                SandboxPhase::Starting | SandboxPhase::Provisioning | SandboxPhase::Ready
+            )
+        {
+            return Ok(());
+        }
         if !revalidate && !snapshot_needs_live_check(existing_phase, incoming) {
             // Boxed so this update's future stays small for its callers.
             return Box::pin(self.apply_sandbox_update_locked(incoming, existing)).await;
@@ -6235,7 +6244,7 @@ impl ComputeRuntime {
         // lock, wait for that lifecycle operation, and then reread both the
         // driver and store before applying an authoritative observation. A
         // first-attempt ambiguous snapshot waits on the per-sandbox gate as
-        // before. A retry only tries the gate without blocking: the sequential
+        // before, except for init failures. These and retries never wait: the sequential
         // watch loop must never stall behind a lifecycle operation that holds
         // the gate across a slow driver RPC, so a busy gate defers the stale
         // retry to reconciliation instead.
@@ -6244,11 +6253,11 @@ impl ComputeRuntime {
             |sandbox| sandbox.object_name().to_string(),
         );
         drop(guard);
-        let _lifecycle_guard = if revalidate {
+        let _lifecycle_guard = if revalidate || workspace_failure {
             let Some(guard) = self.lifecycle_gates.try_lock_for(&incoming.id) else {
                 warn!(
                     sandbox_id = %incoming.id,
-                    "Sandbox update retry deferred to reconciliation: lifecycle gate is busy"
+                    "Sandbox update deferred to reconciliation: lifecycle gate is busy"
                 );
                 return Ok(());
             };
@@ -6258,16 +6267,19 @@ impl ComputeRuntime {
         };
         let observed = self.get_driver_sandbox(&incoming.id, &existing_name).await;
         let _guard = self.lock_sandbox_local(&incoming.id).await;
+        let previous_version = existing.as_ref().map(|record| record.resource_version);
         existing = self
             .store
             .get(Sandbox::object_type(), &incoming.id)
             .await
             .map_err(|e| SandboxUpdateError::Other(e.to_string()))?;
-        let current_phase = existing
+        let current_sandbox = existing
             .as_ref()
             .map(decode_sandbox_record)
             .transpose()
-            .map_err(SandboxUpdateError::Other)?
+            .map_err(SandboxUpdateError::Other)?;
+        let current_phase = current_sandbox
+            .as_ref()
             .map_or(SandboxPhase::Unknown, |sandbox| {
                 SandboxPhase::try_from(sandbox.phase()).unwrap_or(SandboxPhase::Unknown)
             });
@@ -6296,6 +6308,19 @@ impl ComputeRuntime {
             Ok(Some(_) | None) | Err(_) => incoming,
         };
 
+        // An init failure has no agent termination timestamp. Another replica
+        // may have replaced the runtime while the driver read was in flight.
+        // A remote start can also own the previous pod before replacing it.
+        if (workspace_failure || driver_snapshot_reports_workspace_failure(incoming))
+            && (existing_phase != current_phase
+                || previous_version != existing.as_ref().map(|record| record.resource_version)
+                || (current_phase == SandboxPhase::Starting
+                    && current_sandbox
+                        .as_ref()
+                        .is_some_and(provisioning_deadline::driver_operation_pending)))
+        {
+            return Ok(());
+        }
         Box::pin(self.apply_sandbox_update_locked(incoming, existing)).await
     }
 
@@ -8647,6 +8672,12 @@ fn apply_driver_snapshot(
     let old_phase = SandboxPhase::try_from(sandbox.phase()).unwrap_or(SandboxPhase::Unknown);
     let sandbox_name = &incoming.name;
 
+    if matches!(old_phase, SandboxPhase::Stopping | SandboxPhase::Stopped)
+        && driver_snapshot_reports_workspace_failure(incoming)
+    {
+        return;
+    }
+
     // Infrastructure errors and successful main-process completions are
     // sticky until an explicit lifecycle operation changes desired state. A
     // late signal-exit snapshot must also not overwrite the terminal reason
@@ -9112,12 +9143,24 @@ pub fn apply_configuration_readiness(sandbox: &mut Sandbox) {
     provisioning_deadline::reconcile_readiness(sandbox, openshell_core::time::now_ms());
 }
 
+fn driver_snapshot_reports_workspace_failure(incoming: &DriverSandbox) -> bool {
+    incoming.status.as_ref().is_some_and(|status| {
+        status.conditions.iter().any(|condition| {
+            condition.reason == "WorkspaceInitFailed"
+                && condition.status.eq_ignore_ascii_case("false")
+        })
+    })
+}
+
 /// Whether `incoming` may describe a previous runtime generation, and must be
 /// checked against the live driver before it is applied over a sandbox in
 /// `phase`. A snapshot that cannot be checked is dropped, so an out-of-band
 /// stop of a Ready or Provisioning sandbox is applied only once the live
 /// driver confirms it.
 fn snapshot_needs_live_check(phase: SandboxPhase, incoming: &DriverSandbox) -> bool {
+    if driver_snapshot_reports_workspace_failure(incoming) {
+        return true;
+    }
     match phase {
         // Any snapshot can already be queued when StartSandbox moves the
         // durable phase to Starting. An old-generation Ready event followed by
@@ -16244,6 +16287,153 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workspace_failure_cannot_override_concurrent_replacement() {
+        for (versioned, stop) in [(false, false), (true, false), (true, true)] {
+            let driver = ControlledDriver::new();
+            let mut failed = ready_driver_sandbox("sb-seed", "sandbox-seed");
+            failed.status = Some(make_driver_status(make_driver_condition(
+                "WorkspaceInitFailed",
+                "seed failed",
+            )));
+            let mut live = failed.clone();
+            if stop {
+                let mut status =
+                    make_driver_status(make_driver_condition("DependenciesNotReady", "starting"));
+                status.conditions.push(DriverCondition {
+                    r#type: "Bootstrapping".into(),
+                    status: "True".into(),
+                    reason: "GenerationStarting".into(),
+                    message: "starting".into(),
+                    transition_time: None,
+                });
+                live.status = Some(status);
+            }
+            driver.set_get_outcome(ControlledGetOutcome::Sandbox(Box::new(live)));
+            driver.block_get();
+            let runtime = test_runtime(driver.clone()).await;
+            let phase = if versioned {
+                SandboxPhase::Ready
+            } else {
+                SandboxPhase::Provisioning
+            };
+            let initial = sandbox_record("sb-seed", "sandbox-seed", phase);
+            runtime.store.put_message(&initial).await.unwrap();
+            let watcher = runtime.clone();
+            let task = tokio::spawn(async move { watcher.apply_sandbox_update(failed).await });
+            tokio::time::timeout(Duration::from_secs(2), driver.get_started.notified())
+                .await
+                .unwrap();
+            if versioned {
+                let current = runtime
+                    .store
+                    .get_message::<Sandbox>("sb-seed")
+                    .await
+                    .unwrap()
+                    .unwrap();
+                runtime
+                    .store
+                    .update_message_cas::<Sandbox, _>(
+                        "sb-seed",
+                        sandbox_resource_version(&current),
+                        |replacement| {
+                            if stop {
+                                replacement.status.as_mut().unwrap().phase =
+                                    SandboxPhase::Stopped as i32;
+                            } else {
+                                set_compute_runtime_binding(replacement, "replacement");
+                            }
+                        },
+                    )
+                    .await
+                    .unwrap();
+            } else {
+                let replacement = sandbox_record("sb-seed", "sandbox-seed", SandboxPhase::Ready);
+                runtime.store.put_message(&replacement).await.unwrap();
+            }
+            driver.release_get();
+            task.await.unwrap().unwrap();
+            let stored = runtime
+                .store
+                .get_message::<Sandbox>("sb-seed")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                stored.phase(),
+                if stop {
+                    SandboxPhase::Stopped
+                } else {
+                    SandboxPhase::Ready
+                } as i32,
+                "versioned={versioned}, stop={stop}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_failure_reports_failed_start_but_preserves_explicit_stop() {
+        for (phase, expected) in [
+            (SandboxPhase::Provisioning, SandboxPhase::Error),
+            (SandboxPhase::Starting, SandboxPhase::Starting),
+            (SandboxPhase::Stopping, SandboxPhase::Stopping),
+            (SandboxPhase::Stopped, SandboxPhase::Stopped),
+        ] {
+            let driver = ControlledDriver::new();
+            let mut failed = ready_driver_sandbox("sb-seed", "sandbox-seed");
+            failed.status = Some(make_driver_status(make_driver_condition(
+                "WorkspaceInitFailed",
+                "seed failed",
+            )));
+            driver.set_get_outcome(ControlledGetOutcome::Sandbox(Box::new(failed.clone())));
+            let runtime = test_runtime(driver).await;
+            let mut sandbox = sandbox_record("sb-seed", "sandbox-seed", phase);
+            if phase == SandboxPhase::Starting {
+                let mut claim = provisioning_deadline::new_record(1000, 60000);
+                claim.driver_operation_pending = true;
+                sandbox.status.as_mut().unwrap().provisioning = Some(claim);
+            }
+            runtime.store.put_message(&sandbox).await.unwrap();
+            runtime.apply_sandbox_update(failed).await.unwrap();
+            let stored = runtime
+                .store
+                .get_message::<Sandbox>("sb-seed")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.phase(), expected as i32, "{phase:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_workspace_failure_cannot_replace_the_live_generation() {
+        for phase in [
+            SandboxPhase::Ready,
+            SandboxPhase::Provisioning,
+            SandboxPhase::Stopping,
+        ] {
+            let driver = ControlledDriver::new();
+            let sandbox = sandbox_record("sb-seed", "sandbox-seed", phase);
+            let live = ready_driver_sandbox(sandbox.object_id(), sandbox.object_name());
+            let mut failed = live.clone();
+            failed.status = Some(make_driver_status(make_driver_condition(
+                "WorkspaceInitFailed",
+                "previous workspace failed",
+            )));
+            driver.set_get_outcome(ControlledGetOutcome::Sandbox(Box::new(live)));
+            let runtime = test_runtime(driver).await;
+            runtime.store.put_message(&sandbox).await.unwrap();
+            runtime.apply_sandbox_update(failed).await.unwrap();
+            let stored = runtime
+                .store
+                .get_message::<Sandbox>(sandbox.object_id())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_ne!(stored.phase(), SandboxPhase::Error as i32, "{phase:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn stale_ready_snapshot_queued_before_start_is_revalidated() {
         let driver = ControlledDriver::new();
         driver.block_start();
@@ -17142,6 +17332,11 @@ mod tests {
         stale_snapshot.status = Some(make_driver_status(make_driver_condition(
             "ContainerExited",
             "container exited during deletion",
+        )));
+        driver.send_event(sandbox_watch_event(stale_snapshot.clone()));
+        stale_snapshot.status = Some(make_driver_status(make_driver_condition(
+            "WorkspaceInitFailed",
+            "seed failed during deletion",
         )));
         driver.send_event(sandbox_watch_event(stale_snapshot));
         driver.send_event(deleted_watch_event("sb-b"));

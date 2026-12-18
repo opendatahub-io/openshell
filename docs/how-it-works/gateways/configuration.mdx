@@ -1827,7 +1827,8 @@ sa_token_ttl_secs              = 3600
 # Supervisor-to-gateway auth still uses gateway JWTs.
 provider_spiffe_workload_api_socket_path = "/spiffe-workload-api/spire-agent.sock"
 # Explicit sandbox UID/GID for the supervisor container securityContext and
-# PVC init container. When unset, the driver auto-detects from OpenShift SCC
+# workspace ownership. The workspace-init container uses the sandbox UID
+# with group 0 to read the image. When unset, the driver detects IDs from SCC
 # namespace annotations (openshift.io/sa.scc.uid-range) if present, falling
 # back to 1000 on non-OpenShift clusters. Any non-root Linux UID/GID is valid.
 # Helm sets these with server.sandboxUid and server.sandboxGid.
