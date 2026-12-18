@@ -40,23 +40,25 @@ COPY .cargo/ .cargo/
 
 # Install before the sources so application changes do not rebuild it.
 # The published lock's dev-dependencies are not vendored. Strip them and pin
-# the normal dependencies with the prefetch lock. Cargo reads source
-# replacement from the package directory, so copy the Hermeto config there.
-# Keep the version in lockstep
-# with deploy/konflux/cargo-auditable/Cargo.toml.
+# the normal dependencies with the prefetch lock. Hermeto generates an
+# input-specific Cargo config for this nested input; copy it so cargo install
+# uses this input's vendor tree instead of the root workspace's vendor tree.
+# Keep the version in lockstep with deploy/konflux/cargo-auditable/Cargo.toml.
+# Hermeto preserves each Cargo input's repo-relative path under deps/cargo.
 ARG CARGO_AUDITABLE_VERSION=0.7.5
 COPY deploy/konflux/cargo-auditable/Cargo.lock /tmp/cargo-auditable-prefetch.lock
+COPY deploy/konflux/cargo-auditable/.cargo/config.toml /tmp/cargo-auditable-prefetch.config.toml
 RUN set -eu \
-    && cp -a "/cachi2/output/deps/cargo/cargo-auditable-${CARGO_AUDITABLE_VERSION}" /tmp/cargo-auditable \
+    && cp -a "/cachi2/output/deps/cargo/deploy/konflux/cargo-auditable/cargo-auditable-${CARGO_AUDITABLE_VERSION}" /tmp/cargo-auditable \
     && awk 'BEGIN { keep = 1 } /^\[dev-dependencies\./ { keep = 0 } keep' /tmp/cargo-auditable/Cargo.toml > /tmp/cargo-auditable/Cargo.toml.stripped \
     && mv /tmp/cargo-auditable/Cargo.toml.stripped /tmp/cargo-auditable/Cargo.toml \
     && grep -v -x 'resolver = "1"' /tmp/cargo-auditable/Cargo.toml > /tmp/cargo-auditable/Cargo.toml.resolver \
     && mv /tmp/cargo-auditable/Cargo.toml.resolver /tmp/cargo-auditable/Cargo.toml \
     && awk 'BEGIN { RS=""; ORS="\n\n" } /name = "konflux-prefetch-auditable"/ { next } /name = "cargo-auditable"/ { sub(/\nsource = "[^"]*"\n/, "\n"); sub(/\nchecksum = "[^"]*"\n/, "\n") } { print }' /tmp/cargo-auditable-prefetch.lock > /tmp/cargo-auditable/Cargo.lock \
     && mkdir -p /tmp/cargo-auditable/.cargo \
-    && cp .cargo/config.toml /tmp/cargo-auditable/.cargo/config.toml \
+    && cp /tmp/cargo-auditable-prefetch.config.toml /tmp/cargo-auditable/.cargo/config.toml \
     && cargo install --offline --locked --path /tmp/cargo-auditable --root /usr/local \
-    && rm -rf /tmp/cargo-auditable /tmp/cargo-auditable-prefetch.lock
+    && rm -rf /tmp/cargo-auditable /tmp/cargo-auditable-prefetch.lock /tmp/cargo-auditable-prefetch.config.toml
 
 COPY crates/ crates/
 COPY proto/ proto/
