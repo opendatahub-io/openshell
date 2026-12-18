@@ -71,15 +71,8 @@ ARG OPENSHELL_VERSION=""
 
 # The alias re-adds `in-tree-compute-drivers`, which a bare
 # `--no-default-features` would drop, leaving a gateway with no compute driver.
-#
-# RHDS builds x86_64 in the cluster. That build step has 8Gi and no CPU
-# limit, so Cargo otherwise starts one rustc per node core and the cgroup
-# OOM-kills this vendored-z3 release build. Konflux does not pass the
-# build-arg, so the default holds there. build-local.sh overrides it.
-ARG CARGO_BUILD_JOBS=2
 
-RUN export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS}" \
-    && VER="${OPENSHELL_VERSION#v}" \
+RUN VER="${OPENSHELL_VERSION#v}" \
     && if [ -n "$VER" ]; then export OPENSHELL_GIT_VERSION="$VER"; fi \
     && cargo auditable build --release \
         --package openshell-gateway \
