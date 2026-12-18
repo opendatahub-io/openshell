@@ -117,10 +117,13 @@ def load_plan(tier: str, plan_path: Path = PLAN_FILE) -> dict:
             raise ValueError(f"invalid excluded ODH test filter in phase {name!r}")
         if "include_image_provenance" in phase and not isinstance(phase["include_image_provenance"], bool):
             raise ValueError(f"phase {name!r} include_image_provenance must be a boolean")
+        if "run_ignored" in phase and not isinstance(phase["run_ignored"], bool):
+            raise ValueError(f"phase {name!r} run_ignored must be a boolean")
         has_nextest_selection = (
             odh_filter
             or excluded_odh_filters
             or phase.get("include_image_provenance", False)
+            or phase.get("run_ignored", False)
         )
         if "nextest" not in runners and has_nextest_selection:
             raise ValueError(
@@ -135,6 +138,7 @@ def load_plan(tier: str, plan_path: Path = PLAN_FILE) -> dict:
                 "mode": mode_name,
                 "runners": runners,
                 "odh_filter": odh_filter,
+                "run_ignored": phase.get("run_ignored", False),
                 "include_image_provenance": phase.get(
                     "include_image_provenance", mode_name == "shared"
                 ),

@@ -2364,6 +2364,8 @@ dependencies = [
 name = "openshell-odh-tests"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
+ "futures-util",
  "openshell-testkit",
  "serde_json",
  "serial_test",

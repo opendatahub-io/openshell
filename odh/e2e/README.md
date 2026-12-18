@@ -27,7 +27,7 @@ downstream-owned paths such as `odh/scripts/` and `odh/e2e/`.
 | Smoke | Component-level critical tests | 5 min or less |
 | Tier 1 | High-priority tests, excluding Smoke | 15 min or less |
 | Tier 2 | Medium/low priority positive tests | No limit |
-| Tier 3 | Reserved for negative/destructive tests; currently image provenance only | No limit |
+| Tier 3 | Image provenance and HA gateway failover | No limit |
 
 `tiers.toml` keeps the familiar top-level tier tables. Shared is the default,
 so each tier lists only its shared tests. A nested `[tier.managed]` table adds
@@ -59,8 +59,8 @@ This preserves both downstream identity checks and upstream namespace lifecycle
 coverage. The shared phase excludes the ODH managed-identity prefix, so those
 scenarios cannot appear as passes without running isolation checks. The
 workspace-managed runner is restricted to managed mode. Image provenance runs
-once in each nextest-backed tier's shared phase. Smoke and Tier 1/3 use only
-shared mode. Add ODH Rust scenarios in the appropriate tier of the standalone
+once in each nextest-backed tier's shared phase. Smoke and Tier 1 use only shared mode. Tier 3 follows its shared
+phase with a dedicated HA gateway failover phase. Add ODH Rust scenarios in the appropriate tier of the standalone
 suite and add its filter to the corresponding tier table.
 
 To add a Helm-overlay mode, define its validated values paths and expected
@@ -165,7 +165,7 @@ context you happen to have active elsewhere. This means:
 | `mise run e2e:odh:smoke` | Standalone ODH Smoke tier (includes image provenance) |
 | `mise run e2e:odh:tier1` | Standalone ODH Tier 1 plus image provenance |
 | `mise run e2e:odh:tier2` | Standalone ODH Tier 2, supported Python gateway E2E, and image provenance |
-| `mise run e2e:odh:tier3` | ODH Tier 3 image provenance gate |
+| `mise run e2e:odh:tier3` | ODH Tier 3 image provenance and HA gateway failover |
 | `mise run e2e:odh:python` | Supported upstream Python gateway E2E in the shared OpenShift mode |
 | `cargo nextest run --config-file "$PWD/.config/nextest.toml" --tool-config-file "odh:$PWD/odh/e2e/nextest.toml" --profile e2e-odh --manifest-path tests/suites/odh/Cargo.toml --test odh -E 'test(=module::test_name)'` | A single ODH test function |
 
