@@ -1055,6 +1055,13 @@ curl -s http://localhost:9090/metrics \
 kill "${pf_pid}"
 ```
 
+For gateway-managed dedicated supervisors, check the gateway's
+`[openshell.supervisor.metrics]` table and relaunch the sandbox after the gateway
+loads a change. In Kubernetes, find the supervisor pod with the
+`openshell.ai/boundary-role=supervisor` label in the sandbox namespace and
+port-forward its configured metrics port to check `/metrics`. See
+[Dedicated Supervisor Metrics](https://docs.nvidia.com/openshell/latest/how-it-works/gateways/configuration#dedicated-supervisor-metrics).
+
 For shared supervisor app-listener metrics, enable `supervisor.metrics.enabled=true`
 and allow your scraper to reach the `metrics` Pod port (9090 by default) through
 NetworkPolicy. Set `supervisor.metrics.port` to change both the listener and

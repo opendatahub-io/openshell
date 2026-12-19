@@ -363,7 +363,7 @@ pub fn gateway_trace_headers(otlp: Option<&OtlpConfig>) -> Option<SecretOtlpHead
     ))
 }
 
-fn secret_headers(headers: http::HeaderMap) -> Option<SecretOtlpHeaders> {
+pub fn secret_headers(headers: http::HeaderMap) -> Option<SecretOtlpHeaders> {
     (!headers.is_empty())
         .then(|| SecretOtlpHeaders::new(openshell_otel::encode_otlp_headers(&headers)))
 }
@@ -428,23 +428,24 @@ impl SupervisorOtlpTls {
     }
 }
 
+pub fn collector_tls_material(tls: &openshell_otel::OtlpTls) -> Option<OtlpTlsMaterial> {
+    let pem = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (!tls.is_default()).then(|| OtlpTlsMaterial {
+        ca_pem: tls.ca_pem().map(pem),
+        client: tls
+            .client_identity()
+            .map(|(cert, key)| openshell_core::jwt::OtlpClientIdentity {
+                cert_pem: pem(cert),
+                key_pem: openshell_core::jwt::SecretPrivateKeyPem::new(pem(key)),
+            }),
+    })
+}
+
 /// The TLS material each enabled supervisor export uses: its collector's,
 /// with each distinct material sent once.
 pub fn supervisor_otlp_tls(otlp: Option<&OtlpConfig>) -> SupervisorOtlpTls {
     let Some(otlp) = otlp else {
         return SupervisorOtlpTls::default();
-    };
-    let material = |tls: &openshell_otel::OtlpTls| {
-        let pem = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-        (!tls.is_default()).then(|| OtlpTlsMaterial {
-            ca_pem: tls.ca_pem().map(pem),
-            client: tls.client_identity().map(|(cert, key)| {
-                openshell_core::jwt::OtlpClientIdentity {
-                    cert_pem: pem(cert),
-                    key_pem: openshell_core::jwt::SecretPrivateKeyPem::new(pem(key)),
-                }
-            }),
-        })
     };
     let lanes = [
         otlp.traces.as_ref().map(|traces| &traces.collector),
@@ -457,7 +458,7 @@ pub fn supervisor_otlp_tls(otlp: Option<&OtlpConfig>) -> SupervisorOtlpTls {
         if let Some(index) = seen.iter().position(|(settings, _)| *settings == tls) {
             return Some(index);
         }
-        let material = material(&tls)?;
+        let material = collector_tls_material(&tls)?;
         let index = seen.len();
         seen.push((tls, material));
         Some(index)

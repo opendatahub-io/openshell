@@ -1358,6 +1358,7 @@ pub struct ComputeRuntime {
     ssh_identities: Arc<OnceLock<crate::ssh_identity::SshIdentityStore>>,
     supervisor_otlp_headers: Arc<OnceLock<crate::otel_tracing::SupervisorOtlpHeaders>>,
     supervisor_otlp_tls: Arc<OnceLock<crate::otel_tracing::SupervisorOtlpTls>>,
+    supervisor_metrics: Arc<OnceLock<openshell_core::jwt::SupervisorMetrics>>,
     /// Desired assignments of the shared supervisor host, when the gateway
     /// coordinates one for the in-process driver.
     supervisor_host: Option<openshell_supervisor_control::SupervisorHostController>,
@@ -1482,6 +1483,7 @@ impl ComputeRuntime {
             ssh_identities: Arc::new(OnceLock::new()),
             supervisor_otlp_headers: Arc::new(OnceLock::new()),
             supervisor_otlp_tls: Arc::new(OnceLock::new()),
+            supervisor_metrics: Arc::new(OnceLock::new()),
             supervisor_host: None,
             dedicated_warm_supervision: None,
             service_route_index: Arc::new(OnceLock::new()),
@@ -1576,6 +1578,13 @@ impl ComputeRuntime {
         let _ = self.supervisor_otlp_tls.set(tls);
     }
 
+    pub(crate) fn configure_supervisor_metrics(
+        &self,
+        settings: openshell_core::jwt::SupervisorMetrics,
+    ) {
+        let _ = self.supervisor_metrics.set(settings);
+    }
+
     pub(crate) async fn prepare_ssh_identity(
         &self,
         sandbox: &mut Sandbox,
@@ -1608,6 +1617,7 @@ impl ComputeRuntime {
         if let Some(tls) = self.supervisor_otlp_tls.get() {
             tls.apply(&mut authentication.supervisor);
         }
+        authentication.supervisor.metrics = self.supervisor_metrics.get().cloned();
         serialize_launch_authentication(authentication)
     }
 
@@ -10100,6 +10110,7 @@ pub fn new_test_runtime_with_driver(
         ssh_identities: Arc::new(OnceLock::new()),
         supervisor_otlp_headers: Arc::new(OnceLock::new()),
         supervisor_otlp_tls: Arc::new(OnceLock::new()),
+        supervisor_metrics: Arc::new(OnceLock::new()),
         supervisor_host: None,
         dedicated_warm_supervision: None,
         service_route_index: Arc::new(OnceLock::new()),
@@ -12007,6 +12018,7 @@ mod tests {
             ssh_identities: Arc::new(OnceLock::new()),
             supervisor_otlp_headers: Arc::new(OnceLock::new()),
             supervisor_otlp_tls: Arc::new(OnceLock::new()),
+            supervisor_metrics: Arc::new(OnceLock::new()),
             supervisor_host: None,
             dedicated_warm_supervision: None,
             service_route_index: Arc::new(OnceLock::new()),
@@ -15927,7 +15939,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn launch_bundles_carry_each_supervisor_exports_headers_and_tls() {
+    async fn launch_bundles_carry_supervisor_metrics_and_collector_credentials() {
         use openshell_core::jwt::SecretOtlpHeaders;
 
         let driver = ControlledDriver::new();
@@ -15945,6 +15957,19 @@ mod tests {
             }],
             agent: Some(0),
             ..Default::default()
+        });
+        runtime.configure_supervisor_metrics(openshell_core::jwt::SupervisorMetrics {
+            bind_address: None,
+            port: 9191,
+            otlp: Some(openshell_core::jwt::SupervisorMetricsOtlp {
+                endpoint: "https://metrics.example:4318".into(),
+                protocol: openshell_core::sandbox_env::OtlpProtocol::HttpProtobuf,
+                headers: secret("authorization=metrics"),
+                tls: Some(openshell_core::jwt::OtlpTlsMaterial {
+                    ca_pem: Some("metrics-ca".into()),
+                    ..Default::default()
+                }),
+            }),
         });
         let sandbox = sandbox_record(
             "sb-otlp-headers",
@@ -15991,6 +16016,18 @@ mod tests {
                 .tls
                 .and_then(|tls| tls.ca_pem.as_deref()),
             Some("agent-ca")
+        );
+        let metrics = bundle.metrics.as_ref().unwrap();
+        assert_eq!(metrics.port, 9191);
+        let otlp = metrics.otlp.as_ref().unwrap();
+        assert_eq!(otlp.endpoint, "https://metrics.example:4318");
+        assert_eq!(
+            exposed(&otlp.headers).as_deref(),
+            Some("authorization=metrics")
+        );
+        assert_eq!(
+            otlp.tls.as_ref().unwrap().ca_pem.as_deref(),
+            Some("metrics-ca")
         );
     }
 

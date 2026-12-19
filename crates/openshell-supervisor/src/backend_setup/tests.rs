@@ -166,6 +166,7 @@ impl TestSetup {
                 traces_otlp_tls: None,
                 ocsf_otlp_tls: None,
                 agent_otlp_tls: None,
+                metrics: None,
             },
             sandbox_id: "sandbox-1".to_string(),
             selected_name: TEST_BACKEND,

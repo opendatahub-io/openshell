@@ -976,6 +976,15 @@ pub(crate) async fn run_server(
         gateway_tls_enabled: config.tls.is_some(),
         endpoint_overrides: &config.compute_driver_endpoints,
     };
+    let supervisor_metrics = config_file
+        .as_ref()
+        .and_then(|file| file.openshell.supervisor.metrics.as_ref())
+        .and_then(config_file::SupervisorMetricsFileConfig::launch_settings);
+    if supervisor_metrics.is_some() && config.gateway_jwt.is_none() {
+        return Err(Error::config(
+            "openshell.supervisor.metrics requires gateway launch signing",
+        ));
+    }
     let compute = build_compute_runtime(
         &compute_drivers,
         &compute_driver,
@@ -989,6 +998,9 @@ pub(crate) async fn run_server(
         shutdown_rx.clone(),
     )
     .await?;
+    if let Some(settings) = supervisor_metrics {
+        compute.configure_supervisor_metrics(settings);
+    }
     compute.configure_supervisor_otlp_headers(supervisor_otlp_headers(
         config_file
             .as_ref()

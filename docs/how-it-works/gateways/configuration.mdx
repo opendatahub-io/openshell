@@ -1221,6 +1221,22 @@ through this setting.
 
 For Helm, set `gatewayConfig."openshell.gateway.otlp.metrics".enabled: true`.
 
+### Dedicated Supervisor Metrics
+
+Set `[openshell.supervisor.metrics]` in `gateway.toml` to configure the metrics exporters for dedicated supervisors at launch. Enable gateway launch signing and use matching gateway, driver, and supervisor builds that support this launch setting.
+
+```toml
+[openshell.supervisor.metrics]
+bind_address = "0.0.0.0:9191"
+
+[openshell.supervisor.metrics.otlp]
+endpoint = "https://collector.example:4317"
+```
+
+The exporters are independent. When the gateway configures either exporter, its launch settings control the enablement and transport of both exporters. Set `bind_address` to serve `GET /metrics`, or set `port` to use the supervisor's runtime listener IP and fall back to loopback when there is no runtime listener address. The listener serves unauthenticated HTTP. Restrict access to your monitoring system. Supervisors binding the same IP in a shared network namespace need distinct ports. A bind address with port `0` lets the OS assign a port.
+
+The `otlp` table enables push export and takes its own `endpoint`, optional `protocol` (gRPC by default), `headers` or `headers_file`, and optional `ca_file`, `cert_file`, and `key_file`. The gateway reads collector files and sends their contents through the supervisor launch bundle. Install the settings on the gateway, then restart the gateway and relaunch existing dedicated supervisors to apply them. See [Supervisor Metrics](/observability/supervisor-metrics) for shared supervisor settings.
+
 ### OCSF Log Export
 
 Set `enabled = true` in `[openshell.gateway.otlp.ocsf]` to export gateway OCSF events as OTLP log records. It defaults to `false`, so trace export alone never sends OCSF events. Records go to the table's `endpoint`, or to `[openshell.gateway.otlp]` `endpoint` when it is omitted, with the same resource attributes as spans, under the `openshell.ocsf` instrumentation scope. Use a separate endpoint to send OCSF events to a collector that feeds a SIEM while spans go elsewhere. Sandbox supervisors receive the same endpoint and protocol and export their own OCSF events there directly, so the endpoint must also be reachable from sandboxes. Supervisor records carry the supervisor's resource attributes, including `openshell.sandbox.id` and `openshell.gateway.name`. Supervisors also send the collector [headers](#otlp-export) that the gateway uses for OCSF export, so a collector that requires authentication accepts their records too. The gateway delivers headers with each sandbox's launch credentials, never through the sandbox environment. Other `OTEL_*` variables do not reach supervisors.

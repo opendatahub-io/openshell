@@ -4935,6 +4935,7 @@ mod tests {
             traces_otlp_tls: None,
             ocsf_otlp_tls: None,
             agent_otlp_tls: None,
+            metrics: None,
         };
         let config = SandboxInstanceConfig {
             app_router: None,

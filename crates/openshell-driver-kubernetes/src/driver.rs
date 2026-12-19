@@ -4632,12 +4632,14 @@ impl KubernetesComputeDriver {
                 remove_scheduling_gates(&pods, &names.supervisor_pod).await?;
             }
             GenerationLaunchTarget::Shared { shared, route, .. } => {
-                let registration = shared_instance_registration(
+                let mut auth = launch_authentication.supervisor.clone();
+                auth.metrics = None;
+                let registration = sandbox_instance_registration(
                     &admission_object,
                     route,
                     sandbox_id,
                     runtime_descriptor,
-                    launch_authentication,
+                    auth,
                     proxy_ca,
                     self.network_trust_bundle.as_ref(),
                 )?;
@@ -6756,15 +6758,14 @@ fn validate_shared_network_trust_bundle(
     Ok(())
 }
 
-/// Launch material of one shared-supervisor sandbox instance, taken from the
-/// generation's own Sandbox resource and gateway-issued credentials. The
-/// coordinator validates, encodes, persists, and assigns it.
-fn shared_instance_registration(
+/// Launch material for a sandbox instance, taken from the generation's own
+/// Sandbox resource and gateway-issued credentials.
+fn sandbox_instance_registration(
     object: &DynamicObject,
     route: &str,
     sandbox_id: &str,
     runtime_descriptor: openshell_sandbox_backend::boundary_protocol::SandboxRuntimeDescriptor,
-    launch_authentication: &openshell_core::jwt::SandboxLaunchAuthentication,
+    auth: openshell_core::jwt::SupervisorAuthBundle,
     proxy_ca: crate::sandbox_runtime::ProxyCaMaterial,
     network_trust_bundle: Option<&NetworkSupervisorTrustBundle>,
 ) -> Result<SandboxInstanceRegistration, KubernetesDriverError> {
@@ -6786,7 +6787,7 @@ fn shared_instance_registration(
             )
         })?,
         runtime_descriptor,
-        auth: launch_authentication.supervisor.clone(),
+        auth,
         main_process_spec: required_sandbox_annotation(
             object,
             ANNOTATION_SANDBOX_RUNTIME_MAIN_PROCESS_SPEC,
@@ -11803,6 +11804,7 @@ mod tests {
                 traces_otlp_tls: None,
                 ocsf_otlp_tls: None,
                 agent_otlp_tls: None,
+                metrics: None,
             },
             gateway_id: "gateway-a".to_string(),
             verification_keys: vec![openshell_core::jwt::SessionVerificationKey {
@@ -12319,11 +12321,25 @@ mod tests {
             .controller()
             .install_placement(Arc::new(AcceptingPlacement::default()));
         driver.shared_supervisor = Some(shared.clone());
-        launch_scheduled(&driver, scheduled_generation(&driver)).await;
+        let mut generation = scheduled_generation(&driver);
+        generation.launch_authentication.supervisor.metrics =
+            Some(openshell_core::jwt::SupervisorMetrics {
+                bind_address: None,
+                port: 9191,
+                otlp: None,
+            });
+        launch_scheduled(&driver, generation).await;
         assert!(steps.lock().unwrap().is_empty());
         // The placement was withdrawn and the failure was not overwritten.
         assert!(shared.supervision().controller().assignments().is_empty());
-        assert_eq!(bodies.lock().unwrap().len(), 2);
+        let bodies = bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        let secret: Secret = serde_json::from_value(bodies[1].clone()).unwrap();
+        let registration = SandboxInstanceRegistration::from_launch_material(
+            &secret.data.unwrap()[SHARED_INSTANCE_KEY].0,
+        )
+        .unwrap();
+        assert!(registration.auth.metrics.is_none());
     }
 
     #[tokio::test]

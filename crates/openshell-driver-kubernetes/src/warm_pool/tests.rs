@@ -1248,6 +1248,27 @@ fn claiming_sandbox(request: &WarmRuntimeRequest, id: &str) -> Sandbox {
     }
 }
 
+fn configure_metrics(sandbox: &mut Sandbox, ca_pem: Option<String>, token: &str) {
+    let bytes = &mut sandbox.spec.as_mut().unwrap().launch_authentication;
+    let mut auth = decode_launch_authentication(bytes).unwrap();
+    auth.supervisor.metrics = Some(openshell_core::jwt::SupervisorMetrics {
+        bind_address: None,
+        port: 9191,
+        otlp: Some(openshell_core::jwt::SupervisorMetricsOtlp {
+            endpoint: "https://metrics.example:4317".into(),
+            protocol: openshell_core::sandbox_env::OtlpProtocol::Grpc,
+            headers: Some(openshell_core::jwt::SecretOtlpHeaders::new(format!(
+                "authorization=Bearer%20{token}"
+            ))),
+            tls: ca_pem.map(|ca_pem| openshell_core::jwt::OtlpTlsMaterial {
+                ca_pem: Some(ca_pem),
+                ..Default::default()
+            }),
+        }),
+    });
+    *bytes = serde_json::to_vec(&auth).unwrap();
+}
+
 async fn claim_object(
     driver: &KubernetesComputeDriver,
     resource: &WarmRuntimeResource,
@@ -1319,7 +1340,8 @@ async fn create_claims_ready_capacity_and_preserves_physical_resources() {
     mark_prepared_ready(&driver, std::slice::from_ref(&prepared));
     let mut request = request();
     request.spec = reconciler::spec(&pool);
-    let sandbox = claiming_sandbox(&request, "logical-one");
+    let mut sandbox = claiming_sandbox(&request, "logical-one");
+    configure_metrics(&mut sandbox, None, "test-token");
     let before = state.lock().unwrap().objects[&format!("{PODS}/{}", resource.name)].clone();
     let identity = driver.create_sandbox(&sandbox).await.unwrap();
     assert_eq!(
@@ -1357,6 +1379,14 @@ async fn create_claims_ready_capacity_and_preserves_physical_resources() {
         &state.lock().unwrap().activated[&prepared.registration.route],
     )
     .unwrap();
+    assert!(canonical.auth.metrics.is_none());
+    assert!(
+        state.lock().unwrap().claims[&prepared.registration.route]
+            .registration
+            .auth
+            .metrics
+            .is_none()
+    );
     assert_eq!(
         canonical.auth.gateway_token.expose_secret(),
         "committed-gateway"
@@ -2965,6 +2995,98 @@ fn dedicated_fixture(state: Arc<Mutex<State>>) -> KubernetesComputeDriver {
     driver
 }
 
+#[tokio::test]
+async fn oversized_dedicated_metrics_fall_back_to_cold_creation() {
+    let state = Arc::new(Mutex::new(State::default()));
+    let mut driver = dedicated_fixture(state.clone());
+    driver.config.sandbox_runtime.boundary_port = 5502;
+    let ca = generate_proxy_ca_material().unwrap().certificate_pem;
+    let encoded_ca_size = serde_json::to_vec(&ca).unwrap().len() - 2;
+    driver.network_trust_bundle = Some(NetworkSupervisorTrustBundle::new(
+        ca.repeat((180 * 1024) / encoded_ca_size).into_bytes(),
+        1,
+        "sha256:fixture",
+        PathBuf::from("/gateway-state/destination-ca.pem"),
+    ));
+    let mut pool = pool_config();
+    pool.target_size = 1;
+    pool.max_size = 1;
+    driver.config.warm_pool.max_size = pool.max_size;
+    driver.config.warm_pool.max_age_secs = pool.max_age_secs;
+    driver.config.warm_pool.preparation_timeout_secs = pool.preparation_timeout_secs;
+    driver.reconcile_warm_pool(&pool).await.unwrap();
+    let resource = driver
+        .warm_runtime_inventory("team-a")
+        .await
+        .unwrap()
+        .remove(0);
+    let prepared = driver.resume_warm_runtime(&resource).await.unwrap();
+    let (_, object, record) = claim_object(&driver, &resource).await;
+    {
+        let mut state = state.lock().unwrap();
+        state
+            .objects
+            .get_mut(&format!("{PODS}/{}", resource.name))
+            .unwrap()["status"] = json!({"phase": "Running"});
+        state
+            .objects
+            .get_mut(&format!("{PODS}/{}", record.names().supervisor_pod))
+            .unwrap()["status"] = json!({"phase": "Running", "containerStatuses": [{
+            "name": "supervisor", "started": true, "ready": true, "restartCount": 0,
+            "state": {"running": {}}, "image": "runtime-image", "imageID": "fixture"
+        }]});
+    }
+    assert!(driver.warm_connection_ready(&resource).await.unwrap());
+    let mut request = request();
+    request.spec = reconciler::spec(&pool);
+    let mut sandbox = claiming_sandbox(&request, "metrics-cold");
+    configure_metrics(
+        &mut sandbox,
+        Some(ca.repeat((60 * 1024) / ca.len())),
+        &"x".repeat(20 * 1024),
+    );
+    let identity = driver.create_sandbox(&sandbox).await.unwrap();
+    let supervisor_uid = annotation(&object, ANNOTATION_SANDBOX_RUNTIME_SUPERVISOR_UID).unwrap();
+    let warm_identity =
+        kubernetes_runtime_identity(&resource.namespace, &resource.uid, supervisor_uid);
+    assert_ne!(identity, warm_identity);
+    {
+        let state = state.lock().unwrap();
+        assert!(state.claims.is_empty());
+        assert_eq!(state.cold_launches[0].sandbox_id, sandbox.id);
+        let name = driver
+            .config
+            .kube_resource_name(&sandbox.workspace, &sandbox.name);
+        let object: DynamicObject =
+            serde_json::from_value(state.objects[&format!("{SANDBOXES}/{name}")].clone()).unwrap();
+        let generation = sandbox_runtime_generation(&object).unwrap();
+        let names = SandboxRuntimeNames::for_generation(&sandbox.id, generation);
+        let secret: Secret = serde_json::from_value(
+            state.objects[&format!("{SECRETS}/{}", names.supervisor_secret)].clone(),
+        )
+        .unwrap();
+        let auth: openshell_core::jwt::SupervisorAuthBundle = serde_json::from_slice(
+            &secret.data.unwrap()[crate::sandbox_runtime::SUPERVISOR_AUTH_BUNDLE_KEY].0,
+        )
+        .unwrap();
+        assert!(auth.metrics.unwrap().otlp.is_some());
+    }
+
+    // The same spare is still usable for a launch with smaller credentials.
+    let sandbox = claiming_sandbox(&request, "metrics-disabled");
+    assert_eq!(
+        driver.create_sandbox(&sandbox).await.unwrap(),
+        warm_identity
+    );
+    assert!(
+        state
+            .lock()
+            .unwrap()
+            .activated
+            .contains_key(&prepared.registration.route)
+    );
+}
+
 #[test]
 fn dedicated_validation_allows_inherited_but_checks_explicit_image_pull_secrets() {
     let mut rendered =
@@ -3038,7 +3160,8 @@ async fn dedicated_warm_claim_persists_credentials_without_projecting_or_replaci
             .await
             .unwrap()
     );
-    let sandbox = claiming_sandbox(&request, "logical-dedicated");
+    let mut sandbox = claiming_sandbox(&request, "logical-dedicated");
+    configure_metrics(&mut sandbox, None, "test-token");
     state.lock().unwrap().lose_activation_response = true;
     assert!(
         driver
@@ -3086,6 +3209,12 @@ async fn dedicated_warm_claim_persists_credentials_without_projecting_or_replaci
     )
     .unwrap();
     assert_eq!(registration.sandbox_id, sandbox.id);
+    let metrics = registration.auth.metrics.unwrap();
+    assert_eq!(metrics.port, 9191);
+    assert_eq!(
+        metrics.otlp.unwrap().headers.unwrap().expose_secret(),
+        "authorization=Bearer%20test-token"
+    );
     assert_eq!(
         registration.auth.gateway_token.expose_secret(),
         "committed-gateway"

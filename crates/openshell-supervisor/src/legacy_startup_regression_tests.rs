@@ -279,6 +279,7 @@ async fn config_push_regression_legacy_gateway_never_observes_ready_before_workl
         traces_otlp_tls: None,
         ocsf_otlp_tls: None,
         agent_otlp_tls: None,
+        metrics: None,
     };
     let setup = HeldBackendSetup {
         session_id,
