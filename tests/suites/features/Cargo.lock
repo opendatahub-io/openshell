@@ -500,6 +500,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "child-sandboxes"
+version = "0.0.0"
+dependencies = [
+ "host-server-support",
+ "openshell-testkit",
+ "sandbox-clients-support",
+ "serde_json",
+]
+
+[[package]]
 name = "chrono"
 version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2974,6 +2984,8 @@ dependencies = [
  "async-stream",
  "async-trait",
  "futures",
+ "http",
+ "http-body-util",
  "hyper",
  "hyper-util",
  "miette",

@@ -291,6 +291,14 @@ in
     values = [ (chartValues "values-workspace-operator.yaml") ];
     inputs.openshell_workspace_helm_chart = "helm/openshell-workspace-0.0.0.tgz";
   })
+  # Child sandboxes on, with the gateway's OCSF events written as JSONL to a
+  # directory on the node, where the child-sandboxes suite reads them.
+  (k3sInstaller {
+    name = "k3s-child-sandboxes";
+    fixtures = [ "gateway-ocsf" ];
+    values = [ (chartValues "values-child-sandboxes.yaml") ];
+    testEnv.OPENSHELL_TEST_GATEWAY_OCSF_DIR = "/var/lib/openshell-test/ocsf";
+  })
   (k3sInstaller {
     name = "k3s-credentials-secrets";
     values = [ (chartValues "values-credential-driver-kubernetes-secrets.yaml") ];

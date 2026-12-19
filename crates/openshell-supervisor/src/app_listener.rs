@@ -1537,6 +1537,7 @@ mod tests {
             workspace: "default".into(),
             policy_validation_failure_mode: openshell_core::PolicyValidationFailureMode::default(),
             extension_authentication_enabled: false,
+            child_sandboxes_enabled: false,
             captured_labels: std::collections::HashMap::new(),
         }
     }

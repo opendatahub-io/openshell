@@ -389,6 +389,12 @@ provisioning_repair_window_seconds = 300
 mutation_admission_limit_per_caller = 1000
 mutation_replay_window_seconds = 86400
 
+# Experimental. Allow child sandboxes under a parent sandbox and serve /mcp.
+experimental_enable_child_sandboxes = false
+# Experimental. Most children one parent may have at once; 0 allows none.
+# At most 1000.
+experimental_max_concurrent_children = 100
+
 # Reject invalid policy generations securely by default. Set
 # "retain_last_valid" only when availability takes priority.
 policy_validation_failure_mode = "fail_closed"
@@ -425,7 +431,8 @@ disable_tls = false
 guest_tls_ca            = "/etc/openshell/certs/ca.pem"
 
 # Optional gRPC rate limit. Both values must be positive to enable the limit.
-# Reflection queries use a separate counter with the same count and window.
+# Reflection queries use a separate counter with the same count and window,
+# and so do requests to /mcp when child sandboxes are on.
 # Set either value to 0, or omit both, to disable rate limiting.
 grpc_rate_limit_requests       = 120
 grpc_rate_limit_window_seconds = 60
@@ -903,6 +910,44 @@ password, node identity, or Azure CLI credentials. Check the gateway identity,
 federated subject, projected volume, and Entra connectivity when refresh fails;
 never print token files or token responses while diagnosing authentication.
 
+## Child Sandboxes
+
+`[openshell.gateway] experimental_enable_child_sandboxes` defaults to `false`.
+When it is `true`, a sandbox can be created as a child of another sandbox, and
+the gateway serves the MCP tools at `/mcp`.
+
+Turning it off blocks new children and the MCP tools. Agents in sandboxes and
+`openshell mcp serve` can no longer reach any tool, and sandboxes stop serving
+`openshell.local/mcp`. Children that already exist keep running, with these
+differences:
+
+- A plain `openshell sandbox list` still shows them, with the `PARENT` column.
+  The gateway refuses `openshell sandbox list --parent` while the setting is off.
+- You can still use and delete them from the CLI.
+- Their policy no longer follows their parent's. The gateway stops copying the
+  parent's policy changes, and a child's own policy cannot be changed.
+- A child still uses a provider only while its parent has it attached. The
+  gateway no longer removes a detached provider from the child's record, so
+  attaching it to the parent again gives it back to the child.
+- You can delete a parent while it still has children.
+
+Delete children before you turn the setting off.
+
+`experimental_max_concurrent_children` limits how many children one parent may have at
+once. Every existing child counts, whatever its state, until it is deleted.
+The default is 100, `0` allows none, and the gateway refuses to start with a
+value above 1000.
+
+```toml
+[openshell.gateway]
+experimental_enable_child_sandboxes = true
+experimental_max_concurrent_children = 100
+```
+
+The gateway reads both settings at startup. Refer to
+[Child Sandboxes](/how-it-works/sandboxes/child-sandboxes) for how children
+work and to [MCP Tools](/how-it-works/sandboxes/mcp-tools) for the tools.
+
 ## Database Pool
 
 `[openshell.gateway] database_max_connections` sets the connection ceiling for the gateway's database pool. One pool is shared by every database-backed RPC, so this value is also the gateway's ceiling on concurrent database work. When the pool is saturated, callers queue on connection acquisition and sqlx logs that the time to acquire a connection exceeded its slow threshold. The background readiness monitor draws from the same pool, so sustained saturation can push its database ping past the check timeout and flip `/readyz` to not-ready while the gateway is otherwise serving. On Postgres, a caller that gets no connection within 5 seconds fails instead of waiting for the database to answer, usually with a retryable `UNAVAILABLE` error whose reason is `DATABASE_UNAVAILABLE`.
@@ -1020,7 +1065,7 @@ capture_sandbox_labels = ["team", "run"]
 | Field | Default | Behavior |
 |---|---|---|
 | `capture_setting_values` | `false` | Record the value an `UpdateConfig` call sets for a registered setting. |
-| `capture_exec_command` | `false` | Record the first 32 arguments of each exec command. Arguments can contain secrets the caller passes, such as an `Authorization` header. |
+| `capture_exec_command` | `false` | Record the first 32 arguments of each exec command. Arguments can contain secrets the caller passes, such as an `Authorization` header. Also controls the `argv` field of [MCP tool call records](/observability/ocsf-events#mcp-tool-call-records). |
 | `capture_sandbox_labels` | `[]` | Record the sandbox labels with these keys as `tags` of the sandbox in gateway records and of `device.container` in supervisor records, so consumers can attribute records after the sandbox is deleted. Names at most 16 valid label keys. Running supervisors keep the keys they started with. Give every gateway replica the same keys. |
 
 Unknown fields are rejected. Restart the gateway after changing this configuration.

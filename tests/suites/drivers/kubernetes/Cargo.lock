@@ -2635,6 +2635,8 @@ dependencies = [
  "async-stream",
  "async-trait",
  "futures",
+ "http",
+ "http-body-util",
  "hyper",
  "hyper-util",
  "miette",

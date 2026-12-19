@@ -4860,14 +4860,14 @@ async fn exchange_provider_subject_token_inner(
         .map_err(|_| token_grant_store_status())?
         .ok_or_else(|| token_grant_configuration_status(tonic::Code::NotFound))?;
     let workspace = sandbox.object_workspace().to_string();
-    let spec = sandbox
+    sandbox
         .spec
         .as_ref()
         .ok_or_else(|| token_grant_configuration_status(tonic::Code::Internal))?;
-    if !spec
-        .providers
-        .iter()
-        .any(|provider| provider == &req.provider)
+    // For a child, the provider must still be attached to its parent too.
+    if !super::sandbox::provider_attached_for_delivery(state, &sandbox, &req.provider)
+        .await
+        .map_err(|_| token_grant_store_status())?
     {
         return Err(token_grant_configuration_status(
             tonic::Code::PermissionDenied,

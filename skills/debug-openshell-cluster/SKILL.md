@@ -795,6 +795,21 @@ kubectl -n <namespace> get deployment,service,pod -l app.kubernetes.io/name=<pos
 kubectl -n <namespace> logs deployment/<postgres-workload> --tail=200
 ```
 
+With the experimental `experimental_enable_child_sandboxes` gateway setting
+on, four sandbox operations take more than their own sandbox key, so they
+can wait on another sandbox in the same workspace: creating a child or
+attaching a provider to it also takes its parent's key; copying a parent's
+policy into a child, after each parent policy change and every 30 seconds,
+takes both keys; deleting a sandbox
+that has no parent takes that sandbox's mutation lock, an advisory lock on
+PostgreSQL, where other deletes take only the process-local lock; and
+detaching a provider from a parent whose children use it takes the workspace
+key exclusively for that step. With the setting off, only attaching a
+provider to a child left from when it was on still takes its parent's key. The
+gateway serves `/mcp`, and sandboxes serve `http://openshell.local/mcp`, only
+with the setting on: an HTTP 404 from `/mcp` or from `openshell mcp serve`
+means it is off or the gateway predates it.
+
 Gateways that use an external PostgreSQL database guard cross-object
 mutations with PostgreSQL advisory locks at three levels: one global key, one
 key per workspace, and one key per sandbox, each taken shared or exclusive.

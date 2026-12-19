@@ -13,7 +13,7 @@ pub mod rootfs_tar;
 mod windows_pipe;
 
 pub use mutation_guard::MutationScope;
-use mutation_guard::{LocalMutationGuard, LocalMutationLocks, MutationGuard};
+use mutation_guard::{LocalMutationGuard, LocalMutationLocks, MutationGuard, SandboxDeleteGuard};
 
 use crate::grpc::policy::SANDBOX_SETTINGS_OBJECT_TYPE;
 use crate::otel_tracing::TraceContextInterceptor;
@@ -1328,6 +1328,9 @@ pub struct ComputeRuntime {
     default_image: String,
     image_preparation_timeout_seconds: u32,
     provisioning_repair_window_ms: i64,
+    /// `experimental_enable_child_sandboxes`. Off, a root delete skips the
+    /// child count, which reads every sandbox in the workspace.
+    child_sandboxes_enabled: bool,
     update_recovery_sweep: Arc<tokio::sync::Semaphore>,
     update_recovery_backoff: Arc<Mutex<HashMap<String, image_update::UpdateRecoveryBackoff>>>,
     store: Arc<Store>,
@@ -1460,6 +1463,7 @@ impl ComputeRuntime {
             default_image,
             image_preparation_timeout_seconds: 1800,
             provisioning_repair_window_ms: 300_000,
+            child_sandboxes_enabled: false,
             update_recovery_sweep: Arc::new(tokio::sync::Semaphore::new(1)),
             update_recovery_backoff: Arc::default(),
             store,
@@ -1756,6 +1760,11 @@ impl ComputeRuntime {
             restart_if_restore_fails: resume.unwrap_or(false),
             sandbox: Some(driver_sandbox),
         })
+    }
+
+    pub(crate) fn with_child_sandboxes(mut self, enabled: bool) -> Self {
+        self.child_sandboxes_enabled = enabled;
+        self
     }
 
     /// Validate the budget once at startup. Persisted attempts keep their
@@ -2748,9 +2757,13 @@ impl ComputeRuntime {
                 Ok(settled)
             }
             Err(err) => {
-                if let Some(terminal) = self
-                    .recover_failed_lifecycle(&lifecycle_guard, &transition, &previous, true)
-                    .await
+                if let Some(terminal) = Box::pin(self.recover_failed_lifecycle(
+                    &lifecycle_guard,
+                    &transition,
+                    &previous,
+                    true,
+                ))
+                .await
                 {
                     return Ok(terminal);
                 }
@@ -3231,9 +3244,13 @@ impl ComputeRuntime {
                 settled,
             }) => {
                 provisioning_operation::ensure_current_result(&settled, &settled)?;
-                let _ = self
-                    .recover_failed_lifecycle(&lifecycle_guard, &settled, &previous, false)
-                    .await;
+                let _ = Box::pin(self.recover_failed_lifecycle(
+                    &lifecycle_guard,
+                    &settled,
+                    &previous,
+                    false,
+                ))
+                .await;
                 Err(Status::new(
                     err.code(),
                     format!("start sandbox failed: {}", err.message()),
@@ -3932,7 +3949,11 @@ impl ComputeRuntime {
         preconditions: SandboxDeletePreconditions,
     ) -> Result<DeleteSandboxResult, Status> {
         let delete_guard = self.lifecycle_gates.lock_for(&target.sandbox_id).await;
-        let sandbox_guard = self.lock_sandbox_for_lifecycle(&delete_guard).await;
+        let sandbox_guard = Box::pin(self.lock_sandbox_for_delete(&delete_guard))
+            .await
+            .map_err(|err| {
+                crate::grpc::persistence_error_to_status(err, "acquire sandbox delete lock")
+            })?;
 
         // There is no await between acquiring the initial guards and spawning
         // the worker. From this commitment point onward, request cancellation
@@ -3966,7 +3987,7 @@ impl ComputeRuntime {
         target: SandboxDeleteTarget,
         preconditions: SandboxDeletePreconditions,
         delete_guard: SandboxLifecycleGuard,
-        guard: LocalMutationGuard,
+        guard: SandboxDeleteGuard,
     ) -> Result<DeleteSandboxResult, Status> {
         let current = self
             .store
@@ -4010,6 +4031,19 @@ impl ComputeRuntime {
             return Err(Status::aborted(
                 "sandbox resource version changed before delete mutation",
             ));
+        }
+        // Checked under the root's mutation guard, which a child create on any
+        // replica also takes on its parent, so a child cannot be added between
+        // this check and the delete. A child whose delete has started blocks
+        // too: until it finishes its compute resources may still run, and the
+        // root must not leave it without a parent.
+        if self.child_sandboxes_enabled && current.parent.is_none() {
+            let children =
+                count_children(&self.store, current.object_workspace(), current.object_id())
+                    .await?;
+            if children.total() > 0 {
+                return Err(root_has_children(&target.sandbox_name, children));
+            }
         }
 
         // `Started` carries both sides of the CAS transition: the durable
@@ -4860,6 +4894,27 @@ impl ComputeRuntime {
                 authentication_failed(sandbox.object_id());
                 failed += 1;
                 continue;
+            }
+            // A child whose parent record is gone is not started again. One
+            // that is already running keeps running. Read by id; a store error only
+            // skips the check, so a brief outage cannot strand every child.
+            if let Some(parent) = sandbox.parent.as_ref() {
+                match self.store.get_message::<Sandbox>(&parent.id).await {
+                    Ok(None) => {
+                        warn!(
+                            sandbox_id,
+                            parent_id = %parent.id,
+                            "Not starting child sandbox whose parent no longer exists"
+                        );
+                        continue;
+                    }
+                    Ok(Some(_)) => {}
+                    Err(err) => warn!(
+                        sandbox_id,
+                        error = %err,
+                        "Failed to check child sandbox's parent during gateway startup"
+                    ),
+                }
             }
             if is_automatic_restart_transition(&sandbox) {
                 // The restart loop resumes both scheduled and claimed
@@ -7107,13 +7162,7 @@ impl ComputeRuntime {
         if provisioning_deadline::timed_out(sandbox) {
             return;
         }
-        let ephemeral = sandbox.metadata.as_ref().is_some_and(|metadata| {
-            metadata
-                .annotations
-                .get("openshell.nvidia.com/retention")
-                .is_some_and(|value| value == "ephemeral")
-        });
-        if !ephemeral {
+        if !is_ephemeral(sandbox) {
             return;
         }
 
@@ -9448,6 +9497,85 @@ fn rewrite_user_facing_conditions(status: &mut Option<SandboxStatus>, spec: Opti
     }
 }
 
+/// A parent's children, split by whether their delete has started.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChildCount {
+    pub live: usize,
+    pub being_deleted: usize,
+}
+
+impl ChildCount {
+    pub fn total(self) -> usize {
+        self.live + self.being_deleted
+    }
+}
+
+/// Why a root with children cannot be deleted yet.
+fn root_has_children(name: &str, children: ChildCount) -> Status {
+    let noun = |count: usize| {
+        if count == 1 {
+            "child sandbox"
+        } else {
+            "child sandboxes"
+        }
+    };
+    if children.live > 0 {
+        return Status::failed_precondition(format!(
+            "sandbox '{name}' has {} {}; delete them first",
+            children.live,
+            noun(children.live)
+        ));
+    }
+    Status::failed_precondition(format!(
+        "sandbox '{name}' has {} {} still being deleted; try again once they are gone",
+        children.being_deleted,
+        noun(children.being_deleted)
+    ))
+}
+
+/// Whether a sandbox's delete has started. It keeps its record, and its
+/// compute resources may still run, until the driver finishes.
+pub fn is_being_deleted(sandbox: &Sandbox) -> bool {
+    sandbox.phase() == SandboxPhase::Deleting as i32
+}
+
+/// Whether the gateway deletes this sandbox once its main command finishes
+/// (`sandbox create --no-keep`).
+pub fn is_ephemeral(sandbox: &Sandbox) -> bool {
+    sandbox.metadata.as_ref().is_some_and(|metadata| {
+        metadata
+            .annotations
+            .get("openshell.nvidia.com/retention")
+            .is_some_and(|value| value == "ephemeral")
+    })
+}
+
+/// Count a parent's children by scanning its workspace.
+pub async fn count_children(
+    store: &Store,
+    workspace: &str,
+    parent_id: &str,
+) -> Result<ChildCount, Status> {
+    let sandboxes = store
+        .collect_messages::<Sandbox>(ObjectListQuery::Workspace(workspace))
+        .await
+        .map_err(|e| crate::grpc::persistence_error_to_status(e, "list sandboxes"))?;
+    let mut count = ChildCount::default();
+    for sandbox in sandboxes.iter().filter(|sandbox| {
+        sandbox
+            .parent
+            .as_ref()
+            .is_some_and(|parent| parent.id == parent_id)
+    }) {
+        if is_being_deleted(sandbox) {
+            count.being_deleted += 1;
+        } else {
+            count.live += 1;
+        }
+    }
+    Ok(count)
+}
+
 /// Phases for which a sandbox should have a running compute resource.
 /// Terminal and lifecycle-controller-owned phases are intentionally excluded:
 /// they must not be silently revived or bypass a persisted transition/backoff.
@@ -9953,6 +10081,7 @@ pub fn new_test_runtime_with_driver(
         default_image: "openshell/sandbox:test".to_string(),
         image_preparation_timeout_seconds: 1800,
         provisioning_repair_window_ms: 300_000,
+        child_sandboxes_enabled: false,
         update_recovery_sweep: Arc::new(tokio::sync::Semaphore::new(1)),
         update_recovery_backoff: Arc::default(),
         store,
@@ -11859,6 +11988,7 @@ mod tests {
             default_image: "openshell/sandbox:test".to_string(),
             image_preparation_timeout_seconds: 1800,
             provisioning_repair_window_ms: 300_000,
+            child_sandboxes_enabled: false,
             update_recovery_sweep: Arc::new(Semaphore::new(1)),
             update_recovery_backoff: Arc::default(),
             store,
@@ -13760,6 +13890,48 @@ mod tests {
         })
         .await
         .expect("terminal finalization should delete before the supervisor disconnects");
+    }
+
+    /// With child sandboxes on, a delete first checks for children. An
+    /// ephemeral sandbox cannot be a parent, so it has none, and its
+    /// automatic cleanup still deletes it.
+    #[tokio::test]
+    async fn ephemeral_cleanup_still_deletes_with_child_sandboxes_on() {
+        let driver = ControlledDriver::new();
+        let runtime = test_runtime(driver.clone())
+            .await
+            .with_child_sandboxes(true);
+        let mut sandbox = sandbox_record("sb-1", "sandbox-a", SandboxPhase::Provisioning);
+        sandbox.metadata.as_mut().unwrap().annotations.insert(
+            "openshell.nvidia.com/retention".to_string(),
+            "ephemeral".to_string(),
+        );
+        runtime.store.put_message(&sandbox).await.unwrap();
+        runtime
+            .supervisor_session_connected("sb-1", "instance-1")
+            .await
+            .unwrap();
+        runtime
+            .report_main_process_exit("sb-1", "instance-1", 0)
+            .await
+            .unwrap();
+        runtime
+            .finalize_main_process_exit("sb-1", "instance-1")
+            .await
+            .unwrap();
+
+        runtime
+            .cleanup_finalized_ephemeral_sandbox("sb-1", "instance-1")
+            .await
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while driver.delete_calls() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the ephemeral sandbox is deleted");
     }
 
     #[tokio::test]
@@ -20576,6 +20748,38 @@ mod tests {
                 "sb-unspecified".to_string(),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn start_persisted_sandboxes_skips_a_child_whose_parent_is_gone() {
+        let driver = ControlledDriver::new();
+        let runtime =
+            test_runtime_with_gateway_managed_lifecycle(driver.clone(), "arbitrary").await;
+        let child_of = |id: &str, name: &str, parent_id: &str| {
+            let mut child = sandbox_record(id, name, SandboxPhase::Ready);
+            child.parent = Some(openshell_core::proto::SandboxParent {
+                name: "lead".to_string(),
+                id: parent_id.to_string(),
+            });
+            child
+        };
+        for sandbox in [
+            sandbox_record("sb-lead", "lead", SandboxPhase::Ready),
+            child_of("sb-child", "child", "sb-lead"),
+            child_of("sb-orphan", "orphan", "sb-gone"),
+        ] {
+            runtime.store.put_message(&sandbox).await.unwrap();
+        }
+
+        runtime.start_persisted_sandboxes().await.unwrap();
+
+        let mut started = driver
+            .start_requests()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>();
+        started.sort();
+        assert_eq!(started, ["sb-child", "sb-lead"]);
     }
 
     #[tokio::test]

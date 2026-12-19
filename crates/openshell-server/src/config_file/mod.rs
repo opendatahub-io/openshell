@@ -196,6 +196,18 @@ pub struct GatewayFileSection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_delivery_mode: Option<openshell_core::config::ConfigDeliveryMode>,
 
+    // ── Child sandboxes ──────────────────────────────────────────────────
+    /// Allow child sandboxes under a parent sandbox. Experimental; disabled
+    /// when omitted. While off the gateway serves no `/mcp`, creates no
+    /// children and does not sync or count the children it already has.
+    #[serde(default)]
+    pub experimental_enable_child_sandboxes: Option<bool>,
+    /// Most children one parent may have at once, counting every child that
+    /// exists. Experimental. Omit for the default of 100; 0 allows none; at
+    /// most 1000.
+    #[serde(default)]
+    pub experimental_max_concurrent_children: Option<u32>,
+
     // ── Service routing ──────────────────────────────────────────────────
     /// Publish gateway URLs and forward application requests. Defaults to true.
     #[serde(default)]

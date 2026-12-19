@@ -396,6 +396,16 @@ For a direct SSH connection, the `ForwardTcp` event records the sandbox ID and a
 
 Records never include credentials, tokens, environment variables, or standard input. Setting values, exec command arguments, and sandbox labels appear only when [enabled](/how-it-works/gateways/configuration#gateway-mutation-records).
 
+### MCP Tool Call Records
+
+With [child sandboxes](/how-it-works/sandboxes/child-sandboxes) enabled, the gateway emits one API Activity event for each [MCP tool](/how-it-works/sandboxes/mcp-tools) call it runs at `/mcp`. This is in addition to any record of the RPC the tool invokes, such as a mutation record for a user's call. `api.service.name` is `mcp`, `api.operation` is the tool name, and `actor.user` and `src_endpoint` name the caller.
+
+`unmapped` holds the call's main fields. `target` is the sandbox the tool acts on. Depending on the tool, it also holds `parent`, `template`, `image`, `providers`, `sandbox_id`, `already_existed`, `count`, `lines`, `workdir`, `timeout_s`, `exit_code`, and `timed_out`. A call that failed with an internal error, or because the gateway was unavailable, holds `request_id`, which the caller's error message also names, and `error_detail`, which the caller is not shown.
+
+An allowed call is Informational. A refused or failed call is Low, with the tool's error code in `status_detail`.
+
+Records never include tokens, standard input, command output, or log lines. An `exec` call's command arguments appear as `argv`, cut to 1024 bytes, only when `capture_exec_command` is [enabled](/how-it-works/gateways/configuration#gateway-mutation-records).
+
 ## Policy Attribution
 
 A request policy decision names the policy that decided the request in `firewall_rule.name`: the policy that allowed it, or the policy whose deny rule blocked it. This can differ from the policy that allowed its connection. `unmapped.matched_policies` lists every policy that decided the request, sorted. When no allow or deny rule decided the request, the list is empty and `firewall_rule.name` is `-`. When several policies decided it, `firewall_rule.name` is also `-`. In a Cedar sandbox, request decisions name the deciding Cedar policies.

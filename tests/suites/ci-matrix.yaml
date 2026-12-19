@@ -35,6 +35,7 @@ installers:
   k3s-app-listener-disabled-shared: {}
   k3s-app-listener-push:      {}
   k3s-app-listener-shared:    {}
+  k3s-child-sandboxes:        {}
   k3s-service-router-envoy:   {}
   k3s-service-router-envoy-dedicated: {}
   k3s-credentials-secrets:    {}
@@ -80,6 +81,7 @@ suites:
   drivers/kubernetes/workspace-operator: { family: drivers/kubernetes, package: workspace-operator }
   features/additional-ca:             { family: features, package: additional-ca }
   features/cdi:                       { family: features, package: cdi }
+  features/child-sandboxes:           { family: features, package: child-sandboxes, test_timeout: 300 }
   features/connect-ssh-supervision:   { family: features, package: connect-ssh-supervision }
   features/corporate-proxy:           { family: features, package: corporate-proxy }
   features/driver-config:             { family: features, package: driver-config }
@@ -132,6 +134,7 @@ rows:
   - { suite: drivers/kubernetes/app-listener-disabled, environment: ubuntu-k3s,                            installer: k3s-app-listener-disabled-shared }
   - { suite: drivers/kubernetes/app-listener,    environment: ubuntu-k3s,                                  installer: k3s-app-listener-push }
   - { suite: drivers/kubernetes/app-listener,    environment: ubuntu-k3s,                                  installer: k3s-app-listener-shared }
+  - { suite: features/child-sandboxes,           environment: ubuntu-k3s,                                  installer: k3s-child-sandboxes }
   - { suite: features/service-router-envoy,      environment: ubuntu-k3s,                                  installer: k3s-service-router-envoy }
   - { suite: features/service-router-envoy,      environment: ubuntu-k3s,                                  installer: k3s-service-router-envoy-dedicated }
   - { suite: drivers/kubernetes/credential-drivers, environment: ubuntu-k3s,                               installer: k3s-credentials-secrets }
