@@ -1285,6 +1285,12 @@ pub(crate) async fn run_server(
         store.mutation_lock_connections(),
     )
     .map_err(|e| Error::config(format!("failed to install metrics recorder: {e}")))?;
+    if let Some(handle) = prometheus_handle.clone() {
+        tokio::spawn(gateway_metrics::run_prometheus_upkeep(
+            shutdown_rx.clone(),
+            move || handle.run_upkeep(),
+        ));
+    }
     let metrics_endpoint = config.metrics_bind_address.zip(prometheus_handle);
 
     grpc::policy::backfill_legacy_policy_history(&state)
