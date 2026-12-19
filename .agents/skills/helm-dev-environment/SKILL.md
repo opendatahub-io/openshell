@@ -14,12 +14,25 @@ The stack is: **k3d** (Docker-backed k3s) for the cluster, **Skaffold** for imag
 
 ## Prerequisites
 
-- Docker Desktop (macOS) or Docker Engine (Linux) running
-- `mise install` completed (provides `k3d`, `kubectl`, `skaffold`, `helm`)
+- Run `mise install`. On Linux, install `k3d` separately.
+- Check that `docker info` connects to Docker or rootful Podman.
+  For rootless Podman, see [k3d's setup instructions](https://k3d.io/stable/usage/advanced/podman/).
 
 ---
 
-## Startup
+## Quick Start
+
+```bash
+mise run gateway
+```
+
+To use an existing `podman` Docker context for this run, use `DOCKER_CONTEXT=podman mise run gateway`.
+Leave the task running and check `openshell status` in another terminal.
+Ctrl-C stops port forwarding and leaves the cluster running.
+
+---
+
+## Step-by-step startup
 
 ### 1. Create the cluster
 

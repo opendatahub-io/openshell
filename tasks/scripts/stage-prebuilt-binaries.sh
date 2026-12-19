@@ -260,10 +260,18 @@ build_component_for_arch() {
     if [[ -n "${OPENSHELL_CARGO_VERSION:-}" ]]; then
       export GIT_DIR=/nonexistent
     fi
+    # Only local dev builds pin the compiled tag to dev. Keep the fallback
+    # for other builds, including the 0.0.0 placeholder.
+    if [[ "${OPENSHELL_IMAGE_TAG:-}" == dev ]]; then
+      unset IMAGE_TAG
+    fi
     if [[ -n "$build_rustflags" ]]; then
       export RUSTFLAGS="$build_rustflags"
     fi
-    CARGO_INCREMENTAL=0 mise x -- ${cargo_env[@]+"${cargo_env[@]}"} "${cargo_subcommand[@]}" "${args[@]}"
+    # sccache rejects CARGO_INCREMENTAL. Release builds are non-incremental
+    # unless the caller sets CARGO_PROFILE_RELEASE_INCREMENTAL, which sccache
+    # accepts and passes through uncached.
+    mise x -- env -u CARGO_INCREMENTAL ${cargo_env[@]+"${cargo_env[@]}"} "${cargo_subcommand[@]}" "${args[@]}"
   )
 
   cargo_output_dir="$(cd "$ROOT" && mise x -- cargo metadata --manifest-path "$manifest" --format-version=1 --no-deps | jq -er '.target_directory')"

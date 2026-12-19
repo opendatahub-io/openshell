@@ -343,7 +343,18 @@ For native Windows, use the [Windows build and runtime instructions](WINDOWS.md)
 ```bash
 # One-time trust
 mise trust
+
+# Start the gateway and leave it running
+mise run gateway
+
+# In another terminal
+mise run sandbox
 ```
+
+`mise run gateway` deploys your checkout to a local k3s cluster and forwards
+the gateway to `127.0.0.1:8090`. Ctrl-C stops forwarding. Rerun the task to
+deploy changes, or run `mise run helm:k3s:delete` to remove the cluster.
+See [local setup requirements](.agents/skills/helm-dev-environment/SKILL.md#prerequisites).
 
 The workspace build, check, lint, and test tasks (`build:rust:workspace`,
 `rust:check`, `rust:lint`, `test:rust`) and CI Branch Checks enable the
@@ -433,6 +444,7 @@ These are the primary `mise` tasks for day-to-day development:
 
 | Task                 | Purpose                                                 |
 | -------------------- | ------------------------------------------------------- |
+| `mise run gateway`   | Deploy a development gateway to a local k3s cluster     |
 | `mise run sandbox`   | Create or reconnect to the dev sandbox                  |
 | `mise run test`      | Default test suite                                      |
 | `mise run ci`        | Full local CI checks (lint, compile/type checks, tests) |
