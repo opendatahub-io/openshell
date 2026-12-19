@@ -1449,8 +1449,10 @@ previous value. After that revision leaves retained history, its reference can
 fall back to the current value only while it remains authorized for the same
 provider identity epoch. A revision-scoped reference is therefore not a
 permanent pin to one credential value. After an update wait succeeds, launch a
-new process to receive the updated credential reference. Expiry, endpoint
-authorization, and acknowledged detach continue to apply to retained references.
+new process, or restart the sandbox's main process with `openshell sandbox stop`
+and `openshell sandbox start`, to receive the updated credential reference.
+Expiry, endpoint authorization, and acknowledged detach continue to apply to
+retained references.
 
 For credentials configured with
 [`stable_placeholder: true`](#keep-an-externally-updated-placeholder-stable), a

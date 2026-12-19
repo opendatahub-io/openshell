@@ -1028,8 +1028,11 @@ The application owns the native base URL, model, request shape, and timeout.
 Launch a new process after attachment readiness so it inherits the installed provider environment. Use the `debug-inference` skill for endpoint, policy, credential-binding, or migration failures.
 
 For an ordinary static provider update, wait for the update and launch a new
-client process to obtain the new reference. Readiness does not update an
-existing process's environment or guarantee that it uses the replacement value.
+client process with `openshell sandbox exec`, or restart the sandbox's main
+process with `openshell sandbox stop` and `openshell sandbox start`, to obtain
+the new reference. Readiness does not update an existing process's environment
+or guarantee that it uses the replacement value. The update command prints this
+reminder in table output when a credential update reaches attached sandboxes.
 See [Runtime Limitations](https://docs.nvidia.com/openshell/latest/how-it-works/providers/profiles#runtime-limitations)
 for retained revision and stable-placeholder behavior. Acknowledged detach
 revokes retained references and removes them from future process environments.
