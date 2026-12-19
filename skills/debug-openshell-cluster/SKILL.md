@@ -566,6 +566,19 @@ and `openshell.ai/gateway-id`; shared Pods use the chart's supervisor selectors.
 In managed/operator workspace namespaces, allow proxy ingress on the app port
 in those namespaces as well.
 
+For service meshes, consult the published Kubernetes service-mesh guide. Check
+that the control Service declares `tcp-boundary`; the runtime initiates TCP but
+remains the TLS server, so protocol sniffing can stall the peer's ClientHello.
+If an injected sidecar is rejected, start with the reported admission rule and
+field, then compare the admitted Pod with the administrator's `trusted_sidecar`
+contract. Injected helpers cannot mount driver-owned workload storage or reference
+bootstrap credentials. Bootstrap
+connectivity and DNS capture remain mesh-specific operator settings. For a
+workload permission error on a local or remote destination port, check
+`trusted_sidecar.protected_ports`. Reservations apply to all destination
+addresses and change only with a new workload generation. Stop/start applies
+updated settings; broadening NetworkPolicy does not override the runtime guard.
+
 If a gateway, supervisor, or sandbox pod shows `ImagePullBackOff`, verify that
 the nodes can reach `quay.io/ai-openshell`, or the mirror set in
 `global.image.registry`, and that the requested image tag exists there. Images

@@ -2013,6 +2013,71 @@ The gateway verifies supervisor JWT-SVIDs with JWT bundles fetched from the
 SPIFFE Workload API, so this validation path does not require gateway access to
 the SPIRE OIDC discovery endpoint or its TLS CA.
 
+### Trusted sidecar admission
+
+Omit `openshell.drivers.kubernetes.trusted_sidecar` to keep the default rejection
+of projected ServiceAccount tokens in workload Pods. Setting this table opts into
+one administrator-approved injected container. Sandbox requests cannot override
+it. The option is experimental and requires dedicated supervisors without warm
+pools, user namespaces, or the optional app listener.
+
+The driver applies the configured metadata and hostname aliases to workload
+templates and dedicated supervisor Pods. Before releasing the workload scheduling
+gate, it validates the admitted sidecar and token against the contract. The
+approved proxy must run in `spec.containers` or as a restartable init sidecar
+with `restartPolicy: Always`. Ordinary init containers may provide credential-free
+validation helpers, but cannot serve as the approved proxy.
+
+| Field | Requirement |
+| --- | --- |
+| `name`, `image` | Exact injected container name and image reference; prefer an image digest |
+| `uid`, `gid` | Non-root numeric proxy identity, distinct from the workload |
+| `token_volume` | The only projected ServiceAccount token volume; private to the approved sidecar |
+| `token_audience`, `token_path`, `token_mount_path` | Exact projected audience, token filename, and absolute mount location |
+| `max_token_expiration_seconds` | Maximum requested projection lifetime, between 600 and 43200 seconds; admitted `expirationSeconds` must also be at least 600 seconds |
+| `protected_ports` | Optional list of at most 64 unique workload-denied destination ports; excludes 0 and DNS port 53; defaults to empty |
+| `allowed_volumes` | Exact volume names the sidecar may mount, including the token volume |
+| `shared_volumes` | Optional subset containing only public metadata or CA volumes; the token volume cannot be shared |
+| `pod_labels`, `pod_annotations` | Optional administrator-owned injection metadata; reserved OpenShell and Agent Sandbox identity keys cannot be replaced |
+| `host_aliases` | Optional map from DNS hostname to control-plane IPv4 address |
+
+The driver copies `protected_ports` into protected runtime bootstrap. The sandbox
+broker rejects workload connections to those ports before local connection
+handling or supervisor relaying, including loopback aliases, IPv4-mapped IPv6,
+and Pod addresses. The reservation applies to every destination: it also blocks
+otherwise allowed remote services on those port numbers. Workload policy cannot
+override it. The native control port remains protected independently, and the
+workload DNS relay remains available. Changes take effect for new workload
+generations; stop/start existing sandboxes to apply them. Use a matching sandbox
+runtime build: older runtimes reject nonempty port reservations rather than
+silently ignoring them.
+
+All allowed sidecar volumes are private unless included in `shared_volumes`.
+Private mounts in another container, extra token projections, shared process
+namespaces, and ephemeral containers fail workload admission. Injected containers
+also cannot mount driver-owned workload storage or reference the workload's
+bootstrap Secret, including through a second volume or an environment reference.
+Alternative volume names cannot alias a native PVC or reuse a protected CSI driver.
+This contract approves one credential-bearing proxy; it is not a container-image
+allowlist for all other injected helpers. Helpers remain subject to the identity,
+capability, and private-volume restrictions. Kubernetes
+projected volumes are inherently read-only. Credential-free validation helpers
+may share the approved proxy image and identity, while workload identity checks
+and private-mount restrictions remain in force. All injected containers,
+including validation helpers, must run without privilege escalation or added
+Linux capabilities and must drop all capabilities. The driver also validates
+the dedicated supervisor's native credential volumes and mounts after injection,
+before staging bootstrap credentials. The native supervisor's commands,
+environment, and lifecycle hooks remain driver-owned. Mesh HTTP/TCP health-probe
+rewriting is allowed; injected exec probes are rejected. Admission failures
+include the rejected rule and field (such as `proxy.image`, `token.audience`, or
+`supervisor.native_field: volumeMounts`) without reporting credential values.
+
+The contract does not install a mesh or grant network access. Operators own
+injection policy, control-plane connectivity, and version-specific settings.
+See [Service meshes](/kubernetes/service-mesh) for the Istio CNI example and
+compatibility limits.
+
 ### Sandbox identity through the SPIFFE Broker API
 
 For shared-supervisor Kubernetes sandboxes, the gateway can obtain sandbox

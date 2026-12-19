@@ -298,6 +298,12 @@ On Linux with a non-root gateway, the sandbox can create files in a read-write m
 
 The Kubernetes driver runs sandboxes as pods in a sandbox namespace. It requires the [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) controller. Install the gateway with the Helm chart; see [Kubernetes setup](/kubernetes/setup).
 
+For injected mesh proxies, the experimental administrator-owned
+[`trusted_sidecar` contract](/how-it-works/gateways/configuration#trusted-sidecar-admission)
+preserves workload credential isolation. It is disabled by default. See
+[Service meshes](/kubernetes/service-mesh) for the Istio CNI example and ambient
+mode comparison.
+
 <Warning>
 The cluster CNI must enforce `NetworkPolicy` in every sandbox namespace. Without it, sandbox pods can bypass OpenShell network policy.
 

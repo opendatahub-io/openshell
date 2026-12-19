@@ -791,3 +791,14 @@ openshell sandbox create \
   }' \
   -- claude
 ```
+
+## Trusted sidecar admission
+
+`KubernetesComputeConfig::trusted_sidecar` is an optional administrator-owned
+contract for an injected container. `src/sidecar_admission.rs` validates its image,
+identity, projected token, and volume isolation before workload activation. The
+default continues to reject projected ServiceAccount tokens in workload Pods.
+Mesh-specific names and bootstrap settings are configuration.
+
+See the [configuration reference](../../docs/how-it-works/gateways/configuration.mdx#trusted-sidecar-admission)
+and [Istio example](../../examples/istio-sidecar/README.md) for fields and setup.
