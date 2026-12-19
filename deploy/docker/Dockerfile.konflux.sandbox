@@ -150,7 +150,7 @@ RUN set -eu; \
 # ---------------------------------------------------------------------------
 # The Podman driver mounts this image into workloads. Use the same
 # DEFAULT:PQ base as the other Konflux runtimes without adding RPMs.
-FROM registry.redhat.io/ubi9/ubi-minimal-pqc:9.9@sha256:796ebd120739af6983ec875b236db0d7cd6ef77a1a45c3bfe587e62a5d65da78
+FROM registry.redhat.io/ubi9/ubi-minimal-pqc:9.9@sha256:0b6361b44b6bd1f700c0d901eac64b3d3de01cd75c3394028745c65efb351685
 
 RUN test "$(cat /etc/crypto-policies/config)" = "DEFAULT:PQ"
 
