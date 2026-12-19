@@ -37,7 +37,14 @@ pub fn is_transport_loss_status(status: &tonic::Status) -> bool {
     match status.code() {
         tonic::Code::Unknown if status.message().starts_with(TONIC_MISSING_TRAILER) => true,
         tonic::Code::Unknown | tonic::Code::Internal | tonic::Code::Cancelled => {
-            std::error::Error::source(status).is_some_and(is_expected_transport_close_error)
+            std::error::Error::source(status).is_some_and(|source| {
+                // tonic can hide a socket reset under "transport error" and hyper.
+                // Only inspect typed I/O errors deeper in the chain.
+                is_expected_transport_close_error(source)
+                    || std::iter::successors(source.source(), |err| err.source())
+                        .find_map(|err| err.downcast_ref::<std::io::Error>())
+                        .is_some_and(is_io_close)
+            })
         }
         _ => false,
     }
@@ -53,15 +60,19 @@ pub fn is_expected_transport_close_error(error: &(dyn std::error::Error + 'stati
         return is_expected_transport_close_status(status);
     }
     if let Some(io) = error.downcast_ref::<std::io::Error>() {
-        return matches!(
-            io.kind(),
-            ErrorKind::BrokenPipe
-                | ErrorKind::ConnectionAborted
-                | ErrorKind::ConnectionReset
-                | ErrorKind::UnexpectedEof
-        );
+        return is_io_close(io);
     }
     is_expected_transport_close_message(&error.to_string())
+}
+
+fn is_io_close(io: &std::io::Error) -> bool {
+    matches!(
+        io.kind(),
+        ErrorKind::BrokenPipe
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::ConnectionReset
+            | ErrorKind::UnexpectedEof
+    )
 }
 
 /// Returns `true` for known text fragments emitted by tonic, hyper, h2, and

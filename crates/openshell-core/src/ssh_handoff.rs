@@ -439,6 +439,24 @@ mod tests {
     use crate::test_environment::{Environment, fixture_dir};
 
     #[test]
+    fn retries_a_reset_wrapped_by_the_transport() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("transport error")]
+        struct Transport<E>(#[source] E);
+
+        for (kind, retry) in [
+            (std::io::ErrorKind::ConnectionReset, true),
+            (std::io::ErrorKind::InvalidData, false),
+        ] {
+            // Match the tonic -> hyper -> socket error chain during a gateway roll.
+            let error = Transport(Transport(std::io::Error::from(kind)));
+            let status = tonic::Status::from_error(Box::new(error));
+            assert_eq!(status.code(), tonic::Code::Unknown);
+            assert_eq!(SshAdmissionError::Rpc(status).is_retryable(), retry);
+        }
+    }
+
+    #[test]
     fn retries_only_transport_loss_for_ambiguous_statuses() {
         let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
         let local = tonic::Status::from_error(Box::new(reset));
