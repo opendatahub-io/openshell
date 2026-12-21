@@ -15,13 +15,13 @@ artifacts:
     filename: uv-0.13.12-aarch64-unknown-linux-gnu.tar.gz
 
   - download_url: 
-      https://mirror.openshift.com/pub/openshift-v4/clients/ocp/4.22.24/openshift-client-linux-amd64-rhel9-4.22.24.tar.gz
-    checksum: "sha256:b7144f6c7a73eaecf31279baeda31acf82afa1785b967e08f6857cc5cefbe4de"
-    filename: openshift-client-linux-amd64-rhel9-4.22.24.tar.gz
+      https://mirror.openshift.com/pub/openshift-v4/clients/ocp/4.22.28/openshift-client-linux-amd64-rhel9-4.22.28.tar.gz
+    checksum: "sha256:a6ad0961add9d82db3a6dabb72fbb151207a03ca1b713c1647e6bf9ba2b62c64"
+    filename: openshift-client-linux-amd64-rhel9-4.22.28.tar.gz
   - download_url: 
-      https://mirror.openshift.com/pub/openshift-v4/clients/ocp/4.22.24/openshift-client-linux-arm64-rhel9-4.22.24.tar.gz
-    checksum: "sha256:7c75698fc4fcc6cd3c26da2022a38555771300378b96ff78ebd77fa97e374b51"
-    filename: openshift-client-linux-arm64-rhel9-4.22.24.tar.gz
+      https://mirror.openshift.com/pub/openshift-v4/clients/ocp/4.22.28/openshift-client-linux-arm64-rhel9-4.22.28.tar.gz
+    checksum: "sha256:973b15c0ec1762b2f631e1a8ca0758e4f23911a410bec290f8f0e91a8f743a35"
+    filename: openshift-client-linux-arm64-rhel9-4.22.28.tar.gz
 
   - download_url: https://get.helm.sh/helm-v4.3.2-linux-amd64.tar.gz
     checksum: "sha256:d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983"
