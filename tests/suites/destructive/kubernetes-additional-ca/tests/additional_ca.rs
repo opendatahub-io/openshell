@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! CA retirement on the disposable `k3s-additional-ca-shared` installer.
+//! CA retirement on the disposable `ubuntu-k3s-additional-ca` environment
+//! with the `k3s-shared-supervisor` installer.
 //! A Helm upgrade removes the gateway's destination CA and rolls its Pod;
 //! the sandbox consumes the new trust snapshot only when stopped and started.
 //! Cleanup restores the release's original CA configuration even on failure.

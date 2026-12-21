@@ -4,6 +4,8 @@
   pkgs,
   mkLayer,
   fixtures,
+  # Renders a k3s implementation's cluster fields (runtimes/k3s-fixture.nix).
+  k3sFixture,
 }:
 let
   lib = pkgs.lib;
@@ -32,6 +34,22 @@ let
     "container"
     "driverSettings"
   ];
+  # What a k3s implementation adds to the common fields; all of it relies on
+  # k3s (its auto-apply directory, Helm controller and airgap images).
+  clusterFields = [
+    "namespace"
+    "manifests"
+    "helmChart"
+    "ready"
+    "setup"
+    "airgapImages"
+    "helmValues"
+  ];
+  runtimeFields = lib.genAttrs engines (_: engineFields) // {
+    k3s = commonFields ++ clusterFields;
+  };
+  # Fields whose own fields are checked too.
+  nestedFields.container = containerFields;
 
 in
 declaration: target:
@@ -50,10 +68,21 @@ let
   validate =
     runtime: impl:
     let
-      allowed = if builtins.elem runtime engines then engineFields else commonFields;
+      allowed = if runtime == null then commonFields else runtimeFields.${runtime};
       unknown = lib.subtractLists allowed (builtins.attrNames impl);
-      unknownContainer = lib.subtractLists containerFields (builtins.attrNames (impl.container or { }));
       prefix = if runtime == null then "" else "${runtime}.";
+      nested = lib.filter (field: impl ? ${field}) (builtins.attrNames nestedFields);
+      checkNested =
+        field:
+        let
+          unknownNested = lib.subtractLists nestedFields.${field} (builtins.attrNames impl.${field});
+        in
+        if !builtins.isAttrs impl.${field} then
+          fail "${prefix}${field} must be an attribute set"
+        else if unknownNested != [ ] then
+          fail "unknown ${field} field ${prefix}${field}.${builtins.head unknownNested}"
+        else
+          true;
     in
     if !builtins.isAttrs impl then
       fail "${runtime} must be an implementation attribute set"
@@ -63,10 +92,12 @@ let
       fail "unknown field ${prefix}${builtins.head unknown}"
     else if impl ? driverSettings && builtins.match "[a-z0-9][a-z0-9-]*" name == null then
       fail "${prefix}driverSettings requires a feature name matching ^[a-z0-9][a-z0-9-]*$"
-    else if impl ? container && !builtins.isAttrs impl.container then
-      fail "${prefix}container must be an attribute set"
-    else if unknownContainer != [ ] then
-      fail "unknown container field ${prefix}container.${builtins.head unknownContainer}"
+    else if !builtins.all checkNested nested then
+      false
+    else if impl ? manifests && impl ? helmChart then
+      fail "${prefix}manifests and ${prefix}helmChart both given; give one"
+    else if !(impl ? namespace) && (impl ? helmChart || impl ? ready) then
+      fail "${prefix}namespace is needed for a helmChart or ready workloads"
     else
       true;
 
@@ -95,10 +126,16 @@ let
     mode = "0644";
   };
 
-  files = feature.files or [ ] ++ containerSpec.files or [ ] ++ driverFile;
+  clusterSpec = lib.optionalAttrs (target.runtime == "k3s") (k3sFixture {
+    inherit name;
+    cluster = lib.getAttrs (lib.intersectLists clusterFields (builtins.attrNames feature)) feature;
+  });
+
+  files =
+    feature.files or [ ] ++ containerSpec.files or [ ] ++ clusterSpec.files or [ ] ++ driverFile;
   dirs = feature.dirs or [ ] ++ containerSpec.dirs or [ ];
   symlinks = feature.symlinks or [ ];
-  units = feature.units or [ ] ++ containerSpec.units or [ ];
+  units = feature.units or [ ] ++ containerSpec.units or [ ] ++ clusterSpec.units or [ ];
   empty = files == [ ] && dirs == [ ] && symlinks == [ ] && units == [ ];
 in
 if runtimeSpecific && unexpected != [ ] then
@@ -112,6 +149,7 @@ else
     else
       validate null body;
   {
+    inherit name;
     layers = lib.optional (!empty) (mkLayer {
       name =
         "feature-${name}"
@@ -130,6 +168,10 @@ else
       ++ lib.optional (container != null) {
         path = "${name}.tar";
         src = container.image;
-      };
+      }
+      ++ clusterSpec.images or [ ];
     install = feature.install or null;
+    # OpenShell chart values, which mkEnvironment checks don't collide with
+    # another feature's.
+    helmValues = clusterSpec.helmValues or { };
   }

@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# Sets k3s_node_ip to the K3s node's address and k3s_ipv6 to whether it is
+# IPv6. The first address is IPv4, or IPv6 on an IPv6-only cluster (the
+# ipv6 feature layer).
+---
+- name: Discover the K3s node address
+  become: true
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/k3s
+      - kubectl
+      - --request-timeout=10s
+      - get
+      - nodes
+      - --output=jsonpath={.items[0].status.addresses[?(@.type=="InternalIP")].address}
+  register: k3s_node_address
+  changed_when: false
+  until: >-
+    k3s_node_address.rc == 0
+    and k3s_node_address.stdout.split() | length > 0
+  retries: 30
+  delay: 2
+
+- name: Select the K3s node address
+  ansible.builtin.set_fact:
+    k3s_node_ip: "{{ k3s_node_address.stdout.split()[0] }}"
+    k3s_ipv6: "{{ ':' in k3s_node_address.stdout.split()[0] }}"

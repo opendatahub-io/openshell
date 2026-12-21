@@ -25,8 +25,6 @@
 installers:
   binaries:                   {}
   k3s:                        {}
-  k3s-additional-ca:          {}
-  k3s-additional-ca-shared:   {}
   k3s-corporate-proxy:        {}
   k3s-agent-sandbox-v1:       {}
   k3s-agent-sandbox-v1alpha1: {}
@@ -42,13 +40,14 @@ installers:
   k3s-credentials-vault:      {}
   k3s-external-driver:        { kubernetes_driver: true }
   k3s-ha:                     {}
-  k3s-otlp:                   {}
+  k3s-middleware-http-hooks:  {}
   k3s-shared-supervisor:      {}
   k3s-shared-supervisor-ha:   {}
   k3s-shared-supervisor-node: {}
   k3s-shared-supervisor-scaling: {}
   k3s-spire:                  {}
   k3s-spire-node-local:       {}
+  k3s-tls:                    {}
   k3s-warm-pool:              {}
   k3s-warm-pool-shared-supervisor: {}
   k3s-session-migration:      {}
@@ -114,14 +113,11 @@ rows:
   - { suite: continuity/gateway-restart,         environment: ubuntu-k3s,                                  installer: k3s }
   - { suite: destructive/global-settings,        environment: ubuntu-k3s,                                  installer: k3s }
   - { suite: drivers/kubernetes/runtime,         environment: ubuntu-k3s,                                  installer: k3s }
+  - { suite: features/connect-ssh-supervision,   environment: ubuntu-k3s,                                  installer: k3s }
   - { suite: features/host-gateway,              environment: ubuntu-k3s,                                  installer: k3s }
+  - { suite: features/otlp-relay-inactive,       environment: ubuntu-k3s,                                  installer: k3s }
   - { suite: features/resource-limits,           environment: ubuntu-k3s,                                  installer: k3s }
   - { suite: features/routable-host-ip,          environment: ubuntu-k3s,                                  installer: k3s }
-  - { suite: drivers/kubernetes/additional-ca,   environment: ubuntu-k3s,                                  installer: k3s-additional-ca }
-  - { suite: features/additional-ca,             environment: ubuntu-k3s,                                  installer: k3s-additional-ca }
-  - { suite: destructive/kubernetes-additional-ca, environment: ubuntu-k3s,                                installer: k3s-additional-ca-shared }
-  - { suite: drivers/kubernetes/additional-ca,   environment: ubuntu-k3s,                                  installer: k3s-additional-ca-shared }
-  - { suite: features/additional-ca,             environment: ubuntu-k3s,                                  installer: k3s-additional-ca-shared }
   - { suite: features/corporate-proxy,           environment: ubuntu-k3s,                                  installer: k3s-corporate-proxy }
   # Agent Sandbox v0.5.0 is the baseline; these rows cover the newest v1
   # release and the driver's v1alpha1 fallback (v0.4.6).
@@ -131,6 +127,7 @@ rows:
   - { suite: drivers/kubernetes/runtime,         environment: ubuntu-k3s,                                  installer: k3s-agent-sandbox-v1alpha1 }
   - { suite: drivers/kubernetes/app-listener,    environment: ubuntu-k3s,                                  installer: k3s-app-listener }
   - { suite: drivers/kubernetes/app-listener-disabled, environment: ubuntu-k3s,                            installer: k3s-app-listener-disabled }
+  - { suite: features/service-exposure,          environment: ubuntu-k3s,                                  installer: k3s-app-listener-disabled }
   - { suite: drivers/kubernetes/app-listener-disabled, environment: ubuntu-k3s,                            installer: k3s-app-listener-disabled-shared }
   - { suite: drivers/kubernetes/app-listener,    environment: ubuntu-k3s,                                  installer: k3s-app-listener-push }
   - { suite: drivers/kubernetes/app-listener,    environment: ubuntu-k3s,                                  installer: k3s-app-listener-shared }
@@ -146,7 +143,7 @@ rows:
   - { suite: drivers/kubernetes/runtime,         environment: ubuntu-k3s,                                  installer: k3s-ha }
   - { suite: features/host-gateway,              environment: ubuntu-k3s,                                  installer: k3s-ha }
   - { suite: features/routable-host-ip,          environment: ubuntu-k3s,                                  installer: k3s-ha }
-  - { suite: drivers/kubernetes/trace-export,    environment: ubuntu-k3s,                                  installer: k3s-otlp }
+  - { suite: features/middleware-http-hooks,     environment: ubuntu-k3s,                                  installer: k3s-middleware-http-hooks }
   - { suite: drivers/kubernetes/shared-supervisor, environment: ubuntu-k3s,                                installer: k3s-shared-supervisor }
   - { suite: destructive/kubernetes-shared-supervisor, environment: ubuntu-k3s,                            installer: k3s-shared-supervisor-ha }
   # The k3s-shared-supervisor-node, k3s-spire-node-local, k3s-warm-pool and
@@ -158,13 +155,26 @@ rows:
   - { suite: destructive/kubernetes-shared-supervisor-scaling, environment: ubuntu-k3s,                    installer: k3s-shared-supervisor-scaling }
   - { suite: destructive/kubernetes-spire,       environment: ubuntu-k3s,                                  installer: k3s-spire }
   - { suite: drivers/kubernetes/spire,           environment: ubuntu-k3s,                                  installer: k3s-spire }
+  - { suite: features/provider-token-exchange,   environment: ubuntu-k3s,                                  installer: k3s-spire }
   - { suite: destructive/kubernetes-spire-node-local, environment: ubuntu-k3s,                             installer: k3s-spire-node-local }
   - { suite: destructive/kubernetes-warm-pool,   environment: ubuntu-k3s,                                  installer: k3s-warm-pool }
   - { suite: destructive/kubernetes-warm-pool,   environment: ubuntu-k3s,                                  installer: k3s-warm-pool-shared-supervisor }
   - { suite: features/gateway-session-migration, environment: ubuntu-k3s,                                  installer: k3s-session-migration }
+  - { suite: features/gateway-mtls,              environment: ubuntu-k3s,                                  installer: k3s-tls }
   - { suite: drivers/kubernetes/workspace-empty-dir, environment: ubuntu-k3s,                              installer: k3s-workspace-empty-dir }
   - { suite: drivers/kubernetes/workspace-managed, environment: ubuntu-k3s,                                installer: k3s-workspace-managed }
   - { suite: drivers/kubernetes/workspace-operator, environment: ubuntu-k3s,                               installer: k3s-workspace-operator }
+  - { suite: drivers/kubernetes/additional-ca,   environment: ubuntu-k3s-additional-ca,                    installer: k3s }
+  - { suite: features/additional-ca,             environment: ubuntu-k3s-additional-ca,                    installer: k3s }
+  - { suite: features/provider-refresh,          environment: ubuntu-k3s-additional-ca,                    installer: k3s }
+  - { suite: features/provider-rotation,         environment: ubuntu-k3s-additional-ca,                    installer: k3s }
+  - { suite: destructive/kubernetes-additional-ca, environment: ubuntu-k3s-additional-ca,                    installer: k3s-shared-supervisor }
+  - { suite: drivers/kubernetes/additional-ca,   environment: ubuntu-k3s-additional-ca,                    installer: k3s-shared-supervisor }
+  - { suite: features/additional-ca,             environment: ubuntu-k3s-additional-ca,                    installer: k3s-shared-supervisor }
   - { suite: conformance,                        environment: ubuntu-k3s-ipv6,                             installer: k3s-ha }
   - { suite: features/policy-dns-ipv6,           environment: ubuntu-k3s-ipv6,                             installer: k3s-ha }
   - { suite: features/mcp-conformance,           environment: ubuntu-k3s-mcp-conformance,                  installer: k3s }
+  - { suite: features/keycloak-provider-refresh, environment: ubuntu-k3s-keycloak,                         installer: k3s }
+  - { suite: features/oidc-auth,                 environment: ubuntu-k3s-oidc,                             installer: k3s-tls }
+  - { suite: drivers/kubernetes/trace-export,    environment: ubuntu-k3s-otlp,                             installer: k3s }
+  - { suite: features/otlp-relay,                environment: ubuntu-k3s-otlp,                             installer: k3s }

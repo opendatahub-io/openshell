@@ -2,14 +2,30 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Keycloak plus a gateway that signs users in with it, for the oidc-auth
-# suite. The gateway's systemd user unit runs mTLS, which no installer in core
-# runs, so no core row uses this environment.
-args@{ tmachineLib, ... }:
+# suite. testkit connects as an mTLS operator. On Docker the gateway's
+# systemd user unit serves mTLS and an ExecStartPre makes its client
+# certificate an operator's. On k3s the installer must serve mTLS with no
+# unauthenticated users (k3s-tls), and the chart uses the TLS Secrets
+# k3s-tls-secrets.sh makes.
+args@{ pkgs, tmachineLib, ... }:
+let
+  plainUsers = tmachineLib.testEnvFile "oidc" {
+    OPENSHELL_TEST_KEYCLOAK_USER_USERNAME = "user@test";
+    OPENSHELL_TEST_KEYCLOAK_USER_PASSWORD = "user";
+    OPENSHELL_TEST_KEYCLOAK_USER_B_USERNAME = "user-b@test";
+    OPENSHELL_TEST_KEYCLOAK_USER_B_PASSWORD = "user-b";
+  };
+  tlsSecrets = pkgs.runCommand "openshell-test-oidc-tls-secrets" {
+    nativeBuildInputs = [
+      pkgs.openssl
+      pkgs.coreutils
+    ];
+  } (builtins.readFile ./k3s-tls-secrets.sh);
+in
 [
-  (import ../keycloak.nix args)
+  (import ../keycloak args)
   {
     name = "oidc";
-    # Only built and used on Docker so far.
     docker = {
       dirs = tmachineLib.homeDirs "home/tmachine/.config/systemd/user/openshell-gateway.service.d";
       files = [
@@ -25,13 +41,25 @@ args@{ tmachineLib, ... }:
           gid = 1000;
         }
         (tmachineLib.gatewayOverrideFile "oidc" (builtins.readFile ./gateway.toml))
-        (tmachineLib.testEnvFile "oidc" {
-          OPENSHELL_TEST_KEYCLOAK_USER_USERNAME = "user@test";
-          OPENSHELL_TEST_KEYCLOAK_USER_PASSWORD = "user";
-          OPENSHELL_TEST_KEYCLOAK_USER_B_USERNAME = "user-b@test";
-          OPENSHELL_TEST_KEYCLOAK_USER_B_PASSWORD = "user-b";
-        })
+        plainUsers
       ];
+    };
+    k3s = {
+      files = [ plainUsers ];
+      namespace = "openshell";
+      manifests = [ "${tlsSecrets}/tls-secrets.yaml" ];
+      helmValues.gatewayConfig = {
+        "openshell.gateway.oidc" = {
+          issuer = "https://keycloak.keycloak.svc.cluster.local/realms/openshell";
+          audience = "openshell-cli";
+          jwks_ttl_secs = 60;
+          roles_claim = "realm_access.roles";
+          admin_role = "openshell-admin";
+          user_role = "openshell-user";
+          scopes_claim = "scope";
+        };
+        "openshell.gateway.mtls_auth".operator_enabled = true;
+      };
     };
   }
 ]

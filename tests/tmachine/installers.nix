@@ -22,7 +22,8 @@ let
   # (playbooks/openshell-k3s.yaml). Each `fixtures` entry names a
   # playbook, playbooks/k3s-<fixture>.yaml, that stages something the
   # gateway depends on first. `values` are Helm values files applied in order
-  # after the base values, `tls` serves the gateway over mTLS, and `testEnv`
+  # after the base values and the environment's features' values
+  # (helm-values.d), `tls` serves the gateway over mTLS, and `testEnv`
   # is published to tests. `agentSandbox` names a staged Agent Sandbox
   # release other than the baseline (`v1alpha1` or `v1`, after
   # guest-inputs.nix's agentSandboxReleases). `inputs` adds files and `vars`
@@ -189,28 +190,21 @@ in
     fixtures = [ "corporate-proxy" ];
     values = [ (chartValues "values-corporate-proxy.yaml") ];
   })
-  # A gateway trusting an additional destination CA whose key the tests
-  # read.
+  # The default install served over mTLS, with no unauthenticated users:
+  # for gateway-mtls, and for environments whose features set gateway values
+  # that need it (ubuntu-k3s-oidc).
   (k3sInstaller {
-    name = "k3s-additional-ca";
-    fixtures = [ "additional-ca" ];
-    values = [ "${ansible}/playbooks/files/k3s-values-additional-ca.yaml" ];
-  })
-  # Additional destination trust delivered to a one-member shared pool.
-  (k3sInstaller {
-    name = "k3s-additional-ca-shared";
-    fixtures = [ "additional-ca" ];
-    values = [
-      "${ansible}/playbooks/files/k3s-values-additional-ca.yaml"
-      (chartValues "values-supervisor.yaml")
-    ];
+    name = "k3s-tls";
+    values = [ "${ansible}/playbooks/files/k3s-values-authenticated.yaml" ];
     tls = true;
   })
-  # A gateway exporting traces to an OTLP collector.
+  # The example content-guard middleware on the node, registered for
+  # supervisors, for the middleware-http-hooks suite. The guard is built from
+  # the commit under test, so it is an install-time choice.
   (k3sInstaller {
-    name = "k3s-otlp";
-    fixtures = [ "otlp" ];
-    values = [ (chartValues "values-otlp.yaml") ];
+    name = "k3s-middleware-http-hooks";
+    fixtures = [ "content-guard" ];
+    inputs.content_guard_binary = "test-fixtures/${muslTarget}/supervisor-middleware-content-guard";
   })
   # A one-member shared supervisor pool that tests scale with Helm.
   (k3sInstaller {

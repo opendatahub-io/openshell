@@ -96,7 +96,7 @@ Nothing relies on byte-identical outputs: an environment records a digest of its
 | `run-in-vm.nix` | Runs a VM inside a Nix build and collects its output (base extraction, package-manager layers) |
 | `layers.nix` | File-layer primitives (`mkLayer`, `unit`, `gatewayOverrideFile`, `testEnvFile`, `homeDirs`, `containerFile`), inputs disks (`mkInputsDisk`), and the wiring of the files below |
 | `boot.nix` | Shared boot configuration combined with Ubuntu or Fedora settings, including `tmachine-ready.target` and the inputs disk mount |
-| `runtimes/` | One file per container runtime: its base layer (`baseDocker`, `basePodmanRootful`/`basePodmanRootless`, `baseK3s`), and Podman's Quadlet fixture helper and k3s's images |
+| `runtimes/` | One file per container runtime: its base layer (`baseDocker`, `basePodmanRootful`/`basePodmanRootless`, `baseK3s`), and Podman's Quadlet fixture helper and k3s's images; `k3s-fixture.nix` renders a k3s implementation's `kubernetes` block |
 | `apply-feature.nix` | `applyFeature`: validates a feature's fields and turns it into layers and images for a base's runtime |
 | `features/` | Features, `<feature>.nix` or `<feature>/default.nix` with its config files and scripts beside it: each a declarative attrset built only with `tmachineLib`, saying nothing about which environments use it |
 | `lib.nix` | The library the flake exports as `lib.<system>.tmachine`: `mkEnvironment` (applies features to a base, merges their images and install hooks) and `mkTmachine` |
@@ -196,7 +196,7 @@ Choose one of two forms. A **universal feature** works on every base, including 
 }
 ```
 
-A **runtime-specific feature** provides a complete implementation for each supported runtime (`docker`, `podman`, or `k3s`). Share identical implementations with a Nix binding, as in [Keycloak](features/keycloak.nix):
+A **runtime-specific feature** provides a complete implementation for each supported runtime (`docker`, `podman`, or `k3s`). Share identical implementations with a Nix binding, as in [Keycloak](features/keycloak/default.nix):
 
 ```nix
 let
@@ -209,9 +209,9 @@ in
 }
 ```
 
-tmachine selects exactly one implementation. This example fails on k3s and plain bases. Only `name` and runtime keys may appear at the top level in this form. There is no inheritance or merging between implementations. See [OTLP](features/otlp/default.nix) for a Podman-only container.
+tmachine selects exactly one implementation. This example fails on k3s and plain bases. Only `name` and runtime keys may appear at the top level in this form. There is no inheritance or merging between implementations. See [OTLP](features/otlp/default.nix) for a fixture with Podman and k3s implementations.
 
-Implementation fields go beside `name` for universal features or inside the selected runtime for runtime-specific features. `container` and `driverSettings` are only valid inside `docker` and `podman`.
+Implementation fields go beside `name` for universal features or inside the selected runtime for runtime-specific features. `container` and `driverSettings` are only valid inside `docker` and `podman`. The cluster fields (`namespace` through `helmValues` below) are only valid inside `k3s`, and rely on k3s itself, not just Kubernetes.
 
 | Field | What it adds |
 |---|---|
@@ -219,6 +219,11 @@ Implementation fields go beside `name` for universal features or inside the sele
 | `images` | `[ { path; src; zstd ? false; } ]` on the environment's inputs disk. Use relative destinations without empty, `.` or `..` components. |
 | `container` | `{ name; image; ready; ports; env; volumes; args; }`: a Podman Quadlet container (rootful or rootless) or a Docker unit running `docker run`. `image` comes from `tmachineLib.image` and goes on the inputs disk; `ready` is a host command that succeeds once it's usable, which `tmachine-ready.target` waits for |
 | `driverSettings` | Requires a feature name matching `^[a-z0-9][a-z0-9-]*$`. Gateway settings for the environment's compute driver, written under `[openshell.drivers.<docker\|podman>]` |
+| `namespace`, `manifests` | k3s only. `manifests` go in k3s's auto-apply directory, after a Namespace object for `namespace` if given; fill in values such as the image with `pkgs.replaceVars` (see Keycloak) |
+| `helmChart` | k3s only, instead of `manifests`: `{ src; values; }`, an upstream chart installed by k3s's Helm controller into `namespace` |
+| `ready`, `setup` | k3s only. `ready` lists workloads (`deployment/x`) in `namespace` whose rollout `tmachine-ready.target` waits for; `setup` is a script run once per disk after them (`kubectl` works), which may write `env.d` files |
+| `airgapImages` | k3s only. Images from `tmachineLib.image` in the inputs disk's `k3s-airgap-images/`, which k3s imports |
+| `helmValues` | k3s only. Values for OpenShell's chart, including gateway settings as `gatewayConfig` (`"openshell.gateway.otlp".endpoint = ...`), in `helm-values.d/<name>.yaml`, which the k3s installer applies before its own values. Helm keeps only the last value at a path, so an environment fails to evaluate when two features set the same path |
 | `install` | `{ playbooks; inputs; vars; }`, run at install time, for things built from the commit under test (`middleware-http-hooks`) |
 
 1. Add `tests/tmachine/features/<feature>.nix`, or `features/<feature>/default.nix` with its config files and scripts beside it (read them with `builtins.readFile ./<file>`). It's a function of `{ pkgs, tmachineLib, muslTarget, ... }` returning the attrset (or a list of them, as `oidc` adds `keycloak`).
@@ -226,7 +231,7 @@ Implementation fields go beside `name` for universal features or inside the sele
    - Use only `tmachineLib`, so the feature works from another repository as is. Run `git add` on new files so Nix flakes can see them.
 2. List the environments that use it: in core, add the feature and its bases to `featureBases` in `config.nix`, which builds `<base>-<feature>`; reference that in `tests/suites/ci-matrix.yaml`.
 
-k3s environments still set up most fixtures with Ansible at install time (`ansible/playbooks/k3s-*.yaml` and the `k3s-*` installers); only `ipv6` is a feature on `ubuntu-k3s` so far.
+On `ubuntu-k3s`, `additional-ca`, `ipv6`, `keycloak`, `oidc` and `otlp` are features. PostgreSQL, OpenBao, SPIRE, the corporate proxy and the content guard are still set up with Ansible at install time (`ansible/playbooks/k3s-*.yaml` and the `k3s-*` installers). Installers stay for choices made at install time: TLS, HA, the Agent Sandbox release, things built from the commit under test.
 
 ## When a layer isn't enough
 

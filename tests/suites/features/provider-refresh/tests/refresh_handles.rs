@@ -4,14 +4,15 @@
 //! Refresh-managed workload credential handles.
 //!
 //! The test serves a token issuer and a resource from one host server. The
-//! gateway calls the issuer on `127.0.0.1`, so the gateway must run on the
-//! machine that runs the tests; the sandbox reaches the resource through
-//! `host.openshell.internal`.
+//! gateway calls the issuer on `127.0.0.1` when it runs on the machine that
+//! runs the tests, or as `host.openshell.internal` over HTTPS
+//! ([`provider_refresh::GATEWAY_REMOTE_ENV`]); the sandbox reaches the
+//! resource through `host.openshell.internal`.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use host_server_support::{HttpRecorder, Request, Response, TEST_HOST};
-use provider_refresh::{Case, Tokens, check_rotations_and_revocation};
+use host_server_support::{Request, Response};
+use provider_refresh::{Case, GatewayServer, Tokens, check_rotations_and_revocation};
 use serde_json::json;
 use testkit::sdk::raw::proto;
 use testkit::{Context, PYTHON_BINARIES};
@@ -43,30 +44,30 @@ async fn long_running_process_survives_rotations_and_reconfigure_revokes(
 ) -> testkit::Result {
     let tokens = Tokens::default();
     let issuer = issuer(&tokens).await?;
-    let port = issuer.port;
+    let port = issuer.server.port;
     let case = Case {
         name: "refresh",
         token_env: TOKEN_ENV,
         strategy: proto::ProviderCredentialRefreshStrategy::Oauth2ClientCredentials,
         cli_strategy: "oauth2-client-credentials",
-        token_url: format!("http://127.0.0.1:{port}/token"),
+        token_url: format!("{}/token", issuer.gateway_origin),
         material: &[("client_id", "e2e-client")],
         secret_material: &[("client_secret", "e2e-client-secret")],
         port,
         path: "/probe",
         binaries: PYTHON_BINARIES,
-        probe: probe(&format!("http://{TEST_HOST}:{port}/probe")),
+        probe: probe(&format!("{}/probe", issuer.sandbox_origin)),
     };
-    check_rotations_and_revocation(cx, &case, &tokens, &[&issuer]).await
+    check_rotations_and_revocation(cx, &case, &tokens, &[&issuer.server]).await
 }
 
 /// An OAuth issuer and the resource it guards. Each `POST /token` mints a
 /// token. `GET /probe` answers `204` to the current token, as a bearer token
 /// or as the password of HTTP Basic `x-access-token`, and `401` to anything
 /// else.
-async fn issuer(tokens: &Tokens) -> testkit::Result<HttpRecorder> {
+async fn issuer(tokens: &Tokens) -> testkit::Result<GatewayServer> {
     let tokens = tokens.clone();
-    HttpRecorder::serve(
+    GatewayServer::serve(
         move |request: &Request| match (request.method(), request.path()) {
             ("POST", "/token") => Response::json(&json!({
                 "access_token": tokens.mint("access-token"),

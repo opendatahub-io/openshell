@@ -8,9 +8,10 @@
 //! The servers run on the test host with a certificate signed by the
 //! environment's additional CA ([`TestCa::from_env`]), so supervisors trust
 //! them only through `additional_ca_bundle`. Sandboxes reach them by
-//! [`TEST_HOST`], and by the host's primary IPv4 address for the wrong-host
-//! checks. That address differs from the one [`TEST_HOST`] leads to: Docker's
-//! bridge gateway, or the supervisor's loopback with Podman.
+//! [`TEST_HOST`], and by another of the host's addresses for the wrong-host
+//! checks ([`SECOND_HOST_ADDRESS_ENV`]), which must differ from the one
+//! [`TEST_HOST`] leads to: Docker's bridge gateway, the supervisor's loopback
+//! with Podman, or the node address on k3s.
 //!
 //! Only the servers and the provider CLI see the keys. A client reports
 //! status fields only, and the helpers here fail without echoing any output
@@ -127,7 +128,7 @@ pub struct Backends {
 
 impl Backends {
     pub async fn start(credential: Credential, keys: &[String; 2]) -> Result<Self> {
-        let other_host = primary_ipv4()?;
+        let other_host = second_host_address()?;
         let identity = TestCa::from_env()?.leaf(&[TEST_HOST, &other_host])?;
         let counts = Arc::new(Mutex::new(Counts::default()));
         let keys = Arc::new(keys.clone());
@@ -155,7 +156,7 @@ impl Backends {
         self.servers[1].port
     }
 
-    /// The test host's primary IPv4 address.
+    /// Another address of the test host ([`second_host_address`]).
     pub fn other_host(&self) -> &str {
         &self.other_host
     }
@@ -296,6 +297,20 @@ fn respond(
         }
     };
     Response::json(&reply).status(if valid { 200 } else { 401 })
+}
+
+/// Another address sandboxes reach the test host by, which tests publish
+/// when the test host's primary address is the one [`TEST_HOST`] leads to,
+/// as on k3s.
+pub const SECOND_HOST_ADDRESS_ENV: &str = "OPENSHELL_TEST_SECOND_HOST_ADDRESS";
+
+/// An address of the test host other than the one [`TEST_HOST`] leads to:
+/// [`SECOND_HOST_ADDRESS_ENV`], or the primary IPv4 address.
+fn second_host_address() -> Result<String> {
+    match std::env::var(SECOND_HOST_ADDRESS_ENV) {
+        Ok(address) if !address.is_empty() => Ok(address),
+        _ => primary_ipv4(),
+    }
 }
 
 /// The address this host sends from on its default route.

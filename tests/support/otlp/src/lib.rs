@@ -9,9 +9,8 @@
 //! `OPENSHELL_TEST_OTLP_*` variables. The collector appends each trace export
 //! to a JSONL log, one OTLP/JSON `ExportTraceServiceRequest` per line, as the
 //! OpenTelemetry Collector's file exporter writes it. Under
-//! `openshell-test-runner`, the tmachine `<podman base>-otlp` environments
-//! (`tests/tmachine/features/otlp/default.nix`) and the `k3s-otlp` installer
-//! (`k3s-otlp.yaml`) do that; against your own
+//! `openshell-test-runner`, the tmachine `<base>-otlp` environments
+//! (`tests/tmachine/features/otlp/default.nix`) do that; against your own
 //! deployment, set them yourself:
 //!
 //! | Variable | Example |

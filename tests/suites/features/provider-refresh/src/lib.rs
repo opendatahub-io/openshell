@@ -9,10 +9,51 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use host_server_support::{HttpRecorder, TEST_HOST};
+use host_server_support::{HttpRecorder, Request, Response, TEST_HOST, TestCa};
 use testkit::policy::{self, Access, Endpoint as _};
 use testkit::sdk::raw::proto;
 use testkit::{Context, Credential, Poll, Profile, Result, Sandbox, poll_until};
+
+/// Set (to anything) when the gateway doesn't run on the test host, as in a
+/// k3s pod. The gateway then calls the test host's servers as [`TEST_HOST`]
+/// over HTTPS, with a certificate from the environment's additional CA, which
+/// it must trust. Unset, it calls them on `127.0.0.1` over plain HTTP, which
+/// token endpoints accept only on loopback.
+pub const GATEWAY_REMOTE_ENV: &str = "OPENSHELL_TEST_GATEWAY_REMOTE";
+
+/// A server on the test host that the gateway calls, such as a token issuer.
+pub struct GatewayServer {
+    pub server: HttpRecorder,
+    /// The server's origin for the gateway, such as `http://127.0.0.1:1234`.
+    pub gateway_origin: String,
+    /// The server's origin for sandboxes, through [`TEST_HOST`].
+    pub sandbox_origin: String,
+}
+
+impl GatewayServer {
+    /// Serve `handler` where the gateway can call it ([`GATEWAY_REMOTE_ENV`]).
+    pub async fn serve(
+        handler: impl Fn(&Request) -> Response + Send + Sync + 'static,
+    ) -> Result<Self> {
+        if std::env::var_os(GATEWAY_REMOTE_ENV).is_none() {
+            let server = HttpRecorder::serve(handler).await?;
+            let port = server.port;
+            return Ok(Self {
+                server,
+                gateway_origin: format!("http://127.0.0.1:{port}"),
+                sandbox_origin: format!("http://{TEST_HOST}:{port}"),
+            });
+        }
+        let identity = TestCa::from_env()?.leaf(&[TEST_HOST])?;
+        let server = HttpRecorder::serve_tls(&identity, handler).await?;
+        let origin = format!("https://{TEST_HOST}:{}", server.port);
+        Ok(Self {
+            server,
+            gateway_origin: origin.clone(),
+            sandbox_origin: origin,
+        })
+    }
+}
 
 /// The credential value the provider starts with, before any refresh.
 pub const BOOTSTRAP_TOKEN: &str = "bootstrap-token";

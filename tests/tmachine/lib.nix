@@ -64,6 +64,34 @@ rec {
         "zstd"
       ];
       invalidPart = part: part == "" || part == "." || part == "..";
+      # k3s implementations give OpenShell's chart values in their own files,
+      # and Helm keeps only the last value at a path (a list is replaced
+      # whole), so two features must not set the same path. Merge trees whose
+      # leaves name the feature, failing where both sides have a leaf.
+      helmOwners =
+        let
+          owner =
+            tree: if builtins.isString tree then tree else lib.head (lib.collect builtins.isString tree);
+          claim =
+            path: taken: new:
+            lib.foldl' (
+              acc: key:
+              if !(acc ? ${key}) then
+                acc // { ${key} = new.${key}; }
+              else if builtins.isAttrs acc.${key} && builtins.isAttrs new.${key} then
+                acc // { ${key} = claim (path ++ [ key ]) acc.${key} new.${key}; }
+              else
+                throw "environment ${name}: ${owner acc.${key}} and ${owner new.${key}} both set Helm value ${
+                  lib.concatStringsSep "." (path ++ [ key ])
+                }"
+            ) taken (builtins.attrNames new);
+        in
+        lib.foldl' (
+          taken: a:
+          claim [ ] taken (
+            lib.mapAttrsRecursiveCond (value: !lib.isDerivation value) (_: _: a.name) a.helmValues
+          )
+        ) { } applied;
       # One entry per path; the same path from two layers must be the same
       # file.
       imageList = lib.foldl' (
@@ -114,7 +142,7 @@ rec {
         vars = mergeHookValues "vars";
       };
     in
-    builtins.deepSeq mergedInstall.inputs (
+    builtins.deepSeq [ helmOwners mergedInstall.inputs ] (
       builtins.deepSeq mergedInstall.vars (
         {
           inherit name;

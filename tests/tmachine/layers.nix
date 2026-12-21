@@ -217,6 +217,7 @@ let
       guestInputs
       mkLayer
       unit
+      testEnvFile
       ;
   };
 in
@@ -240,5 +241,6 @@ in
       docker = docker.dockerFixture;
       podman = podman.podmanFixture;
     };
+    k3sFixture = k3s.fixture;
   };
 }

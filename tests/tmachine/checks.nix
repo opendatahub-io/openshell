@@ -161,6 +161,22 @@ in
               inherit rootless;
             }
           ).layers;
+      k3sConsumer = library.mkEnvironment {
+        name = "k3s-consumer";
+        base = bases.ubuntu-k3s;
+        features = [
+          features.otlp
+          features.oidc
+        ];
+      };
+      k3sConflict = library.mkEnvironment {
+        name = "k3s-conflict";
+        base = bases.ubuntu-k3s;
+        features = [
+          features.keycloak
+          features.additional-ca
+        ];
+      };
       duplicateImage =
         path: zstd:
         library.mkEnvironment {
@@ -223,15 +239,19 @@ in
     } "k3s" false;
     assert expect features.keycloak "docker" true;
     assert expect features.keycloak "podman" true;
-    assert expect features.keycloak "k3s" false;
+    assert expect features.keycloak "k3s" true;
     assert expect features.otlp "podman" true;
     assert expect features.otlp "docker" false;
+    assert expect features.otlp "k3s" true;
     assert expect features.ipv6 "k3s" true;
     assert expect features.ipv6 "podman" false;
-    assert expect features.additional-ca "none" true;
+    # A universal feature runs on a plain base.
+    assert expect consumerFile "none" true;
+    assert expect features.additional-ca "none" false;
     assert expect features.additional-ca "k3s" true;
     assert expect features.oidc "docker" true;
     assert expect features.oidc "podman" false;
+    assert expect features.oidc "k3s" true;
     assert expect features.podman-userns.auto "podman" true;
     assert expect features.podman-userns.auto "docker" false;
     assert expect features.cdi "none" false;
@@ -245,6 +265,52 @@ in
       name = "typo";
       contianer = { };
     } "docker" false;
+    # k3s implementations: cluster fields are checked, and only k3s takes
+    # them; a chart with a setup script evaluates.
+    assert expect {
+      name = "typo";
+      k3s.manfests = [ ];
+    } "k3s" false;
+    assert expect {
+      name = "wrong-runtime";
+      docker.manifests = [ ];
+    } "docker" false;
+    assert expect {
+      name = "both";
+      k3s = {
+        namespace = "x";
+        manifests = [ (pkgs.writeText "m.yaml" "") ];
+        helmChart.src = pkgs.writeText "c.tgz" "";
+      };
+    } "k3s" false;
+    assert expect {
+      name = "no-namespace";
+      k3s.ready = [ "deployment/x" ];
+    } "k3s" false;
+    assert expect {
+      name = "chart";
+      k3s = {
+        namespace = "x";
+        helmChart = {
+          src = pkgs.writeText "c.tgz" "";
+          values.replicas = 1;
+        };
+        ready = [ "deployment/x" ];
+        setup = pkgs.writeText "setup.sh" "";
+        helmValues.gatewayConfig."openshell.gateway.otlp".endpoint = "http://x";
+      };
+    } "k3s" true;
+    # k3s imports a k3s implementation's images.
+    assert lib.assertMsg (
+      map (image: image.path) (layers.applyFeature features.otlp targets.k3s).images == [
+        "k3s-airgap-images/${(builtins.head features.otlp.k3s.airgapImages).name}.zst"
+      ]
+    ) "tmachine-layers: otlp's image isn't staged for k3s";
+    # Two features setting the same chart value fail instead of one silently
+    # winning: keycloak and additional-ca each set the gateway's trust.
+    assert lib.assertMsg (
+      !(builtins.tryEval k3sConflict.disk.drvPath).success
+    ) "tmachine-layers: keycloak and additional-ca on k3s should conflict";
     pkgs.runCommand "tmachine-layers-check"
       {
         nativeBuildInputs = [
@@ -276,6 +342,7 @@ in
         grep -q '^z /opt ' "$rules"
         if grep -q '^z /opt/override ' "$rules"; then exit 1; fi
         echo "consumer environment: ${builtins.unsafeDiscardStringContext consumer.disk.drvPath}" > "$out"
+        echo "k3s consumer environment: ${builtins.unsafeDiscardStringContext k3sConsumer.disk.drvPath}" >> "$out"
       '';
 
   # Evaluates a flake-parts consumer of flakeModules.tmachine: core's

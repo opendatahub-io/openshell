@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Keycloak in k3s, over HTTPS at its Service name with the feature's
+# build-time certificate. default.nix fills in the image, the Service name
+# and its fixed ClusterIP, which the node resolves the name to (k3s-setup.sh)
+# without cluster DNS. Keycloak listens on 443 itself so its URLs carry no
+# port.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keycloak
+  namespace: keycloak
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: keycloak
+  template:
+    metadata:
+      labels:
+        app: keycloak
+    spec:
+      securityContext:
+        sysctls:
+          - name: net.ipv4.ip_unprivileged_port_start
+            value: "0"
+      containers:
+        - name: keycloak
+          image: "@image@"
+          imagePullPolicy: Never
+          args: [start-dev, --import-realm]
+          env:
+            - { name: KEYCLOAK_ADMIN, value: admin }
+            - { name: KEYCLOAK_ADMIN_PASSWORD, value: admin }
+            - { name: KC_HOSTNAME, value: "@host@" }
+            - { name: KC_HOSTNAME_STRICT_HTTPS, value: "true" }
+            - { name: KC_HTTPS_PORT, value: "443" }
+            - { name: KC_HTTPS_CERTIFICATE_FILE, value: /etc/keycloak-tls/tls.crt }
+            - { name: KC_HTTPS_CERTIFICATE_KEY_FILE, value: /etc/keycloak-tls/tls.key }
+          ports:
+            - containerPort: 443
+          readinessProbe:
+            httpGet:
+              path: /realms/openshell
+              port: 443
+              scheme: HTTPS
+            periodSeconds: 5
+          volumeMounts:
+            - name: realm
+              mountPath: /opt/keycloak/data/import/realm.json
+              readOnly: true
+            - { name: tls, mountPath: /etc/keycloak-tls, readOnly: true }
+      volumes:
+        - name: realm
+          hostPath: { path: /etc/openshell-test/keycloak/realm.json, type: File }
+        - name: tls
+          hostPath: { path: /etc/openshell-test/keycloak/tls, type: Directory }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak
+  namespace: keycloak
+spec:
+  clusterIP: "@address@"
+  selector:
+    app: keycloak
+  ports:
+    - { name: https, port: 443, targetPort: 443 }

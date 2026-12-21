@@ -228,17 +228,6 @@ in
       x86_64 = "sha256-ukhQFnnfwtscjpVfxJy3VEVQFPhSLCOaPqZDHOJogas=";
     };
   };
-  # The OTLP collector the k3s-otlp installer deploys
-  # (tests/support/kube/fixtures/otlp-collector.yaml).
-  otlpCollectorImage = image {
-    name = "ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector";
-    tag = "0.166.0";
-    digest = "sha256:5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334";
-    hash = {
-      aarch64 = "sha256-AoS5RRFoUdwI2f4y5c1M6qcFBzrbx2c7edeaIobbm1k=";
-      x86_64 = "sha256-glZA3nfwajR7MmoAqkKTPV+K50BNIdYNHPir7j2kKBg=";
-    };
-  };
   # The images `helm install` of spireChart runs on the k3s cluster, with the
   # k3s-spire values. The chart refers to chainguard/bash by
   # digest, which a pre-imported image can't satisfy; layers.baseK3s stages

@@ -6,7 +6,7 @@
 # install:
 #
 # - openshell_k3s_values_<NN>: Helm values files, applied in order after the
-#   base values below.
+#   base values below and the environment's /etc/openshell-test/helm-values.d.
 # - openshell_k3s_tls: "true" serves the gateway over mTLS and registers the
 #   client with the chart's client certificate.
 # - openshell_k3s_agent_sandbox: the staged Agent Sandbox release to install
@@ -102,24 +102,8 @@
     # address must be the one of the node the tests run on. QEMU user
     # networking gives every boot the same guest address (10.0.2.15), so the
     # value stays valid when the disk is reused.
-    # The first address is IPv4, or IPv6 on an IPv6-only cluster
-    # (the k3s-ipv6 feature layer).
     - name: Discover the K3s node address
-      ansible.builtin.command:
-        argv:
-          - /usr/local/bin/k3s
-          - kubectl
-          - --request-timeout=10s
-          - get
-          - nodes
-          - --output=jsonpath={.items[0].status.addresses[?(@.type=="InternalIP")].address}
-      register: k3s_node_address
-      changed_when: false
-      until: >-
-        k3s_node_address.rc == 0
-        and k3s_node_address.stdout.split() | length > 0
-      retries: 30
-      delay: 2
+      ansible.builtin.include_tasks: k3s-node-address.yaml
 
     - name: Check the K3s cluster has a single node
       ansible.builtin.command:
@@ -127,11 +111,6 @@
       register: k3s_nodes
       changed_when: false
       failed_when: k3s_nodes.rc != 0 or k3s_nodes.stdout_lines | length != 1
-
-    - name: Select the K3s node address
-      ansible.builtin.set_fact:
-        k3s_node_ip: "{{ k3s_node_address.stdout.split()[0] }}"
-        k3s_ipv6: "{{ ':' in k3s_node_address.stdout.split()[0] }}"
 
     - name: Write OpenShell Helm values
       ansible.builtin.copy:
@@ -208,6 +187,15 @@
           - --timeout=300s
       changed_when: false
 
+    # Feature layers put the chart values they need here
+    # (runtimes/k3s-fixture.nix: `helmValues`), and so do fixtures
+    # (k3s-content-guard.yaml).
+    - name: Find the environment's Helm values
+      ansible.builtin.find:
+        paths: /etc/openshell-test/helm-values.d
+        patterns: "*.yaml"
+      register: k3s_environment_values
+
     - name: Install OpenShell Helm chart
       ansible.builtin.command:
         argv: >-
@@ -216,6 +204,8 @@
              '/var/lib/openshell/artifacts/helm-chart.tgz',
              '--namespace', 'openshell', '--create-namespace',
              '--values', '/var/lib/openshell/artifacts/values.yaml']
+            + (k3s_environment_values.files | map(attribute='path') | sort
+               | map('regex_replace', '^', '--values=') | list)
             + (k3s_values
                | map('regex_replace', '^', '--values=/var/lib/openshell/artifacts/')
                | map('regex_replace', '$', '.yaml') | list)

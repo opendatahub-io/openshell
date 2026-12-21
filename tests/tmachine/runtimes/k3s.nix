@@ -5,9 +5,17 @@
   guestInputs,
   mkLayer,
   unit,
+  testEnvFile,
 }:
 let
   lib = pkgs.lib;
+  # A pinned image on the inputs disk for k3s to import.
+  airgapImage = image: {
+    path = "k3s-airgap-images/${image.name}.zst";
+    src = image;
+    zstd = true;
+  };
+
   # The k3s base's images, on its inputs disk; k3s imports them from
   # agent/images/ at startup.
   k3sImages = [
@@ -16,24 +24,16 @@ let
       src = guestInputs.k3sAirgapImages;
     }
   ]
-  ++
-    map
-      (image: {
-        path = "k3s-airgap-images/${image.name}.zst";
-        src = image;
-        zstd = true;
-      })
-      (
-        [
-          guestInputs.agentSandboxImage
-          guestInputs.postgresImage
-          guestInputs.openbaoImage
-          guestInputs.otlpCollectorImage
-        ]
-        ++ guestInputs.spireImages
-        ++ guestInputs.envoyGatewayImages
-        ++ map (release: release.image) (builtins.attrValues guestInputs.agentSandboxReleases)
-      );
+  ++ map airgapImage (
+    [
+      guestInputs.agentSandboxImage
+      guestInputs.postgresImage
+      guestInputs.openbaoImage
+    ]
+    ++ guestInputs.spireImages
+    ++ guestInputs.envoyGatewayImages
+    ++ map (release: release.image) (builtins.attrValues guestInputs.agentSandboxReleases)
+  );
 
   baseK3s = mkLayer {
     name = "base-k3s";
@@ -59,6 +59,14 @@ let
       "var/lib/rancher/k3s/agent/images"
     ];
     files = [
+      # The gateway runs in a pod, so it reaches test servers on the node by
+      # the name sandboxes use (provider-refresh). Pods reach the node at the
+      # cni0 bridge address too, k3s's default IPv4 pod network
+      # (provider-rotation's wrong-host checks).
+      (testEnvFile "k3s" {
+        OPENSHELL_TEST_GATEWAY_REMOTE = "1";
+        OPENSHELL_TEST_SECOND_HOST_ADDRESS = "10.42.0.1";
+      })
       {
         path = "usr/local/bin/k3s";
         src = "${guestInputs.k3sBinary}";
@@ -90,10 +98,6 @@ let
       {
         path = "var/lib/openshell/k3s/postgres.yaml";
         src = "postgres.yaml";
-      }
-      {
-        path = "var/lib/openshell/k3s/otlp-collector.yaml";
-        src = "${../../support/kube/fixtures/otlp-collector.yaml}";
       }
       {
         path = "var/lib/openshell/k3s/envoy-gateway-install.yaml";
@@ -184,5 +188,17 @@ let
   };
 in
 {
-  inherit k3sImages baseK3s;
+  inherit
+    k3sImages
+    baseK3s
+    airgapImage
+    ;
+  # A k3s implementation's cluster fields (apply-feature.nix).
+  fixture = import ./k3s-fixture.nix {
+    inherit
+      pkgs
+      unit
+      airgapImage
+      ;
+  };
 }

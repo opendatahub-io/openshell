@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# A k3s installer fixture: the example content-guard middleware on the node,
+# behind a selectorless Service, for the middleware-http-hooks suite.
+# Supervisors dial middleware through cluster DNS, which has no
+# host.openshell.internal, so the guard is registered at the Service's name,
+# in Helm values openshell-k3s.yaml applies.
+---
+- name: Run the content guard
+  ansible.builtin.import_playbook: content-guard.yaml
+  vars:
+    # Every address, so pods reach it; the test VM is private.
+    content_guard_bind_address: 0.0.0.0
+    content_guard_endpoint: http://openshell-test-content-guard.openshell.svc.cluster.local:50881
+
+- name: Put a Service in front of the content guard and register it
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Discover the K3s node address
+      ansible.builtin.include_tasks: k3s-node-address.yaml
+
+    - name: Create the OpenShell namespace
+      ansible.builtin.include_tasks: k3s-namespace.yaml
+      vars:
+        k3s_namespace: openshell
+
+    - name: Apply the content guard Service
+      ansible.builtin.include_tasks: k3s-apply.yaml
+      vars:
+        k3s_apply_namespace: openshell
+        k3s_apply_manifest:
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: openshell-test-content-guard
+          spec:
+            ports:
+              - name: grpc
+                port: 50881
+                targetPort: 50881
+
+    - name: Point the Service at the node
+      ansible.builtin.include_tasks: k3s-apply.yaml
+      vars:
+        k3s_apply_namespace: openshell
+        k3s_apply_manifest:
+          apiVersion: discovery.k8s.io/v1
+          kind: EndpointSlice
+          metadata:
+            name: openshell-test-content-guard
+            labels:
+              kubernetes.io/service-name: openshell-test-content-guard
+          addressType: "{{ 'IPv6' if k3s_ipv6 | bool else 'IPv4' }}"
+          endpoints:
+            - addresses: ["{{ k3s_node_ip }}"]
+          ports:
+            - name: grpc
+              port: 50881
+              protocol: TCP
+
+    - name: Create the Helm values directory
+      ansible.builtin.file:
+        path: /etc/openshell-test/helm-values.d
+        state: directory
+        mode: "0755"
+
+    - name: Register the content guard for supervisors
+      ansible.builtin.copy:
+        dest: /etc/openshell-test/helm-values.d/content-guard.yaml
+        mode: "0644"
+        content: >-
+          {{ {'gatewayConfig': {'openshell.supervisor':
+          {'middleware': [content_guard_registration]}}} | to_json }}
