@@ -3664,13 +3664,9 @@ impl InstancePlacement for PoolPlacement {
     fn warm_pool_targets(
         &self,
         sandbox_id: Option<String>,
-        recorded_only: bool,
     ) -> PlacementFuture<Vec<openshell_supervisor_control::warm_pool::WarmPoolTarget>> {
         let pool = self.0.clone();
-        Box::pin(async move {
-            pool.warm_pool_targets(sandbox_id.as_deref(), recorded_only)
-                .await
-        })
+        Box::pin(async move { pool.warm_pool_targets(sandbox_id.as_deref()).await })
     }
 
     fn warm_pool_state(
@@ -3685,9 +3681,12 @@ impl InstancePlacement for PoolPlacement {
     fn update_warm_pool(
         &self,
         update: openshell_supervisor_control::warm_pool::WarmPoolUpdate,
+        leadership: openshell_supervisor_control::warm_pool::Leadership,
     ) -> PlacementFuture<bool> {
         let pool = self.0.clone();
-        Box::pin(detached(async move { pool.update_warm_pool(update).await }))
+        Box::pin(detached(async move {
+            pool.update_warm_pool(update, leadership).await
+        }))
     }
     fn retire_preparation(
         &self,

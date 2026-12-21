@@ -2594,6 +2594,8 @@ pub struct ComputeDriverBuildContext<'a> {
     shutdown_rx: watch::Receiver<bool>,
     shared_supervision: &'a OnceLock<openshell_supervisor_control::SharedSupervision>,
     dedicated_warm_supervision: &'a OnceLock<openshell_supervisor_control::SharedSupervision>,
+    /// Shared by both supervision handles and the compute runtime.
+    reconciler_leadership: openshell_supervisor_control::warm_pool::ReconcilerLeadership,
     /// Recovery deadline from `[openshell.gateway.supervisor_pool]`, when
     /// configured.
     supervisor_recovery_timeout_secs: Option<u32>,
@@ -2644,7 +2646,11 @@ impl ComputeDriverBuildContext<'_> {
     /// This does not enable the shared supervisor stream or mint host tokens.
     pub fn dedicated_warm_supervision(&self) -> openshell_supervisor_control::SharedSupervision {
         self.dedicated_warm_supervision
-            .get_or_init(openshell_supervisor_control::SharedSupervision::new)
+            .get_or_init(|| {
+                openshell_supervisor_control::SharedSupervision::with_reconciler_leadership(
+                    self.reconciler_leadership.clone(),
+                )
+            })
             .clone()
     }
 
@@ -2658,7 +2664,10 @@ impl ComputeDriverBuildContext<'_> {
     pub fn shared_supervision(&self) -> openshell_supervisor_control::SharedSupervision {
         self.shared_supervision
             .get_or_init(|| {
-                let supervision = openshell_supervisor_control::SharedSupervision::new();
+                let supervision =
+                    openshell_supervisor_control::SharedSupervision::with_reconciler_leadership(
+                        self.reconciler_leadership.clone(),
+                    );
                 if let Some(recovery_timeout_secs) = self.supervisor_recovery_timeout_secs {
                     supervision.set_recovery_timeout_secs(recovery_timeout_secs);
                 }
@@ -2809,6 +2818,8 @@ async fn build_compute_runtime(
         ConfiguredComputeDriver::Registered(registration) => {
             let shared_supervision = OnceLock::new();
             let dedicated_warm_supervision = OnceLock::new();
+            let reconciler_leadership =
+                openshell_supervisor_control::warm_pool::ReconcilerLeadership::default();
             let build_context = ComputeDriverBuildContext {
                 config: ComputeDriverConfigContext {
                     driver_name: &registration.name,
@@ -2820,6 +2831,7 @@ async fn build_compute_runtime(
                 shutdown_rx,
                 shared_supervision: &shared_supervision,
                 dedicated_warm_supervision: &dedicated_warm_supervision,
+                reconciler_leadership: reconciler_leadership.clone(),
                 gateway_launch_signing_enabled: config.gateway_jwt.is_some(),
                 supervisor_recovery_timeout_secs: supervisor_pool
                     .and_then(|pool| pool.recovery_timeout_secs),
@@ -2855,6 +2867,7 @@ async fn build_compute_runtime(
                     Error::execution(format!("failed to create compute runtime: {error}"))
                 })?
                 .with_dedicated_warm_supervision(dedicated_warm_supervision.into_inner())
+                .with_reconciler_leadership(reconciler_leadership)
                 .with_supervisor_host(supervisor_host)
                 .with_image_update_driver(image_updates),
                 ComputeDriverInstance::ManagedRemote(_) if supervisor_host.is_some() => {
@@ -3522,6 +3535,8 @@ mod tests {
                 detected: crate::DetectedSlot::default(),
                 image_preparation_timeout: Duration::from_mins(30),
                 dedicated_warm_supervision: &std::sync::OnceLock::new(),
+                reconciler_leadership:
+                    openshell_supervisor_control::warm_pool::ReconcilerLeadership::default(),
                 supervisor_recovery_timeout_secs: configured,
                 supervisor_pool_limits: limits,
                 gateway_launch_signing_enabled: false,

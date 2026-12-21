@@ -271,6 +271,12 @@ impl openshell_server::ComputeDriverFactory for KubernetesFactory {
         // supervisor's assignments and token; the driver adapts them to
         // Kubernetes objects.
         let network_trust = context.network_trust_bundle().cloned();
+        let warm_pools = context.gateway_tls_enabled() && context.gateway_launch_signing_enabled();
+        if warm_pools && config.shared_supervisor.is_none() && config.trusted_sidecar.is_some() {
+            tracing::warn!(
+                "warm pools are off while trusted_sidecar is configured; templates get no spares"
+            );
+        }
         let driver = if config.shared_supervisor.is_some() {
             openshell_driver_kubernetes::KubernetesComputeDriver::with_shared_supervision(
                 config,
@@ -282,7 +288,7 @@ impl openshell_server::ComputeDriverFactory for KubernetesFactory {
                     .map_or(0, OtlpConfig::supervisor_launch_bytes),
             )
             .await
-        } else if context.gateway_tls_enabled() && context.gateway_launch_signing_enabled() {
+        } else if warm_pools && config.trusted_sidecar.is_none() {
             openshell_driver_kubernetes::KubernetesComputeDriver::with_dedicated_warm_supervision(
                 config,
                 context.shutdown_receiver(),
@@ -315,11 +321,6 @@ fn kubernetes_config(
 ) -> openshell_core::Result<openshell_driver_kubernetes::KubernetesComputeConfig> {
     let mut config: openshell_driver_kubernetes::KubernetesComputeConfig =
         context.driver_config()?;
-    if config.warm_pool.enabled && !context.gateway_tls_enabled() {
-        return Err(openshell_core::Error::config(
-            "warm_pool.enabled requires gateway TLS",
-        ));
-    }
     config.sandbox_runtime.app_listener.common = context.app_listener_config();
     config.sandbox_runtime_image = prefer_environment(
         config.sandbox_runtime_image,

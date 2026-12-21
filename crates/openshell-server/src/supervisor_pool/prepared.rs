@@ -554,11 +554,7 @@ impl SupervisorPool {
         let Some(snapshot) = self.warm_pool_state(&payload.workspace, pool).await? else {
             return Ok(None);
         };
-        if snapshot
-            .state
-            .policy
-            .as_ref()
-            .is_some_and(|p| p.target_size == 0)
+        if snapshot.state.draining
             || !snapshot
                 .state
                 .entries

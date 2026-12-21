@@ -364,12 +364,13 @@ record how creates use it:
 |---|---|---|---|
 | `openshell_warm_pool_claims_total` | Counter | `outcome` | Claim attempts from a template whose pool has a positive target. `outcome` is `warm` (claimed a spare), `cold` (no usable spare, so the create continued cold), or `error` (the create failed). Recovery-only calls and calls that do not discover a positive-target pool are not counted. Retries can contribute multiple attempts. |
 | `openshell_warm_pool_claim_duration_seconds` | Histogram | `outcome` | Time each eligible attempt spent selecting, claiming, and arbitrating launch ownership, including recovery or the cold-launch fence. This is not sandbox startup latency. |
-| `openshell_warm_pool_observation_incomplete` | Gauge | None | 1 when journal contention omitted a pool from this replica's last spare-count observation; otherwise 0. |
-| `openshell_warm_pool_spares` | Gauge | `state` | Unclaimed spares across all template pools after this replica's last reconcile pass. `state` is `ready`, `pending`, or `retiring`. |
-| `openshell_warm_pool_suspended_pools` | Gauge | None | Pools this replica cannot refill because its configuration differs from the recorded pool. |
+| `openshell_warm_pool_observation_incomplete` | Gauge | None | 1 when journal contention omitted a pool from the lease holder's last spare-count observation; otherwise 0. |
+| `openshell_warm_pool_spares` | Gauge | `state` | Unclaimed spares across all template pools after the last reconcile pass. `state` is `ready`, `pending`, or `retiring`. |
+| `openshell_warm_pool_paused_pools` | Gauge | None | Pools the lease holder has stopped refilling because it cannot read their runtime trust or namespace. Recorded cleanup continues. |
 
-Every replica reconciles every pool, so each one reports the same spares. Use
-`max` across pods for the spare gauges and `sum` for the counters. The
+Only the gateway replica holding the reconciler lease reconciles pools; other
+replicas report zero spares. Use `sum` across pods for the gauges and the
+counters. The
 warm-hit rate is `sum(rate(openshell_warm_pool_claims_total{outcome="warm"}[5m]))`
 divided by the same expression without the `outcome` filter. Pools whose pass
 failed are left out of that pass's gauges.

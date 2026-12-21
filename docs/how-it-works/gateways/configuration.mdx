@@ -1927,6 +1927,7 @@ gateway_pod_selector = { "app.kubernetes.io/name" = "openshell", "app.kubernetes
 
 [openshell.drivers.kubernetes.sandbox_runtime]
 # TLS-protected boundary listener reached only by the paired control pod.
+# Dedicated supervisors reserve 5501 for readiness.
 boundary_port = 5500
 ```
 
@@ -1951,11 +1952,10 @@ enforcement.
 
 #### Experimental warm capacity
 
-Warm pooling is disabled by default. Set `warm_pool.enabled = true` on every
-gateway replica to use it for Kubernetes in `managed`, `shared` or `operator`
-workspace mode, with dedicated or shared supervisors. It requires gateway TLS and
-JWT signing. Dedicated warm supervisors reserve port 5501 for readiness. Choose a
-different `sandbox_runtime.boundary_port`. No capacity is created until a sandbox template sets both
+Warm pooling is available for Kubernetes in `managed`, `shared` or `operator`
+workspace mode, with dedicated or shared supervisors, when the gateway has TLS and
+JWT signing. No capacity is created until a
+workspace admin creates a sandbox template that sets both
 `desired_service_level.startup.ready_within` and a positive `max_burst`.
 See [Sandbox Templates](/how-it-works/sandboxes/templates) for the CLI configuration.
 A create from that template claims a ready spare with matching Pod configuration
@@ -1966,14 +1966,11 @@ request. Creates without a
 template do not consume template pools. `ready_within` is a requested service level,
 not a guaranteed startup deadline.
 
-The following driver settings enable pooling and control operator limits, not
-pool definitions. The example increments the default revision from 1 to 2 for
-first enablement; the size and timing values show their defaults:
+The following driver settings control operator limits, not pool definitions. The
+example shows the defaults:
 
 ```toml
 [openshell.drivers.kubernetes.warm_pool]
-enabled = true
-revision = 2
 max_size = 16
 max_age_secs = 3600
 preparation_timeout_secs = 300
@@ -1982,37 +1979,39 @@ refill_per_pass = 4
 
 The target count is the template's `max_burst`, capped by `max_size`. Pending and
 deleting spares count against this per-template maximum (1–256).
-Each replica reconciles every pool about every 5 seconds. `refill_per_pass`
+Only the gateway replica that holds the reconciler lease maintains pools, about
+every 5 seconds; every replica can claim spares. `refill_per_pass`
 (1–64) limits how many spares one pass creates, resumes or retires per
-template, and how many of those Kubernetes requests run at once. It paces work
-on each replica and does not need a `revision` increase.
+template, and how many of those Kubernetes requests run at once.
 Each gateway replica accepts up to 4096 pending dedicated supervisor registrations
 across templates and workspaces. Supervisors retry with backoff when that limit is
 reached.
 `max_age_secs` accepts 60–86400 seconds; `preparation_timeout_secs` accepts
-30–3600 seconds and must not exceed the maximum age. Increase `revision` when
-enabling or disabling pooling, changing these limits, or changing the effective runtime configuration, including runtime
-images and gateway verification keys. Gateway upgrades can change the default
-OpenShell runtime images, so include a revision increase in those deployments.
-Use a higher revision for rollbacks too; older replicas cannot overwrite a newer
-plan.
+30–3600 seconds and must not exceed the maximum age. New limits apply on the next
+pass without replacing compatible spares.
 
-A revision increase retains compatible spares and applies the new capacity and
-expiry limits. It replaces unclaimed spares only when their effective workload,
-supervisor, bootstrap, or trust configuration changes. Unused defaults and
+The gateway replaces unclaimed spares automatically when their effective workload,
+supervisor, bootstrap, or trust configuration changes, such as after a gateway
+upgrade that changes the default runtime images or a gateway verification key
+rotation. It retires the old spares and refills at the `refill_per_pass` rate;
+creates use cold creation until replacements are ready. Unused defaults and
 unrelated driver settings do not affect compatibility. For example, changing the
 default workload image does not invalidate a template with an explicit image.
-On OpenShift, increase the revision when a namespace annotation changes the
-UID or GID used by its warm workloads.
+On OpenShift, a namespace annotation that changes the UID or GID used by its warm
+workloads also replaces them.
 Image references are compared without querying registries. Changing the contents
 behind an unchanged tag does not trigger replacement.
 
-If effective configuration changes without a revision increase, the gateway logs
-`warm provisioning suspended`. That replica stops preparing and selecting
-incompatible spares, while recorded expiry and retirement work continues. Deploy
-a higher revision with consistent settings across replicas to resume provisioning.
+During a rolling upgrade, the reconciler lease can move between gateway versions,
+so spares may be replaced more than once. Gateways from v0.1.12 and v0.1.13
+ignore pools maintained by later gateways: they only finish retirements, and
+their creates use cold creation. After rolling back to those versions, delete and
+recreate a pool's template to restart the pool. Later gateways ignore the removed
+`enabled` and `revision` settings. If the gateway cannot read its runtime
+trust or namespace, it logs `warm provisioning paused` and stops preparing spares
+while recorded expiry and retirement work continues.
 [Gateway metrics](/observability/gateway-metrics#warm-pool-metrics) report
-spare counts, suspended pools, and warm and cold creates.
+spare counts, paused pools, and warm and cold creates.
 
 Deleting a template drains its unclaimed capacity automatically, including after
 a gateway restart. Recreating the same template name creates a distinct pool.
@@ -2022,12 +2021,9 @@ before the gateway recorded physical namespaces, drain before moving.
 In operator mode, removing a workspace from the namespace allowlist cancels
 pending warm claims and drains its spares. Keep the gateway's access to the
 namespace until cleanup finishes.
-Set `warm_pool.enabled = false` with a higher `revision` on all gateway replicas to stop claims and drain
-all pools, even if runtime configuration no longer matches. Disabling is recorded
-in the pool journal so another replica cannot refill it. Set `enabled = true` with
-a higher `revision` to re-enable pooling. Claimed sandboxes continue through their
-normal lifecycle. Disabled gateways still check durable launch ownership so retries
-can recover a warm claim reserved by another replica.
+Claimed sandboxes continue through their normal lifecycle when their pool drains.
+Draining pools still check durable launch ownership so retries can recover a warm
+claim reserved by another replica.
 
 Warm pooling supports managed, operator and shared workspaces without additional
 workspace Secret-read permissions. The gateway persists preparation and claim
@@ -2079,8 +2075,9 @@ the SPIRE OIDC discovery endpoint or its TLS CA.
 Omit `openshell.drivers.kubernetes.trusted_sidecar` to keep the default rejection
 of projected ServiceAccount tokens in workload Pods. Setting this table opts into
 one administrator-approved injected container. Sandbox requests cannot override
-it. The option is experimental and requires dedicated supervisors without warm
-pools, user namespaces, or the optional app listener.
+it. The option is experimental and requires dedicated supervisors without user
+namespaces or the optional app listener. Templates get no warm spares while it is
+set.
 
 The driver applies the configured metadata and hostname aliases to workload
 templates and dedicated supervisor Pods. Before releasing the workload scheduling

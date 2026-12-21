@@ -458,9 +458,9 @@ pub fn describe_and_initialize(
         "Unclaimed warm spares across all template pools in the last reconcile pass, by state."
     );
     describe_gauge!(
-        warm_pool::SUSPENDED_POOLS,
+        warm_pool::PAUSED_POOLS,
         Unit::Count,
-        "Template pools this replica cannot refill because its configuration differs from the recorded pool."
+        "Template pools the reconciler lease holder has stopped refilling because it cannot read their runtime trust or namespace."
     );
 
     describe_gauge!(
@@ -511,7 +511,7 @@ pub fn describe_and_initialize(
     for state in warm_pool::STATES {
         gauge!(warm_pool::SPARES, warm_pool::LABEL_STATE => state).increment(0.0);
     }
-    gauge!(warm_pool::SUSPENDED_POOLS).increment(0.0);
+    gauge!(warm_pool::PAUSED_POOLS).increment(0.0);
     if let Some(capacity) = mutation_lock_connections {
         describe_gauge!(
             MUTATION_LOCK_CONNECTIONS_IN_USE,
@@ -908,7 +908,7 @@ mod tests {
             ("openshell_warm_pool_spares{state=\"ready\"}", 0),
             ("openshell_warm_pool_spares{state=\"pending\"}", 0),
             ("openshell_warm_pool_spares{state=\"retiring\"}", 0),
-            ("openshell_warm_pool_suspended_pools", 0),
+            ("openshell_warm_pool_paused_pools", 0),
         ] {
             assert_eq!(metrics.value(series), Some(expected), "{series}");
         }

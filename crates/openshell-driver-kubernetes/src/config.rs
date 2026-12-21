@@ -447,14 +447,11 @@ fn is_dns_label(value: &str) -> bool {
 /// Each pass may run this many Kubernetes operations concurrently per pool.
 pub const MAX_REFILL_PER_PASS: u32 = 64;
 
-/// Operator limits for template-driven spare capacity. Pools stay off until an
-/// operator sets `enabled`; templates then supply the workload and desired count.
+/// Operator limits for template-driven spare capacity. Templates supply the
+/// workload and desired count.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WarmPoolSettings {
-    pub enabled: bool,
-    /// Increment when changing pool policy or effective runtime configuration.
-    pub revision: u64,
     /// Per-template bound, including provisioning and deleting spares.
     pub max_size: u32,
     pub max_age_secs: u64,
@@ -462,18 +459,31 @@ pub struct WarmPoolSettings {
     /// Pool operations (new spares, resumptions, retirements) started per
     /// template on each reconcile pass. Local pacing, not journal policy.
     pub refill_per_pass: u32,
+    /// Removed settings, accepted so earlier configurations still load.
+    #[serde(rename = "enabled", skip_serializing)]
+    removed_enabled: Option<bool>,
+    #[serde(rename = "revision", skip_serializing)]
+    removed_revision: Option<u64>,
 }
 
 impl Default for WarmPoolSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
-            revision: 1,
             max_size: 16,
             max_age_secs: 3600,
             preparation_timeout_secs: 300,
             refill_per_pass: 4,
+            removed_enabled: None,
+            removed_revision: None,
         }
+    }
+}
+
+impl WarmPoolSettings {
+    /// The configuration still sets `enabled` or `revision`, which are ignored.
+    #[must_use]
+    pub fn has_removed_settings(&self) -> bool {
+        self.removed_enabled.is_some() || self.removed_revision.is_some()
     }
 }
 
@@ -482,23 +492,39 @@ impl Default for WarmPoolSettings {
 pub struct WarmPoolConfig {
     pub name: String,
     pub workspace: String,
-    pub revision: u64,
-    pub target_size: u32,
     pub max_size: u32,
     pub max_age_secs: u64,
     pub preparation_timeout_secs: u64,
     pub refill_per_pass: u32,
+    /// `None` once the template is gone: the pool drains every unclaimed spare.
+    pub desired: Option<ActiveWarmPool>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveWarmPool {
+    pub target_size: u32,
     pub spec: openshell_core::proto::compute::v1::DriverSandboxSpec,
 }
 
 impl WarmPoolConfig {
+    #[must_use]
+    pub fn draining(&self) -> bool {
+        self.desired.is_none()
+    }
+
+    #[must_use]
+    pub fn target_size(&self) -> u32 {
+        self.desired
+            .as_ref()
+            .map_or(0, |desired| desired.target_size)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if !is_dns_label(&self.name)
             || !is_dns_label(&self.workspace)
-            || self.revision == 0
             || self.max_size == 0
             || self.max_size > 256
-            || self.target_size > self.max_size
+            || self.target_size() > self.max_size
             || !(60..=86_400).contains(&self.max_age_secs)
             || !(30..=3600).contains(&self.preparation_timeout_secs)
             || self.preparation_timeout_secs > self.max_age_secs
@@ -547,7 +573,7 @@ pub struct TrustedSidecarConfig {
 pub struct KubernetesComputeConfig {
     /// Experimental, administrator-approved injected sidecar; absent by default.
     pub trusted_sidecar: Option<TrustedSidecarConfig>,
-    /// Template-driven spare capacity, disabled by default.
+    /// Limits for template-driven spare capacity.
     pub warm_pool: WarmPoolSettings,
     /// Supervise new sandbox generations with one supervisor shared by the
     /// gateway instead of a supervisor Pod per sandbox. Existing generations
@@ -856,22 +882,14 @@ impl Default for KubernetesComputeConfig {
 impl KubernetesComputeConfig {
     pub fn validate_warm_pools(&self) -> Result<(), String> {
         let pool = &self.warm_pool;
-        if pool.enabled
-            && self.shared_supervisor.is_none()
-            && self.sandbox_runtime.boundary_port == crate::sandbox_runtime::CONTROL_HEALTH_PORT
-        {
-            return Err("dedicated warm supervisors reserve port 5501 for readiness; choose another sandbox_runtime.boundary_port".into());
-        }
-        if pool.revision == 0
-            || pool.revision == u64::MAX
-            || pool.max_size == 0
+        if pool.max_size == 0
             || pool.max_size > 256
             || !(60..=86_400).contains(&pool.max_age_secs)
             || !(30..=3600).contains(&pool.preparation_timeout_secs)
             || pool.preparation_timeout_secs > pool.max_age_secs
             || !(1..=MAX_REFILL_PER_PASS).contains(&pool.refill_per_pass)
         {
-            return Err("warm_pool requires a positive revision below u64::MAX, max_size 1..256, age 60..86400s, preparation timeout 30..3600s <= age, and refill_per_pass 1..64".into());
+            return Err("warm_pool requires max_size 1..256, age 60..86400s, preparation timeout 30..3600s <= age, and refill_per_pass 1..64".into());
         }
         Ok(())
     }
@@ -991,6 +1009,10 @@ impl KubernetesComputeConfig {
                     return Err(
                         "shared_supervisor requires supervisor_topology=gateway or node".into(),
                     );
+                }
+                if self.sandbox_runtime.boundary_port == crate::sandbox_runtime::CONTROL_HEALTH_PORT
+                {
+                    return Err("dedicated supervisors reserve port 5501 for readiness; choose another sandbox_runtime.boundary_port".into());
                 }
                 Ok(())
             }
@@ -1668,12 +1690,26 @@ mod tests {
     }
 
     #[test]
-    fn dedicated_warm_boundary_cannot_use_readiness_port() {
+    fn dedicated_boundary_cannot_use_readiness_port() {
         let mut config = KubernetesComputeConfig::default();
+        assert!(config.validate_configuration().is_ok());
         config.sandbox_runtime.boundary_port = crate::sandbox_runtime::CONTROL_HEALTH_PORT;
+        assert!(
+            config
+                .validate_configuration()
+                .unwrap_err()
+                .contains("5501")
+        );
+    }
+
+    #[test]
+    fn removed_warm_pool_settings_still_load() {
+        let config: KubernetesComputeConfig =
+            toml::from_str("[warm_pool]\nenabled = true\nrevision = 3\nmax_size = 2\n").unwrap();
+        assert_eq!(config.warm_pool.max_size, 2);
+        assert!(config.warm_pool.has_removed_settings());
         assert!(config.validate_warm_pools().is_ok());
-        config.warm_pool.enabled = true;
-        assert!(config.validate_warm_pools().unwrap_err().contains("5501"));
+        assert!(toml::from_str::<KubernetesComputeConfig>("[warm_pool]\ntarget = 1\n").is_err());
     }
 
     #[test]

@@ -48,7 +48,7 @@ in-tree-compute-drivers = [
     "compute-driver-mxc",
 ]
 compute-driver-mxc = ["dep:openshell-driver-mxc"]
-compute-driver-kubernetes = ["dep:openshell-driver-kubernetes", "dep:openshell-otel"]
+compute-driver-kubernetes = ["dep:openshell-driver-kubernetes", "dep:openshell-otel", "dep:tracing"]
 ## Launch the Docker, Podman and VM compute drivers as subprocesses with
 ## `serve` and `Configure`.
 driver-launcher = [

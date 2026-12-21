@@ -49,9 +49,9 @@ openshell sandbox template create agents \
   --max-burst 2
 ```
 
-Pooling requires an operator to set
-[`openshell.drivers.kubernetes.warm_pool.enabled`](/how-it-works/gateways/configuration)
-on the gateway. Both startup options must be present, with a
+Pooling requires a Kubernetes gateway with TLS and JWT signing; see
+[warm capacity](/how-it-works/gateways/configuration#experimental-warm-capacity).
+Both startup options must be present, with a
 positive burst count. This template requests two unassigned runtimes using its
 image, environment, resources, and driver settings. The gateway's per-template
 capacity limit may cap that count. `--ready-within` expresses a desired startup

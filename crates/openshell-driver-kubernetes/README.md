@@ -253,10 +253,14 @@ permissions. Secrets deliver bootstrap material to Pods; gateway persistence own
 preparation and claim recovery. Inventory includes preparing, retiring and deleting
 resources; a released gate does not prove that a runtime is claimable.
 
-Template-driven pooling is disabled by default; operators opt in with
-`warm_pool.enabled`. A disabled reconciler drains recorded pools. It also checks Kubernetes
-for late-created spares whose pool journal has already been removed. Creates always arbitrate durable launch ownership, including when a
-replica has observed no pools, because another replica may have reserved a claim.
+Template-driven pooling is active whenever the gateway supplies in-process
+supervision, which it does not do while `trusted_sidecar` is set. Template creation requires workspace admin access, so the template
+is the only switch. The reconciler runs on every replica but acts only while its
+gateway holds the compute reconciler lease, so one writer owns every pool
+journal; claims run on every replica. The holder also checks Kubernetes for
+late-created spares whose pool journal has already been removed. Creates always
+arbitrate durable launch ownership, including when a replica has observed no
+pools, because another replica may have reserved a claim.
 The gateway supplies stored template targets through the existing in-process
 supervision coordinator. Only templates with `startup.ready_within` and positive
 `startup.max_burst` request spares; the target is capped by `warm_pool.max_size`.
@@ -266,30 +270,38 @@ The complete admitted workload spec supplies image, environment, resources, and
 driver configuration. Normal Pod admission and shape checks still apply.
 
 The reconciler records a bounded plan in `warm_pool_journal` before creating
-resources. CAS writes coordinate replicas; `warm_pool.revision` fences older
-operator configurations. A separate persisted inventory policy controls capacity
-and expiry. The compatibility fingerprint uses the shared workload and dedicated
-supervisor renderers with fixed physical coordinates, bootstrap trust, and shared
-supervisor routing where applicable. It excludes inventory policy, revision,
-request trace context, and unused configuration defaults. Higher revisions retain
-compatible entries; incompatible entries retire. Same-revision mismatches suspend
-preparation and claim selection. Cleanup follows the recorded policy. Entries retain their
-original credential epoch so retirement can finish after trust changes and
-physical deletion. Deleted templates leave journal
-tombstones that drain old inventory, even after restart. Recreating a name gets a
-new pool. Enabling and disabling pooling both require a higher revision, including
-first enablement from the disabled default. Disabling persists a zero target
-without affecting claimed sandboxes.
+resources, using CAS writes. Each pass compares the lease holder's configuration
+with the journal. Capacity and expiry come from local settings. The
+compatibility fingerprint uses the shared workload and dedicated supervisor
+renderers with fixed physical coordinates, bootstrap trust, and shared
+supervisor routing where applicable. It excludes inventory limits, request trace
+context, and unused configuration defaults. A different fingerprint retires
+every unclaimed entry and refills from the new configuration; claimed and
+reserved entries are untouched. A pass that changes nothing writes nothing.
+Passes and the orphan sweep run only while this replica holds the lease. The
+gateway commits each journal write in the same transaction as a check that the
+lease record is still at the version this replica last renewed, so a former
+holder cannot write after a takeover; a write that races a renewal is retried by
+the next pass. A CR is created only after its intent is journaled. Entries retain their original credential epoch so
+retirement can finish after trust changes and physical deletion. Deleted
+templates leave journal tombstones marked `draining` that drain old inventory,
+even after restart, and are never cleared. Recreating a name gets a new pool.
+Journals ignore unknown fields so older journals stay readable. They are stored
+in the v0.1.12 and v0.1.13 shape (`revision`, no `draining` key): `u64::MAX - 1`
+with no `policy` marks an active pool, so those gateways parse it but never
+adopt or claim from it, only finishing its retirements. `u64::MAX` with a
+zero-target `policy` marks draining, which those gateways finish and delete.
 
 Each pool attempts at most `warm_pool.refill_per_pass` (default four)
 operations concurrently per pass, retries unfinished operations no sooner than
-30 seconds later, and bounds an operation to 25 seconds. The setting is local
-pacing, not journal policy, so changing it needs no revision increase. Each pass
-reports spare counts and suspension through `openshell_warm_pool_*` metrics. Pending intents, retiring resources and untracked physical CRs
-all consume the pool maximum. Retirement resumes after restart, and late CR
-writes for completed intents are collected as untracked resources. A missing
-or replaced observed CR is retired rather than recreated. Failed inventory or
-journal reads stop the pass. Template deletion and the disable switch both drain unused capacity.
+30 seconds later, and bounds an operation to 25 seconds. The lease holder
+reports spare counts and paused pools through `openshell_warm_pool_*` metrics;
+other replicas report zero. Pending intents, retiring resources and untracked
+physical CRs all consume the pool maximum. Retirement resumes after restart, and
+late CR writes for completed intents are collected as untracked resources. A
+missing or replaced observed CR is retired rather than recreated. Failed
+inventory or journal reads stop the pass. Template deletion drains unused
+capacity.
 
 Shared readiness comes from the current supervisor owner's `PREPARED` report with an
 authenticated parked connection. Dedicated spares have a separate supervisor Pod:

@@ -122,8 +122,9 @@ Use a disposable cluster or isolated installation for the example and its verifi
 - Use a CNI that enforces ingress and egress NetworkPolicy in sandbox namespaces.
 - Install the Agent Sandbox controller and complete the base
   [Kubernetes setup](/kubernetes/setup). Confirm that your CLI can reach the gateway.
-- Use dedicated supervisors. Shared supervisors, warm pools, user namespaces, and
-  the optional app listener are rejected when `trusted_sidecar` is configured.
+- Use dedicated supervisors. Shared supervisors, user namespaces, and the optional
+  app listener are rejected when `trusted_sidecar` is configured, and templates
+  get no warm spares.
 - Use a matching source checkout and gateway/runtime images containing the option.
   The [example README](https://github.com/ai-openshell/openshell/tree/main/examples/istio-sidecar)
   includes source-build commands.

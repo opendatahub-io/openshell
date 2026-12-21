@@ -342,12 +342,10 @@ pub trait InstancePlacement: Send + Sync + std::fmt::Debug {
     }
 
     /// Complete template inventory, including deleted pools that must drain.
-    /// A sandbox filter selects its original template. A disabled reconciler
-    /// requests recorded pools only, so it can finish draining them.
+    /// A sandbox filter selects its original template.
     fn warm_pool_targets(
         &self,
         _sandbox_id: Option<String>,
-        _recorded_only: bool,
     ) -> PlacementFuture<Vec<crate::warm_pool::WarmPoolTarget>> {
         Box::pin(async { Err("template warm pools are not supported".into()) })
     }
@@ -361,8 +359,13 @@ pub trait InstancePlacement: Send + Sync + std::fmt::Debug {
         Box::pin(async { Err("warm-pool journals are not supported".into()) })
     }
 
-    /// Compare-and-swap a bounded creation journal. False means another writer won.
-    fn update_warm_pool(&self, _update: crate::warm_pool::WarmPoolUpdate) -> PlacementFuture<bool> {
+    /// Compare-and-swap a bounded creation journal while `leadership` still
+    /// holds. False means another writer won or the lease moved.
+    fn update_warm_pool(
+        &self,
+        _update: crate::warm_pool::WarmPoolUpdate,
+        _leadership: crate::warm_pool::Leadership,
+    ) -> PlacementFuture<bool> {
         Box::pin(async { Err("warm-pool journals are not supported".into()) })
     }
     /// Durably record a new instance, launch material included, and the
@@ -471,19 +474,25 @@ pub enum InstanceSupervision {
 #[derive(Clone, Debug, Default)]
 pub struct SharedSupervision {
     controller: SupervisorHostController,
+    leadership: crate::warm_pool::ReconcilerLeadership,
 }
 
 impl SharedSupervision {
     pub async fn warm_pool_targets(
         &self,
         sandbox_id: Option<String>,
-        recorded_only: bool,
     ) -> Result<Vec<crate::warm_pool::WarmPoolTarget>, String> {
         self.controller
             .placement()
             .ok_or("supervisor pool is not ready")?
-            .warm_pool_targets(sandbox_id, recorded_only)
+            .warm_pool_targets(sandbox_id)
             .await
+    }
+
+    /// Only the lease holder maintains warm pools; claims run everywhere.
+    #[must_use]
+    pub fn reconciler_leadership(&self) -> &crate::warm_pool::ReconcilerLeadership {
+        &self.leadership
     }
 
     pub async fn warm_runtime_trust(&self) -> Result<crate::warm_pool::WarmRuntimeTrust, String> {
@@ -513,7 +522,7 @@ impl SharedSupervision {
         self.controller
             .placement()
             .ok_or("supervisor pool is not ready")?
-            .update_warm_pool(update)
+            .update_warm_pool(update, self.leadership.get())
             .await
     }
 
@@ -674,6 +683,15 @@ impl SharedSupervision {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Share the gateway's reconciler leadership instead of standing by.
+    #[must_use]
+    pub fn with_reconciler_leadership(leadership: crate::warm_pool::ReconcilerLeadership) -> Self {
+        Self {
+            leadership,
+            ..Self::default()
+        }
     }
 
     /// Offer each instance's runtime `recovery_timeout_secs` instead of

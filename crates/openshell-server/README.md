@@ -157,13 +157,13 @@ replica, independent of which replica runs the compute driver's watch:
   atomically with a version check of its live journal entry and bootstrap epoch,
   so delayed requests cannot recreate a collected route. Existing preparations
   remain recoverable without a new admission.
-  The Kubernetes driver's warm pooling is disabled by default. When enabled, its
-  reconciler derives capacity from templates with startup tuning. It stores bounded
-  creation intents in `warm_pool_journal`, scoped by workspace and immutable
-  template ID. Template deletion leaves drain targets for restart-safe cleanup; sandbox creates are
+  The Kubernetes driver's warm-pool reconciler derives capacity from templates
+  with startup tuning and acts only while the compute runtime holds the
+  reconciler lease. It stores bounded creation intents in `warm_pool_journal`,
+  scoped by workspace and immutable template ID. Template deletion leaves
+  draining journals for restart-safe cleanup that never revert; sandbox creates are
   restricted to their original template ID, recorded in a gateway-owned annotation.
-  Compare-and-swap updates and monotonically increasing configuration revisions
-  prevent replica overfill and stale configuration rollback. Public runtime
+  Compare-and-swap updates prevent overfill when the lease moves. Public runtime
   trust comes from the session authority without minting tenant credentials.
   These journals do not authorize claims; the existing assignment/owner
   transaction remains authoritative. Kubernetes creation journals its claim

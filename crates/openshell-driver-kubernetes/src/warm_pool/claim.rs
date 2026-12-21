@@ -136,14 +136,11 @@ impl KubernetesComputeDriver {
             .map_err(KubernetesDriverError::Message)?
         {
             // The gateway selected this physical runtime before the CR was bound.
-            // Resume it even when the pool is disabled; never choose a second one.
+            // Resume it even when the pool is draining; never choose a second one.
             return self
                 .resume_warm_claim(sandbox, namespace, intent)
                 .await
                 .map(Some);
-        }
-        if !self.config.warm_pool.enabled {
-            return Ok(None);
         }
         let Some(pools) = optional_pool_discovery(
             self.template_warm_pools(Some(sandbox.id.clone())).await,
@@ -155,7 +152,7 @@ impl KubernetesComputeDriver {
         };
         let pools: Vec<_> = pools
             .into_iter()
-            .filter(|pool| pool.workspace == sandbox.workspace && pool.target_size > 0)
+            .filter(|pool| pool.workspace == sandbox.workspace && pool.target_size() > 0)
             .collect();
         if pools.is_empty() {
             return Ok(None);
@@ -177,9 +174,7 @@ impl KubernetesComputeDriver {
             else {
                 continue;
             };
-            if snapshot.state.policy.as_ref() != Some(&reconciler::policy(pool))
-                || snapshot.state.revision != pool.revision
-            {
+            if snapshot.state.draining {
                 continue;
             }
             let Some(fingerprint) = optional_pool_discovery(
@@ -217,15 +212,7 @@ impl KubernetesComputeDriver {
                             .as_ref()
                             .is_none_or(|uid| uid == &resource.uid)
                         && openshell_core::time::now_ms().saturating_sub(entry.created_at_ms)
-                            < i64::try_from(
-                                snapshot
-                                    .state
-                                    .policy
-                                    .as_ref()
-                                    .map_or(pool.max_age_secs, |policy| policy.max_age_secs)
-                                    * 1000,
-                            )
-                            .unwrap_or(i64::MAX)
+                            < i64::try_from(pool.max_age_secs * 1000).unwrap_or(i64::MAX)
                 }) {
                     continue;
                 }

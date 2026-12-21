@@ -1537,13 +1537,15 @@ and does not redistribute existing owners; check individual Pod memory as well
 as the average. See the published High Availability guide for configuration
 and enabling or disabling autoscaling on an existing release.
 
-Template-driven warm pooling is off unless `warm_pool.enabled=true`. It works in managed,
-shared and operator Kubernetes workspaces with TLS and JWT signing. No spares exist until a
-template requests both
-`--ready-within` and positive `--max-burst`. Inspect the template's startup tuning,
-its workload shape, and `warm_pool.enabled` before investigating missing capacity.
+Template-driven warm pooling works in managed, shared and operator Kubernetes
+workspaces with TLS and JWT signing. No spares exist until a workspace admin
+creates a template that requests both `--ready-within` and positive
+`--max-burst`. Inspect the template's startup tuning and workload shape before
+investigating missing capacity. Only the gateway replica holding the reconciler
+lease maintains pools, so read its logs and metrics; other replicas report zero
+spares but still claim them.
 The `openshell_warm_pool_*` gateway metrics report warm and cold creates, claim
-latency, spares by state, and suspended pools; `warm_pool.refill_per_pass`
+latency, spares by state, and paused pools; `warm_pool.refill_per_pass`
 (default 4) paces refill.
 Check gateway logs for `warm template inventory unavailable`,
 `warm pool reconciliation deferred`, and `warm pool operation will be reconciled`.
@@ -1551,14 +1553,13 @@ Check gateway logs for `warm template inventory unavailable`,
 not read optional pool metadata. The gateway must still commit a cold launch
 decision or resume a concurrent warm claim. Permission and claim recovery errors
 remain fatal; inspect those errors when cold fallback does not succeed.
-Changes to pool limits, effective runtime configuration, or verification keys
-require increasing `warm_pool.revision`; gateway upgrades can change default
-runtime images. Rollbacks also need a higher revision. Compatible spares survive
-revision increases; incompatible unclaimed spares retire. Unused defaults and
+Changes to effective runtime configuration or verification keys, including
+gateway upgrades that change default runtime images, retire unclaimed spares
+and refill them automatically; creates go cold until replacements are ready.
+Limit changes apply without replacing compatible spares. Unused defaults and
 unrelated driver settings do not change compatibility. `warm provisioning
-suspended` indicates inconsistent configuration at the same revision: deploy a
-higher revision with consistent settings. Recorded expiry and retirement continue
-while preparation is suspended; stale revisions cannot overwrite the newer plan.
+paused` means the lease holder cannot read runtime trust or the namespace;
+recorded expiry and retirement continue.
 Pending and deleting spares consume `warm_pool.max_size` per template. Missing supervisor capacity keeps
 runtime Pods gated. Warm pooling requires no additional workspace Secret reads.
 Recovery uses gateway assignment and credential storage; failures reading that
@@ -1566,12 +1567,9 @@ storage leave recovery pending. Incomplete unclaimed preparations expire and are
 replaced with fresh physical identities.
 A running warm Pod is not proof of an authenticated parked connection.
 A terminating workspace drains its template pools. Dedicated warm supervisors reserve port 5501 for readiness.
-Delete a template to drain its unclaimed pool, or set `warm_pool.enabled=false`
-with a higher `warm_pool.revision` on all replicas to drain all pools even after a
-runtime configuration mismatch. First enablement also needs a revision increase
-from the disabled default. Disabled replicas still arbitrate launch ownership in
+Delete a template to drain its unclaimed pool. Draining is recorded in the
+journal and never reverts; draining pools still arbitrate launch ownership in
 gateway storage to recover claims reserved by another replica.
-Draining is recorded in the journal; re-enable with a higher `warm_pool.revision`.
 Retired route records remain for at least 24 hours and are collected once their
 physical sessions leave the pool journal. Journal read failures defer cleanup;
 `could not check warm-pool journals for retirement cleanup` identifies this case.

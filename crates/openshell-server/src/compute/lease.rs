@@ -11,7 +11,7 @@
 //! CAS via `put_if` / `delete_if` provides cross-replica safety; the lease
 //! is an optimization to reduce contention, not a correctness mechanism.
 
-use crate::persistence::{PersistenceError, Store, WriteCondition};
+use crate::persistence::{AtomicWrite, PersistenceError, Store, WriteCondition};
 use openshell_core::time::now_ms;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -25,6 +25,16 @@ const LEASE_SINGLETON_NAME: &str = "reconciler-lease";
 pub const LEASE_TTL: Duration = Duration::from_secs(30);
 pub const LEASE_RENEWAL_INTERVAL: Duration = Duration::from_secs(10);
 pub const LEASE_ACQUIRE_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Require the lease record at `version` in the same transaction as other
+/// writes, so they commit only while that hold is current.
+pub fn held_at(version: u64) -> AtomicWrite {
+    AtomicWrite::CheckVersion {
+        object_type: LEASE_OBJECT_TYPE.into(),
+        id: LEASE_SINGLETON_ID.into(),
+        expected_version: version,
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum LeaseError {
@@ -60,7 +70,6 @@ pub struct LeaseGuard {
 }
 
 impl LeaseGuard {
-    #[allow(dead_code)]
     pub fn resource_version(&self) -> u64 {
         self.resource_version
     }

@@ -10,11 +10,8 @@ impl KubernetesComputeConfig {
         let Some(contract) = &self.trusted_sidecar else {
             return Ok(());
         };
-        if self.supervisor_topology.is_some() || self.warm_pool.enabled {
-            return Err(
-                "trusted_sidecar currently requires dedicated supervisors without warm pools"
-                    .into(),
-            );
+        if self.supervisor_topology.is_some() {
+            return Err("trusted_sidecar currently requires dedicated supervisors".into());
         }
         if self.enable_user_namespaces || self.sandbox_runtime.app_listener.common.enabled {
             return Err(
@@ -941,9 +938,9 @@ mod tests {
         config.validate_trusted_sidecar().unwrap();
         config.trusted_sidecar = Some(contract());
         config.validate_trusted_sidecar().unwrap();
-        config.warm_pool.enabled = true;
+        config.supervisor_topology = Some(crate::config::SupervisorTopology::Gateway);
         assert!(config.validate_trusted_sidecar().is_err());
-        config.warm_pool.enabled = false;
+        config.supervisor_topology = None;
         config.sandbox_uid = Some(1337);
         assert!(config.validate_trusted_sidecar().is_err());
         config.sandbox_uid = None;
