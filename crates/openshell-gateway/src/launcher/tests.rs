@@ -175,8 +175,10 @@ fn a_driver_does_not_inherit_the_collector_header_credentials() {
     }
 }
 
-/// A driver process that does nothing, and the `Started` that holds it.
+/// A driver process that does nothing, and the `Started` that holds it,
+/// connected to `socket` as `start` leaves it.
 fn idle_driver(socket: PathBuf) -> Started {
+    let connection = std::os::unix::net::UnixStream::connect(&socket).unwrap();
     Started {
         name: "fake".to_string(),
         child: Some(
@@ -186,6 +188,7 @@ fn idle_driver(socket: PathBuf) -> Started {
                 .unwrap(),
         ),
         socket,
+        connection: Some(connection),
         handed_off: false,
     }
 }
@@ -471,12 +474,9 @@ async fn an_unexpected_exit_is_reported_and_a_released_process_is_not() {
     assert!(!spurious.load(Ordering::SeqCst));
 }
 
-async fn serve_launch(
-    socket: &Path,
-    name: &str,
-    seen: Arc<Mutex<Option<ConfigureRequest>>>,
-) -> Channel {
-    let launch = Launch::new(
+/// A driver named `name` that records the `Configure` request it receives.
+fn fake_launch(name: &str, seen: Arc<Mutex<Option<ConfigureRequest>>>) -> Launch<()> {
+    Launch::new(
         LaunchInfo {
             driver_name: name.to_string(),
             driver_version: "1.0".to_string(),
@@ -489,14 +489,21 @@ async fn serve_launch(
                 Ok(())
             }
         },
-    );
+    )
+}
+
+async fn serve_launch(
+    socket: &Path,
+    name: &str,
+    seen: Arc<Mutex<Option<ConfigureRequest>>>,
+) -> Channel {
     let listener = tokio::net::UnixListener::bind(socket).unwrap();
     tokio::spawn(
         tonic::transport::Server::builder()
-            .add_service(launch.into_server())
+            .add_service(fake_launch(name, seen).into_server())
             .serve_with_incoming(tokio_stream::wrappers::UnixListenerStream::new(listener)),
     );
-    connect(socket).await.unwrap()
+    connect(socket, None).await.unwrap()
 }
 
 #[tokio::test]
@@ -529,6 +536,62 @@ async fn the_handshake_configures_the_driver_it_expects() {
         seen.lock().unwrap().is_none(),
         "a mismatched driver is not configured"
     );
+}
+
+#[tokio::test]
+async fn the_gateway_opens_one_connection_that_the_driver_can_authenticate() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = dir.path().join("socket");
+    // The driver records the socket it is told to bind and waits; the test
+    // serves that socket in its place.
+    let binary = script(
+        dir.path(),
+        "driver",
+        &format!(
+            "printf '%s' \"$3\" > '{0}.tmp'\nmv '{0}.tmp' '{0}'\nexec sleep 60",
+            record.display()
+        ),
+    );
+    let peers = Arc::new(Mutex::new(Vec::new()));
+    tokio::spawn({
+        let peers = Arc::clone(&peers);
+        async move {
+            let socket = loop {
+                if let Ok(socket) = std::fs::read_to_string(&record) {
+                    break socket;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            let listener = tokio::net::UnixListener::bind(socket).unwrap();
+            // Read each client's process ID when it is accepted, as a driver's
+            // listener does before it serves the connection.
+            let incoming = tokio_stream::StreamExt::map(
+                tokio_stream::wrappers::UnixListenerStream::new(listener),
+                move |stream| {
+                    if let Ok(accepted) = &stream {
+                        let pid = accepted
+                            .peer_cred()
+                            .map(|credentials| credentials.pid())
+                            .map_err(|error| error.kind());
+                        peers.lock().unwrap().push(pid);
+                    }
+                    stream
+                },
+            );
+            tonic::transport::Server::builder()
+                .add_service(fake_launch("fake", Arc::default()).into_server())
+                .serve_with_incoming(incoming)
+                .await
+        }
+    });
+
+    let outcome = run(&binary, "", dir.path()).await;
+
+    assert!(matches!(outcome.unwrap(), LaunchOutcome::Launched(_)));
+    // One connection, still open when the driver read its peer (see
+    // `Started::connection`).
+    let pid = i32::try_from(std::process::id()).unwrap();
+    assert_eq!(*peers.lock().unwrap(), [Ok(Some(pid))]);
 }
 
 #[test]
