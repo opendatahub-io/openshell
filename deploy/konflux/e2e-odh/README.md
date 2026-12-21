@@ -2,17 +2,18 @@
 
 The ODH Konflux e2e image is a separate test artifact. Its
 multi-stage UBI9 build compiles the CLI and separate nextest archives for the
-standalone ODH suite and upstream Kubernetes workspace-managed package. Hermeto
-prefetches the root and `tests/suites/odh` Cargo lockfiles, plus RPMs and cluster
-tools, for a network-isolated build. A contract check verifies that the
-workspace-managed package's registry dependencies remain covered by those Cargo
-lockfiles. The runtime image carries
-both compiled archives, Cargo and nextest executables, cluster tools, the SSH
-client needed by sandbox lifecycle tests, and Git for repository workloads.
+standalone ODH, conformance, SSH supervision, and managed-workspace suites.
+Hermeto prefetches Cargo lockfiles for the root, ODH, and conformance workspaces,
+plus RPMs and cluster tools, for a network-isolated build. The managed-workspace
+and SSH supervision archives use the combined vendor directory. The tier-plan
+check verifies that the prefetched lockfiles cover both workspaces' locked
+registry dependencies. The runtime image carries the four compiled archives,
+Cargo and nextest executables, cluster tools, the SSH client needed by sandbox
+lifecycle tests, and Git for repository workloads.
 
 At runtime, the image entrypoint reads the fork-local tier plan, deploys each
 phase's gateway mode through the shared Quay deployment script, runs the
-phase's configured ODH Rust, upstream managed-workspace, and Python runners,
+phase's configured ODH Rust, upstream Rust, and Python runners,
 then tears down that deployment before moving to the next phase. Local
 mise e2e:odh tasks use the same plan, entrypoint, and deployment path. Tier 2
 runs shared mode followed by managed-workspace mode; its shared phase also runs
@@ -60,7 +61,7 @@ Python SDK itself comes from the locked `odh/requirements.txt` (the published
 protobuf bindings.
 
 Konflux onboarding must use the linux-m2xlarge/* builders and retain Hermeto
-prefetch inputs for Cargo at the root and `tests/suites/odh`, the locked Python
+prefetch inputs for the root, ODH, and conformance workspaces, the locked Python
 dependencies at `odh`, RPMs, and the generic artifacts:
 
 ```json

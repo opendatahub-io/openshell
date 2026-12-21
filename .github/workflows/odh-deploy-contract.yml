@@ -11,7 +11,7 @@ on:
       - tests/suites/odh/**
       - tests/testkit/**
       - tests/support/kube/fixtures/postgres.yaml
-      - deploy/helm/openshell/ci/values-openshift-e2e.yaml
+      - deploy/helm/openshell/ci/values-openshift-scc.yaml
       - deploy/helm/openshell/ci/values-high-availability.yaml
       - odh/values-openshift-e2e.yaml
       - deploy/docker/Dockerfile.konflux.e2e-odh

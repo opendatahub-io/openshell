@@ -13,6 +13,8 @@ on:
       - "e2e/python/**"
       - "odh/e2e/**"
       - "tests/suites/drivers/kubernetes/**"
+      - "tests/suites/conformance/**"
+      - "tests/suites/features/**"
       - "tests/suites/odh/**"
       - "tests/support/**"
       - "tests/testkit/**"

@@ -21,6 +21,7 @@ odh_filter = "smoke::"
 [tier1]
 description = "High-priority tests excluding Smoke (15 min target)"
 odh_filter = "tier1::"
+runners = ["nextest", "conformance", "connect-ssh-supervision"]
 
 [tier2]
 description = "Medium/low priority positive tests"
@@ -31,17 +32,12 @@ excluded_odh_filters = ["tier2::managed_identity::"]
 # The Python gateway suite rides tier2's shared deployment: the DevTestOps
 # CI only runs smoke through tier3, so the Python lane would never execute
 # in CI unless it shares a tier.
-runners = ["nextest", "python"]
+runners = ["nextest", "conformance", "python"]
 
 [tier2.managed]
 description = "Managed-workspace ODH qualification"
-# Keep the ODH managed-identity scenarios and the upstream Kubernetes
-# workspace lifecycle suite on the managed-mode deployment. The managed chart
-# grants Secret reads only for named source Secrets, so the upstream assertion
-# managed_gateway_cannot_read_or_modify_workspace_secrets is excluded by the
-# runner until its expectation matches that RBAC contract.
 odh_filter = "tier2::managed_identity::"
-runners = ["nextest", "workspace-managed"]
+runners = ["nextest", "workspace-managed", "conformance"]
 
 [tier3]
 description = "Shared image provenance and dedicated HA gateway failover"

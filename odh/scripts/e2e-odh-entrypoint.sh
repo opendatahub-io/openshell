@@ -192,6 +192,7 @@ PLAN_RESOLVER="${ROOT}/odh/e2e/tier_plan.py"
 TIERS_FILE="${ROOT}/odh/e2e/tiers.toml"
 DEPLOY_SCRIPT="${OPENSHELL_E2E_DEPLOY_SCRIPT:-${SCRIPT_DIR}/openshell-deploy-from-quay.sh}"
 TEST_SCRIPT="${OPENSHELL_E2E_PHASE_RUNNER:-${ROOT}/odh/scripts/run-odh-test-tier.sh}"
+UPSTREAM_TEST_SCRIPT="${OPENSHELL_E2E_UPSTREAM_RUNNER:-${SCRIPT_DIR}/run-upstream-tests.sh}"
 WORKSPACE_MANAGED_TEST_SCRIPT="${OPENSHELL_E2E_WORKSPACE_MANAGED_RUNNER:-${SCRIPT_DIR}/run-workspace-managed-tests.sh}"
 MERGE_SCRIPT="${OPENSHELL_E2E_REPORT_MERGER:-${SCRIPT_DIR}/merge-e2e-odh-reports.py}"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
@@ -281,6 +282,7 @@ runner_report_path() {
 	case "${runner}" in
 		nextest) printf '%s/e2e-odh-%s-%s.xml\n' "${results_dir}" "${TIER}" "${phase}" ;;
 		python) printf '%s/e2e-odh-%s-%s-python.xml\n' "${results_dir}" "${TIER}" "${phase}" ;;
+		conformance|connect-ssh-supervision) printf '%s/e2e-odh-%s-%s-%s.xml\n' "${results_dir}" "${TIER}" "${phase}" "${runner}" ;;
 		workspace-managed) printf '%s/e2e-odh-%s-%s-workspace-managed.xml\n' "${results_dir}" "${TIER}" "${phase}" ;;
 		*)
 			echo "ERROR: unknown runner ${runner} for ${TIER}/${phase}" >&2
@@ -525,7 +527,7 @@ for phase_line in ${phase_lines}; do
 			fi
 		fi
 		if [[ "${phase_test_status}" == 0 ]]; then
-			# The runners come from the tier plan in execution order: the
+			# The tier plan determines runner order.
 			# Each runner shares the phase deployment and writes its own
 			# report (the merge skips missing reports, so include it even
 			# on failure to surface what ran).
@@ -545,6 +547,9 @@ for phase_line in ${phase_lines}; do
 						;;
 					python)
 						run_child "${SCRIPT_DIR}/run-python-e2e.sh" "${report_path}" || phase_test_status=$?
+						;;
+					conformance|connect-ssh-supervision)
+						run_child "${UPSTREAM_TEST_SCRIPT}" "${runner}" "${TIER}/${phase}" "${report_path}" || phase_test_status=$?
 						;;
 					workspace-managed)
 						run_child "${WORKSPACE_MANAGED_TEST_SCRIPT}" "${report_path}" || phase_test_status=$?
