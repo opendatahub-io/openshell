@@ -3869,11 +3869,7 @@ impl KubernetesComputeDriver {
                     self.config.proxy_connect_by_hostname == Some(true),
                     upstream_proxy_ca_bundle_staged,
                     &self.config.ipv6_egress_config().supervisor_args(),
-                    self.config.provider_spiffe_enabled().then_some(
-                        self.config
-                            .provider_spiffe_workload_api_socket_path
-                            .as_str(),
-                    ),
+                    self.config.dedicated_provider_identity(),
                     network_additional_ca,
                     owner,
                     &self.supervisor_otlp_environment(!warm),
@@ -10624,6 +10620,71 @@ mod tests {
             matches!(&error, KubeError::Service(source) if source.is::<tower::timeout::error::Elapsed>()),
             "expected request timeout, got {error:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn dedicated_provider_spiffe_identity_is_fixed_at_pod_creation() {
+        use crate::config::ProviderSpiffeIdentitySource::{Gateway, WorkloadApi};
+        for (source, socket) in [
+            (None, false),
+            (None, true),
+            (Some(WorkloadApi), true),
+            (Some(Gateway), false),
+        ] {
+            let config = KubernetesComputeConfig {
+                grpc_endpoint: "https://gateway:8080".into(),
+                provider_spiffe_identity_source: source,
+                provider_spiffe_workload_api_socket_path: if socket {
+                    "/spiffe/agent.sock".into()
+                } else {
+                    String::new()
+                },
+                ..Default::default()
+            };
+            config.validate_spiffe_broker(true, true).unwrap();
+            let driver = KubernetesComputeDriver::new_for_test(config);
+            for warm in [false, true] {
+                let pod = driver
+                    .render_sandbox_runtime_supervisor(
+                        "ns",
+                        &SandboxRuntimeNames::for_generation("sandbox", "generation"),
+                        "sandbox",
+                        "name",
+                        OwnerReference::default(),
+                        1000,
+                        1000,
+                        "{}",
+                        "info",
+                        false,
+                        warm,
+                        None,
+                    )
+                    .unwrap();
+                let spec = pod.spec.unwrap();
+                let container = &spec.containers[0];
+                assert_eq!(
+                    container
+                        .command
+                        .as_ref()
+                        .unwrap()
+                        .iter()
+                        .any(|arg| arg == "--gateway-provider-tokens"),
+                    source == Some(Gateway)
+                );
+                assert_eq!(
+                    container.env.iter().flatten().any(|var| var.name
+                        == openshell_core::sandbox_env::PROVIDER_SPIFFE_WORKLOAD_API_SOCKET),
+                    socket
+                );
+                assert_eq!(
+                    spec.volumes
+                        .iter()
+                        .flatten()
+                        .any(|v| v.name == "spiffe-workload-api"),
+                    socket
+                );
+            }
+        }
     }
 
     #[tokio::test]

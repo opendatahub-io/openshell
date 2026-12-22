@@ -2,7 +2,7 @@
 
 [package]
 name = "spire"
-description = "Kubernetes driver suite: gateway-owned SPIFFE identities for shared supervisors, against real SPIRE"
+description = "Kubernetes driver suite: gateway-owned SPIFFE identities for shared and dedicated supervisors, against real SPIRE"
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.95"

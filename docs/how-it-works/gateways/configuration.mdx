@@ -1888,7 +1888,10 @@ workspace_default_storage_size = "10Gi"
 # allowed_pod_labels           = ["app", "team.example.org/*"]
 # Kubelet clamps projected tokens below 600 seconds. The driver caps values at 86400.
 sa_token_ttl_secs              = 3600
-# Optional SPIFFE Workload API socket mounted into sandbox pods for dynamic
+# Dedicated supervisors default to workload_api. For gateway acquisition,
+# set provider_spiffe_identity_source = "gateway", configure the gateway
+# SPIFFE broker and omit the supervisor socket below.
+# Optional SPIFFE Workload API socket mounted into dedicated supervisors for dynamic
 # provider token grants. Use an absolute path under a dedicated directory;
 # shared roots such as /run, /var, /tmp, and /etc are rejected.
 # Supervisor-to-gateway auth still uses gateway JWTs.
@@ -2147,11 +2150,26 @@ compatibility limits.
 
 ### Sandbox identity through the SPIFFE Broker API
 
-For shared-supervisor Kubernetes sandboxes, the gateway can obtain sandbox
-JWT-SVIDs through SPIRE's experimental Broker API. This uses the gateway's own
-X.509-SVID over mTLS.
+On Kubernetes, set `provider_spiffe_identity_source` in
+`[openshell.drivers.kubernetes]` to choose who obtains provider access tokens.
+
+| Source | When used | Requirements |
+|---|---|---|
+| `workload_api` | Default for dedicated supervisors | The supervisor needs a Workload API socket and access to OAuth token endpoints. Explicit selection requires `provider_spiffe_workload_api_socket_path`. Omitting both settings leaves SPIFFE grants disabled. |
+| `gateway` | Default for shared supervisors (both `gateway` and `node`), optional for dedicated supervisors | Configure `[openshell.gateway.spiffe_broker]` and omit the supervisor socket. Shared supervisors only support this source. |
+
+In gateway mode, the gateway authenticates to SPIRE's experimental Broker API
+with its X.509-SVID over mTLS. It obtains sandbox JWT-SVIDs and performs all
+OAuth exchanges for `client_credentials` and `token_exchange`. Supervisors
+receive only final access tokens. Broker failures never trigger a local exchange.
+
+To opt in with dedicated supervisors, enable gateway TLS, use an HTTPS
+`grpc_endpoint` and add the following settings.
 
 ```toml
+[openshell.drivers.kubernetes]
+provider_spiffe_identity_source = "gateway"
+
 [openshell.gateway.spiffe_broker]
 spiffe_id_prefix = "spiffe://example.org/openshell"
 node_local_port = 8443
@@ -2180,7 +2198,23 @@ The gateway fetches fresh X.509 credentials and trust bundles for each token
 acquisition, so Workload API rotation does not require a gateway restart.
 The same `workload_api_socket_path` supplies the gateway's JWT-SVID for
 `token_exchange`; no separate socket environment variable is needed. Omit
-the driver's `provider_spiffe_workload_api_socket_path` for shared supervisors.
+the driver's `provider_spiffe_workload_api_socket_path` in gateway mode.
+
+The expected SPIFFE ID is
+`<spiffe_id_prefix>/gateway/<gateway_id>/sandbox/<sandbox_id>`. Use the gateway
+JWT configuration's `gateway_id` and the OpenShell sandbox ID, even while the
+sandbox is stopped. Stops, starts and supervisor replacements preserve the ID.
+Recreating a sandbox with the same name gives it a new ID. Stopped sandboxes
+and stale sessions cannot acquire tokens.
+
+To migrate dedicated supervisors, stage the broker and register the sandbox
+identities first. Configuring the broker alone preserves the dedicated default.
+Set the source to `gateway`, remove the supervisor socket setting (including
+Helm's legacy `server.providerTokenGrants.spiffe.enabled` switch), and roll out
+the gateway. Stop and start each sandbox to change its source. Keep the old
+SPIRE registrations and token endpoint access until those supervisors have
+retired. To roll back, restore the socket and `workload_api`, restart the
+sandboxes, then remove the broker when no running generation needs it.
 
 The operator must enable SPIRE's Broker endpoint, authorize the gateway SPIFFE
 ID for `KubernetesObjectReference` over TCP, and configure the Kubernetes

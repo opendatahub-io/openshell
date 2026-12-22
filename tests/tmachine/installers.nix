@@ -255,6 +255,13 @@ in
     tls = true;
   })
   (k3sInstaller {
+    name = "k3s-spire-dedicated";
+    fixtures = [ "spire" ];
+    values = [ (chartValues "values-dedicated-spiffe.yaml") ];
+    tls = true;
+    testEnv.OPENSHELL_TEST_SPIRE_DEDICATED = "true";
+  })
+  (k3sInstaller {
     name = "k3s-spire-node-local";
     fixtures = [
       "postgres"

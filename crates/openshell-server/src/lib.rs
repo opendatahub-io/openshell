@@ -2568,6 +2568,13 @@ impl ComputeDriverConfigContext<'_> {
     }
 
     #[must_use]
+    pub fn spiffe_broker_configured(&self) -> bool {
+        self.driver_startup
+            .file
+            .is_some_and(|file| file.openshell.gateway.spiffe_broker.is_some())
+    }
+
+    #[must_use]
     pub fn gateway_tls_enabled(&self) -> bool {
         self.driver_startup.gateway_tls_enabled
     }

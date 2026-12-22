@@ -19,6 +19,7 @@ use openshell_core::sandbox_env::OtlpProtocol;
 use openshell_isolation_interface::contract::BackendDescriptor;
 use openshell_otel::{CollectorTransport, OtlpTls, parse_otlp_headers};
 use openshell_supervisor::metrics::{Exporters, OtlpMetricsConfig};
+use openshell_supervisor_network::run::ProviderIdentitySource;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::{Layer as _, layer::SubscriberExt as _, util::SubscriberInitExt as _};
@@ -96,6 +97,10 @@ struct Args {
     /// Supervisor deployment mode.
     #[arg(long, value_enum, default_value_t)]
     mode: SupervisorMode,
+
+    /// Request final SPIFFE provider tokens from the gateway for this generation.
+    #[arg(long)]
+    gateway_provider_tokens: bool,
 
     /// Startup probe port opened after the warm runtime authenticates.
     #[arg(long, requires = "warm_prepared_file")]
@@ -575,6 +580,17 @@ fn backend_setup(
     Ok(Box::new(registrations.resolve(admitted_backend, launch)?))
 }
 
+fn dedicated_provider_identity(gateway_provider_tokens: bool) -> ProviderIdentitySource {
+    if gateway_provider_tokens {
+        return ProviderIdentitySource::Gateway;
+    }
+    ProviderIdentitySource::WorkloadApi(
+        std::env::var_os(openshell_core::sandbox_env::PROVIDER_SPIFFE_WORKLOAD_API_SOCKET)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from),
+    )
+}
+
 fn auth_bundle(args: &Args) -> Result<SupervisorAuthBundle> {
     let path = args.auth_bundle_file.as_deref().ok_or_else(|| {
         miette::miette!("--auth-bundle-file is required for --role=isolation-backend")
@@ -999,14 +1015,7 @@ fn main() -> Result<()> {
                     ),
                     trace_context: warm_trace_context
                         .or_else(openshell_supervisor::trace_context_from_environment),
-                    provider_identity:
-                        openshell_supervisor_network::run::ProviderIdentitySource::WorkloadApi(
-                            std::env::var_os(
-                                openshell_core::sandbox_env::PROVIDER_SPIFFE_WORKLOAD_API_SOCKET,
-                            )
-                            .filter(|path| !path.is_empty())
-                            .map(PathBuf::from),
-                        ),
+                    provider_identity: dedicated_provider_identity(args.gateway_provider_tokens),
                     proxy_tls: warm_proxy_tls.unwrap_or_else(
                         openshell_supervisor_network::run::ProxyTlsFiles::from_environment,
                     ),
@@ -1210,6 +1219,21 @@ fn supervisor_exit(result: Result<i32>) -> Result<i32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dedicated_spiffe_gateway_mode_is_opt_in() {
+        let default = Args::try_parse_from(["openshell-supervisor"]).unwrap();
+        let broker =
+            Args::try_parse_from(["openshell-supervisor", "--gateway-provider-tokens"]).unwrap();
+        assert!(matches!(
+            dedicated_provider_identity(default.gateway_provider_tokens),
+            ProviderIdentitySource::WorkloadApi(_)
+        ));
+        assert!(matches!(
+            dedicated_provider_identity(broker.gateway_provider_tokens),
+            ProviderIdentitySource::Gateway
+        ));
+    }
+
     #[test]
     fn bootstrap_timeout_arguments_reject_invalid_values() {
         assert_eq!(

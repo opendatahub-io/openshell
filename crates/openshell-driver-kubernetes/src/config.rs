@@ -351,6 +351,14 @@ where
     Ok(value)
 }
 
+/// Identity used for dynamic SPIFFE provider grants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderSpiffeIdentitySource {
+    WorkloadApi,
+    Gateway,
+}
+
 /// Scope of a shared supervisor deployment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -762,7 +770,11 @@ pub struct KubernetesComputeConfig {
     /// this token within a few seconds of pod start, so any value at
     /// the floor is sufficient. Default 3600.
     pub sa_token_ttl_secs: i64,
-    /// SPIFFE Workload API socket path mounted into sandbox pods for dynamic
+    /// Dedicated supervisors default to the Workload API. Shared supervisors
+    /// always request final provider tokens from the gateway.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_spiffe_identity_source: Option<ProviderSpiffeIdentitySource>,
+    /// SPIFFE Workload API socket path mounted into dedicated supervisors for dynamic
     /// provider token grants. Empty disables provider token-grant SPIFFE
     /// material.
     #[serde(
@@ -872,6 +884,7 @@ impl Default for KubernetesComputeConfig {
             allowed_pod_annotations: Vec::new(),
             allowed_pod_labels: Vec::new(),
             sa_token_ttl_secs: 3600,
+            provider_spiffe_identity_source: None,
             provider_spiffe_workload_api_socket_path: String::new(),
             sandbox_uid: None,
             sandbox_gid: None,
@@ -1153,6 +1166,20 @@ impl KubernetesComputeConfig {
         }
     }
 
+    pub(crate) fn dedicated_provider_identity(
+        &self,
+    ) -> Option<crate::sandbox_runtime::ProviderIdentity<'_>> {
+        use crate::sandbox_runtime::ProviderIdentity;
+        if self.provider_spiffe_identity_source == Some(ProviderSpiffeIdentitySource::Gateway) {
+            Some(ProviderIdentity::Gateway)
+        } else {
+            self.provider_spiffe_enabled()
+                .then_some(ProviderIdentity::WorkloadApi(
+                    &self.provider_spiffe_workload_api_socket_path,
+                ))
+        }
+    }
+
     #[must_use]
     pub fn provider_spiffe_enabled(&self) -> bool {
         !self
@@ -1161,7 +1188,40 @@ impl KubernetesComputeConfig {
             .is_empty()
     }
 
+    /// Check cross-table requirements during gateway preflight and startup.
+    pub fn validate_spiffe_broker(
+        &self,
+        configured: bool,
+        gateway_tls: bool,
+    ) -> Result<(), String> {
+        if !configured {
+            if self.provider_spiffe_identity_source == Some(ProviderSpiffeIdentitySource::Gateway) {
+                return Err("provider_spiffe_identity_source=gateway requires openshell.gateway.spiffe_broker".into());
+            }
+            if self.supervisor_topology.is_some() && self.provider_spiffe_enabled() {
+                return Err("shared supervisor SPIFFE grants require spiffe_broker; remove provider_spiffe_workload_api_socket_path from the shared supervisor".into());
+            }
+        }
+        if self.provider_spiffe_identity_source == Some(ProviderSpiffeIdentitySource::Gateway)
+            && self.supervisor_topology.is_none()
+            && (!gateway_tls
+                || crate::sandbox_runtime::gateway_tls_server_name(&self.grpc_endpoint).is_none())
+        {
+            return Err("provider_spiffe_identity_source=gateway requires gateway TLS and an HTTPS grpc_endpoint".into());
+        }
+        Ok(())
+    }
+
     pub fn validate_provider_spiffe_workload_api_socket_path(&self) -> Result<(), String> {
+        match self.provider_spiffe_identity_source {
+            Some(ProviderSpiffeIdentitySource::WorkloadApi) if self.supervisor_topology.is_some() =>
+                return Err("provider_spiffe_identity_source=workload_api requires dedicated supervisors".into()),
+            Some(ProviderSpiffeIdentitySource::WorkloadApi) if !self.provider_spiffe_enabled() =>
+                return Err("provider_spiffe_identity_source=workload_api requires provider_spiffe_workload_api_socket_path".into()),
+            Some(ProviderSpiffeIdentitySource::Gateway) if self.provider_spiffe_enabled() =>
+                return Err("provider_spiffe_identity_source=gateway conflicts with provider_spiffe_workload_api_socket_path".into()),
+            _ => {}
+        }
         validate_provider_spiffe_workload_api_socket_path_value(
             &self.provider_spiffe_workload_api_socket_path,
         )
@@ -2266,6 +2326,69 @@ mod tests {
         let cfg: KubernetesComputeConfig = serde_json::from_value(json).unwrap();
         assert_eq!(cfg.supervisor_runtime_class_name, "kata-supervisor");
         assert!(cfg.default_runtime_class_name.is_empty());
+    }
+
+    #[test]
+    fn provider_spiffe_identity_source_validation() {
+        use ProviderSpiffeIdentitySource::{Gateway, WorkloadApi};
+
+        assert!(
+            toml::from_str::<KubernetesComputeConfig>("provider_spiffe_identity_source = 'auto'")
+                .is_err()
+        );
+        let mut cfg: KubernetesComputeConfig =
+            toml::from_str("provider_spiffe_identity_source = 'gateway'").unwrap();
+        assert_eq!(cfg.provider_spiffe_identity_source, Some(Gateway));
+        assert!(
+            cfg.validate_spiffe_broker(false, true)
+                .unwrap_err()
+                .contains("spiffe_broker")
+        );
+        cfg.grpc_endpoint = "http://gateway:8080".into();
+        assert!(
+            cfg.validate_spiffe_broker(true, true)
+                .unwrap_err()
+                .contains("HTTPS")
+        );
+        cfg.grpc_endpoint = "https://gateway:8080".into();
+        assert!(
+            cfg.validate_spiffe_broker(true, false)
+                .unwrap_err()
+                .contains("TLS")
+        );
+        cfg.validate_spiffe_broker(true, true).unwrap();
+        cfg.validate_provider_spiffe_workload_api_socket_path()
+            .unwrap();
+        cfg.provider_spiffe_workload_api_socket_path = "/spiffe/agent.sock".into();
+        assert!(
+            cfg.validate_provider_spiffe_workload_api_socket_path()
+                .unwrap_err()
+                .contains("conflicts")
+        );
+        cfg.provider_spiffe_identity_source = Some(WorkloadApi);
+        cfg.validate_provider_spiffe_workload_api_socket_path()
+            .unwrap();
+        cfg.provider_spiffe_workload_api_socket_path.clear();
+        assert!(
+            cfg.validate_provider_spiffe_workload_api_socket_path()
+                .unwrap_err()
+                .contains("socket_path")
+        );
+        for topology in [SupervisorTopology::Gateway, SupervisorTopology::Node] {
+            cfg.supervisor_topology = Some(topology);
+            cfg.provider_spiffe_identity_source = Some(WorkloadApi);
+            assert!(
+                cfg.validate_provider_spiffe_workload_api_socket_path()
+                    .unwrap_err()
+                    .contains("dedicated")
+            );
+            cfg.provider_spiffe_identity_source = Some(Gateway);
+            cfg.validate_spiffe_broker(true, true).unwrap();
+            cfg.validate_provider_spiffe_workload_api_socket_path()
+                .unwrap();
+            cfg.provider_spiffe_identity_source = None;
+            cfg.validate_spiffe_broker(false, true).unwrap();
+        }
     }
 
     #[test]

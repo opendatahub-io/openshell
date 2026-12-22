@@ -27,7 +27,7 @@ struct TokenState {
     intermediates: HashMap<String, String>,
 }
 
-/// RFC 8693 token service that binds each intermediate token to the SPIFFE ID
+/// Token service for client credentials and RFC 8693 that binds each intermediate token to the SPIFFE ID
 /// it was issued for, and issues a final token only to that identity.
 pub struct TokenService {
     recorder: HttpRecorder,
@@ -35,11 +35,11 @@ pub struct TokenService {
 }
 
 impl TokenService {
-    pub async fn start(stored_token: String) -> Result<Self> {
+    pub async fn start(stored_token: Option<String>) -> Result<Self> {
         let state = Arc::new(Mutex::new(TokenState::default()));
         let shared = state.clone();
         let recorder = HttpRecorder::serve(move |request| {
-            answer_token_request(request, &shared, &stored_token)
+            answer_token_request(request, &shared, stored_token.as_deref())
         })
         .await?;
         Ok(Self { recorder, state })
@@ -54,7 +54,11 @@ impl TokenService {
     }
 }
 
-fn answer_token_request(request: &Request, state: &Mutex<TokenState>, stored: &str) -> Response {
+fn answer_token_request(
+    request: &Request,
+    state: &Mutex<TokenState>,
+    stored: Option<&str>,
+) -> Response {
     let fields: HashMap<String, String> = url::form_urlencoded::parse(request.body.as_bytes())
         .into_owned()
         .collect();
@@ -63,17 +67,21 @@ fn answer_token_request(request: &Request, state: &Mutex<TokenState>, stored: &s
         .as_str()
         .unwrap_or_default()
         .to_string();
-    let well_formed = field("grant_type") == "urn:ietf:params:oauth:grant-type:token-exchange"
-        && field("client_assertion_type") == CLIENT_ASSERTION_TYPE
-        && field("subject_token_type") == TOKEN_TYPE_ACCESS_TOKEN
-        && assertion_subject.starts_with("spiffe://");
+    let well_formed = field("client_assertion_type") == CLIENT_ASSERTION_TYPE
+        && assertion_subject.starts_with("spiffe://")
+        && if stored.is_some() {
+            field("grant_type") == "urn:ietf:params:oauth:grant-type:token-exchange"
+                && field("subject_token_type") == TOKEN_TYPE_ACCESS_TOKEN
+        } else {
+            field("grant_type") == "client_credentials" && !fields.contains_key("subject_token")
+        };
     let issued = {
         let mut state = state.lock().unwrap();
         let subject_token = field("subject_token");
         let audience = field("audience");
         if !well_formed {
             None
-        } else if subject_token == stored {
+        } else if Some(subject_token.as_str()) == stored {
             // The gateway exchanges the user's token for the sandbox identity
             // named in `audience`.
             let token = format!("intermediate-{}", state.intermediates.len() + 1);
@@ -84,7 +92,9 @@ fn answer_token_request(request: &Request, state: &Mutex<TokenState>, stored: &s
                 intermediate: true,
             });
             Some(token)
-        } else if state.intermediates.get(&subject_token) == Some(&assertion_subject) {
+        } else if stored.is_none()
+            || state.intermediates.get(&subject_token) == Some(&assertion_subject)
+        {
             // Only the identity an intermediate token names may redeem it.
             let sandbox = assertion_subject.rsplit('/').next().unwrap_or_default();
             let token = format!("final-{sandbox}-{}", state.exchanges.len() + 1);
@@ -146,36 +156,48 @@ impl Target {
     }
 }
 
-/// A provider profile, `id`, whose bearer credential comes from the RFC 8693
-/// exchange at `token_endpoint`, bound to `target_port` on the test host.
-pub fn profile(id: &str, token_endpoint: &str, target_port: u16) -> String {
+/// A SPIFFE provider bound to `target_port` on the test host.
+pub fn profile(id: &str, token_endpoint: &str, target_port: u16, exchange: bool) -> String {
+    let (grant, credential, subject) = if exchange {
+        (
+            "token_exchange",
+            format!(
+                "  - name: {SUBJECT_TOKEN}
+    description: Stored user subject token
+    required: true
+"
+            ),
+            format!(
+                "      requested_token_type: {TOKEN_TYPE_ACCESS_TOKEN}
+      subject_token:
+        source: provider_credential
+        credential: {SUBJECT_TOKEN}
+        subject_token_type: {TOKEN_TYPE_ACCESS_TOKEN}
+"
+            ),
+        )
+    } else {
+        ("client_credentials", String::new(), String::new())
+    };
     format!(
         r"id: {id}
 display_name: E2E sandbox identity
 description: Token exchange with the sandbox's SPIFFE JWT-SVID
 category: other
 credentials:
-  - name: {SUBJECT_TOKEN}
-    description: Stored user subject token
-    required: true
-  - name: access_token
+{credential}  - name: access_token
     description: Access token obtained through token exchange
     required: false
     auth_style: bearer
     header_name: Authorization
     token_grant:
-      grant_type: token_exchange
+      grant_type: {grant}
       token_endpoint: {token_endpoint}
       audience: e2e-service
       jwt_svid_audience: {token_endpoint}
       client_assertion_type: {CLIENT_ASSERTION_TYPE}
-      requested_token_type: {TOKEN_TYPE_ACCESS_TOKEN}
       cache_ttl_seconds: 300
-      subject_token:
-        source: provider_credential
-        credential: {SUBJECT_TOKEN}
-        subject_token_type: {TOKEN_TYPE_ACCESS_TOKEN}
-endpoints:
+{subject}endpoints:
   - host: {TEST_HOST}
     port: {target_port}
     path: /**

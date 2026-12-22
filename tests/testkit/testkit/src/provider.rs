@@ -132,6 +132,7 @@ pub struct ProviderBuilder<'a> {
     provider_type: ProviderType<'a>,
     credentials: &'a [(&'a str, &'a str)],
     config: Vec<String>,
+    runtime_credentials: bool,
 }
 
 impl<'a> ProviderBuilder<'a> {
@@ -147,7 +148,14 @@ impl<'a> ProviderBuilder<'a> {
             provider_type,
             credentials,
             config: Vec::new(),
+            runtime_credentials: false,
         }
+    }
+
+    /// Use runtime-resolved credentials for a token-grant-only profile.
+    pub fn runtime_credentials(mut self) -> Self {
+        self.runtime_credentials = true;
+        self
     }
 
     /// Set the provider config `key` to `value` (`--config key=value`).
@@ -172,6 +180,9 @@ impl<'a> ProviderBuilder<'a> {
             "--type",
             &provider_type,
         ];
+        if self.runtime_credentials {
+            args.push("--runtime-credentials");
+        }
         for (key, _) in self.credentials {
             args.extend(["--credential", key]);
         }

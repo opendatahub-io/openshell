@@ -409,7 +409,8 @@ implements only its three exercised RPCs. Streaming overrides return
 ## Sandbox identity broker
 
 `openshell.gateway.spiffe_broker` enables gateway-owned SPIFFE Broker API
-acquisition over mTLS for the Kubernetes shared supervisor. The gateway obtains
+acquisition over mTLS for shared Kubernetes supervisors and dedicated supervisors
+that select `provider_spiffe_identity_source = "gateway"`. The gateway obtains
 its own X.509-SVID through the CSI Workload API socket. `GetSandboxProviderAccessToken` accepts an
 endpoint-bound configured credential key; sandbox identity comes from the
 verified, currently authorized session JWT. The key must equal one of the

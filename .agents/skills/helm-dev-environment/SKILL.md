@@ -177,6 +177,11 @@ nix run .#openshell-test-runner -- run --matrix tests/suites/ci-matrix.yaml \
   --environment ubuntu-k3s --installer k3s-spire
 ```
 
+Run the same `drivers/kubernetes/spire` suite with `--installer k3s-spire-dedicated`
+to check dedicated supervisors with `provider_spiffe_identity_source: gateway`
+(`ci/values-dedicated-spiffe.yaml`). Both installers exercise client credentials
+and token exchange.
+
 The cluster-scoped `server_spiffe_id_prefix` accepts the concrete node
 identities, and a node alias distributes Sandbox registrations to all eligible
 agents. Exact-ID mode remains available for a fixed endpoint. The installed

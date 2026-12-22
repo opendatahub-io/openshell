@@ -274,6 +274,12 @@ fn kubernetes_config(
 ) -> openshell_core::Result<openshell_driver_kubernetes::KubernetesComputeConfig> {
     let mut config: openshell_driver_kubernetes::KubernetesComputeConfig =
         context.driver_config()?;
+    config
+        .validate_spiffe_broker(
+            context.spiffe_broker_configured(),
+            context.gateway_tls_enabled(),
+        )
+        .map_err(openshell_core::Error::config)?;
     config.sandbox_runtime.app_listener.common = context.app_listener_config();
     config.sandbox_runtime_image = prefer_environment(
         config.sandbox_runtime_image,

@@ -801,10 +801,25 @@ The gateway verifies supervisor JWT-SVIDs with JWT bundles fetched from the
 SPIFFE Workload API, so this path does not require access to the SPIRE OIDC
 discovery endpoint or its TLS CA.
 
-For `supervisor_topology: gateway`, configure
-`gatewayConfig.openshell.gateway.spiffe_broker` instead. Only the gateway mounts
-the CSI Workload API socket and obtains stable sandbox identities through the
-Broker API; shared supervisors receive final access tokens.
+Shared supervisors use the gateway's SPIFFE broker for both topologies.
+To use it with dedicated supervisors, enable gateway TLS, use an HTTPS
+`grpc_endpoint`, remove the supervisor socket setting
+and select `gateway` explicitly. Configuring the broker alone leaves dedicated
+supervisors on the Workload API. Explicit `workload_api` requires the socket.
+
+```yaml
+gatewayConfig:
+  openshell.drivers.kubernetes:
+    provider_spiffe_identity_source: gateway
+  openshell.gateway.spiffe_broker:
+    spiffe_id_prefix: spiffe://example.org/openshell
+    endpoint: https://spire-broker.spire.svc:8443
+    server_spiffe_id_prefix: spiffe://example.org/spire/agent/k8s_psat/cluster
+    workload_api_socket_path: /spiffe-workload-api/spire-agent.sock
+```
+
+Only the gateway mounts the CSI socket and calls token endpoints in this mode.
+Restart existing sandboxes to apply the selection.
 Set `node_local_port: 8443` instead of `endpoint` to use the gateway's local
 agent directly. The chart injects its node address from `status.hostIP`;
 the agent must expose its Broker port on that address. This path needs no

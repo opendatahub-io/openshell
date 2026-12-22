@@ -47,6 +47,7 @@ installers:
   k3s-shared-supervisor-node: {}
   k3s-shared-supervisor-scaling: {}
   k3s-spire:                  {}
+  k3s-spire-dedicated:        {}
   k3s-spire-node-local:       {}
   k3s-tls:                    {}
   k3s-warm-pool:              {}
@@ -153,6 +154,7 @@ rows:
   - { suite: destructive/kubernetes-spire,       environment: ubuntu-k3s,                                  installer: k3s-spire }
   - { suite: drivers/kubernetes/spire,           environment: ubuntu-k3s,                                  installer: k3s-spire }
   - { suite: features/provider-token-exchange,   environment: ubuntu-k3s,                                  installer: k3s-spire }
+  - { suite: drivers/kubernetes/spire,           environment: ubuntu-k3s,                                  installer: k3s-spire-dedicated }
   - { suite: destructive/kubernetes-spire-node-local, environment: ubuntu-k3s,                             installer: k3s-spire-node-local }
   - { suite: destructive/kubernetes-warm-pool,   environment: ubuntu-k3s,                                  installer: k3s-warm-pool }
   - { suite: destructive/kubernetes-warm-pool,   environment: ubuntu-k3s,                                  installer: k3s-warm-pool-shared-supervisor }

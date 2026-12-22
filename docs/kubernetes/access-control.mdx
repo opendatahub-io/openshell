@@ -35,11 +35,11 @@ the authenticated sandbox ID and runtime identity. The gateway requires the
 driver and runtime identity to match its stored sandbox record before issuing
 a gateway JWT.
 
-Dynamic provider token grants use SPIFFE while keeping gateway-issued session JWTs for sandbox-specific RPCs. Dedicated supervisors use `gatewayConfig.openshell.drivers.kubernetes.provider_spiffe_workload_api_socket_path` to mount the CSI Workload API socket into gateway and sandbox pods. Shared supervisors instead use the gateway's [SPIFFE Broker API integration](/how-it-works/gateways/configuration#sandbox-identity-through-the-spiffe-broker-api); only the gateway mounts the socket.
+Dynamic provider token grants use SPIFFE while keeping gateway-issued session JWTs for sandbox-specific RPCs. By default, dedicated supervisors use `gatewayConfig.openshell.drivers.kubernetes.provider_spiffe_workload_api_socket_path` to mount the CSI Workload API socket into gateway and supervisor Pods. Set `provider_spiffe_identity_source: gateway` to use the same model as shared supervisors. With the gateway's [SPIFFE Broker API integration](/how-it-works/gateways/configuration#sandbox-identity-through-the-spiffe-broker-api), only the gateway mounts the socket.
 
-Provider token grants require a SPIFFE implementation such as SPIRE. Dedicated supervisors obtain Pod identities in the gateway's trust domain. For shared supervisors, the gateway obtains the stable sandbox identity from the attested Sandbox CR UID, authorizes the session and attached provider, and performs the exchanges. SPIRE enforces the gateway SPIFFE ID's permission to access that Sandbox resource. Token-exchange profiles also use the gateway's own SPIFFE identity for the intermediate exchange.
+Provider token grants require a SPIFFE implementation such as SPIRE. In Workload API mode, dedicated supervisors obtain Pod identities in the gateway's trust domain. In gateway mode, the gateway obtains the stable sandbox identity from the attested Sandbox CR UID, authorizes the session and attached provider, and performs the exchanges. SPIRE enforces the gateway SPIFFE ID's permission to access that Sandbox resource. Token-exchange profiles also use the gateway's own SPIFFE identity for the intermediate exchange.
 
-The gateway verifies supervisor JWT-SVIDs with JWT bundles fetched from the SPIFFE Workload API, so intermediate token exchange does not require gateway access to the SPIRE OIDC discovery endpoint or its TLS CA.
+In Workload API mode, the gateway verifies supervisor JWT-SVIDs with JWT bundles fetched from the SPIFFE Workload API, so intermediate token exchange does not require gateway access to the SPIRE OIDC discovery endpoint or its TLS CA.
 
 ## OIDC User Authentication
 

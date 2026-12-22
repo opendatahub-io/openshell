@@ -335,6 +335,11 @@ pub fn with_runtime_class(mut pod: Pod, class: &str) -> Pod {
     pod
 }
 
+pub enum ProviderIdentity<'a> {
+    WorkloadApi(&'a str),
+    Gateway,
+}
+
 #[allow(clippy::too_many_arguments, clippy::similar_names)]
 pub fn supervisor_pod(
     namespace: &str,
@@ -360,7 +365,7 @@ pub fn supervisor_pod(
     proxy_connect_by_hostname: bool,
     upstream_proxy_ca_bundle_staged: bool,
     ipv6_egress_args: &[String],
-    provider_spiffe_socket_path: Option<&str>,
+    provider_identity: Option<ProviderIdentity<'_>>,
     // Name and expected full digest of a gateway-normalized destination trust
     // generation. The ConfigMap is mounted only in this dedicated control Pod;
     // it is deliberately absent from the workload Pod and its bootstrap Secret.
@@ -552,7 +557,9 @@ pub fn supervisor_pod(
             }),
         ));
     }
-    if let Some(socket_path) = provider_spiffe_socket_path {
+    if matches!(provider_identity, Some(ProviderIdentity::Gateway)) {
+        command.push("--gateway-provider-tokens".into());
+    } else if let Some(ProviderIdentity::WorkloadApi(socket_path)) = provider_identity {
         environment.push(env_var(
             openshell_core::sandbox_env::PROVIDER_SPIFFE_WORKLOAD_API_SOCKET,
             socket_path,
@@ -850,7 +857,7 @@ fn control_labels(sandbox_id: &str, gateway_id: &str) -> BTreeMap<String, String
 /// The gateway may redirect the supervisor to a specific replica by pod
 /// address, which the server certificate does not name. Verifying every dial
 /// against the configured endpoint's host keeps those redirects valid.
-fn gateway_tls_server_name(grpc_endpoint: &str) -> Option<String> {
+pub fn gateway_tls_server_name(grpc_endpoint: &str) -> Option<String> {
     let uri = grpc_endpoint.parse::<tonic::transport::Uri>().ok()?;
     if uri.scheme_str() != Some("https") {
         return None;

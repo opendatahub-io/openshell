@@ -1208,6 +1208,13 @@ kubectl -n openshell get statefulset openshell -o jsonpath='{.spec.template.spec
 # Should show items filter for ca.crt from openshell-server-tls
 ```
 
+Shared supervisors use the gateway broker for SPIFFE grants. For dedicated
+supervisors, check that `gatewayConfig.openshell.drivers.kubernetes.provider_spiffe_identity_source`
+is `gateway` and that the supervisor Pod command contains `--gateway-provider-tokens`.
+Remove the supervisor socket setting and restart the sandbox after changing
+the source. A broker configuration alone leaves dedicated supervisors on the
+Workload API. Explicit `workload_api` requires the supervisor socket.
+
 With `gatewayConfig.openshell.gateway.spiffe_broker`, the gateway obtains
 sandbox JWT-SVIDs through the experimental SPIFFE Broker API over mTLS.
 Check the endpoint's exact `server_spiffe_id` or cluster-scoped
