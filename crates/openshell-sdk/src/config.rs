@@ -14,7 +14,7 @@ use std::sync::Arc;
 /// Authentication mode for outgoing gRPC requests.
 ///
 /// The two variants are functionally distinct in the transport layer:
-/// `EdgeJwt` routes through a local WebSocket tunnel (the only way to get a
+/// `EdgeJwt` routes through a WebSocket tunnel (the only way to get a
 /// browser-flow JWT past Cloudflare Access on POST/HTTP2), while `Oidc`
 /// connects directly over HTTPS and adds an `authorization: Bearer ...`
 /// header.

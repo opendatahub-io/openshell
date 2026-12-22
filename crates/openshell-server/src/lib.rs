@@ -3667,23 +3667,17 @@ mod tests {
         assert_ne!(response.status(), StatusCode::NOT_FOUND);
     }
 
-    /// The CLI's edge tunnel proxy carries gRPC over `/_ws_tunnel` to the
-    /// production gateway listener when the tunnel is enabled. The listener
-    /// is plaintext: the proxy trusts only the system store, so it can't
-    /// reach a listener with a test CA.
+    /// The SDK's edge channel carries gRPC over the production tunnel handler.
     #[tokio::test]
-    async fn edge_tunnel_proxy_reaches_grpc_through_websocket_tunnel() {
+    async fn edge_channel_reaches_grpc_through_websocket_tunnel() {
         let (addr, shutdown, handle) =
             start_plaintext_gateway_listener_with(|config| config.enable_websocket_tunnel = true)
                 .await;
-        let proxy =
-            openshell_sdk::edge_tunnel::start_tunnel_proxy(&format!("http://{addr}"), "edge-token")
+        let channel =
+            openshell_sdk::transport::build_edge_channel(&format!("http://{addr}"), "edge-token")
                 .await
                 .unwrap();
-
-        let mut client = OpenShellClient::connect(format!("http://{}", proxy.local_addr))
-            .await
-            .unwrap();
+        let mut client = OpenShellClient::new(channel);
         let response = client.health(HealthRequest {}).await.unwrap().into_inner();
         assert_eq!(response.status, ServiceStatus::Healthy as i32);
 

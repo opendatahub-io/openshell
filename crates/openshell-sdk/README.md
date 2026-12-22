@@ -106,6 +106,14 @@ failure.
 - Cloudflare Access tunnel (hosted gateways)
 - Insecure TLS (development/debug; certificate verification disabled)
 
+For edge-authenticated gRPC, set `ClientConfig::auth` to
+`Some(AuthConfig::EdgeJwt(token))` and use `OpenShellClient::connect` or
+`transport::build_channel`.
+Callers that previously opened a TCP connection to the `local_addr` returned
+by `edge_tunnel::start_tunnel_proxy` can use
+`edge_tunnel::EdgeTunnel::new(gateway, token)?.connect().await?` to obtain an
+in-process `AsyncRead + AsyncWrite` stream. Each call opens a new WebSocket.
+
 ## Public surface
 
 `OpenShellClient::connect(ClientConfig)` returns a connected client exposing
