@@ -938,6 +938,7 @@ impl From<CliServiceBackendHttpVersion> for ServiceBackendHttpVersion {
 enum CliProviderRefreshStrategy {
     Oauth2RefreshToken,
     Oauth2ClientCredentials,
+    Oauth2JwtBearer,
     GoogleServiceAccountJwt,
     AwsStsAssumeRole,
     GithubAppInstallation,
@@ -948,6 +949,7 @@ impl CliProviderRefreshStrategy {
         match self {
             Self::Oauth2RefreshToken => "oauth2_refresh_token",
             Self::Oauth2ClientCredentials => "oauth2_client_credentials",
+            Self::Oauth2JwtBearer => "oauth2_jwt_bearer",
             Self::GoogleServiceAccountJwt => "google_service_account_jwt",
             Self::AwsStsAssumeRole => "aws_sts_assume_role",
             Self::GithubAppInstallation => "github_app_installation",

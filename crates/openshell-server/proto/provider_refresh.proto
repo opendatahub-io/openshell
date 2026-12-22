@@ -47,4 +47,6 @@ message StoredProviderCredentialRefreshState {
   // First provider revision that published an installation token in this epoch.
   // Zero withholds the output until the first mint completes.
   uint64 first_mint_provider_version = 118;
+  string audience = 119;
+  openshell.v1.JwtBearerScopePlacement scope_placement = 120;
 }

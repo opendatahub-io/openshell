@@ -433,7 +433,7 @@ credentials:
     refresh:
       # Accepted values:
       # static, external, oauth2_refresh_token,
-      # oauth2_client_credentials, google_service_account_jwt.
+      # oauth2_client_credentials, oauth2_jwt_bearer, google_service_account_jwt.
       strategy: oauth2_client_credentials
       token_url: https://login.example.com/oauth2/token
       scopes: [api.read, api.write]
@@ -578,11 +578,12 @@ Profile YAML can declare these refresh strategies:
 | `external` | An external process updates current credentials through `openshell provider update`. The gateway does not mint a token. |
 | `oauth2_refresh_token` | The gateway exchanges a refresh token for a short-lived access token. |
 | `oauth2_client_credentials` | The gateway mints a short-lived access token with OAuth2 client credentials. |
+| `oauth2_jwt_bearer` | The gateway exchanges a signed JWT for an access token. |
 | `google_service_account_jwt` | The gateway signs a Google service account JWT and exchanges it for an access token. |
 | `aws_sts_assume_role` | The gateway calls `sts:AssumeRole` and mints `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN` in one operation. |
 | `github_app_installation` | The gateway signs a GitHub App JWT and mints an installation token restricted to explicit repositories and permissions. |
 
-`openshell provider refresh configure` accepts only gateway-mintable strategies: `oauth2-refresh-token`, `oauth2-client-credentials`, `google-service-account-jwt`, `aws-sts-assume-role`, and `github-app-installation`. Use `openshell provider update` for `static` and `external` refresh patterns.
+`openshell provider refresh configure` accepts only gateway-mintable strategies: `oauth2-refresh-token`, `oauth2-client-credentials`, `oauth2-jwt-bearer`, `google-service-account-jwt`, `aws-sts-assume-role`, and `github-app-installation`. Use `openshell provider update` for `static` and `external` refresh patterns.
 
 Gateway-managed refresh strategies use these material keys:
 
@@ -590,18 +591,69 @@ Gateway-managed refresh strategies use these material keys:
 |---|---|
 | `oauth2_refresh_token` | `client_id`, `refresh_token`, optional `client_secret`. |
 | `oauth2_client_credentials` | `client_id`, `client_secret`, optional `tenant_id` for Microsoft Entra token URLs. |
+| `oauth2_jwt_bearer` | `issuer`, `subject`, RSA PEM `private_key`, optional `key_id` for the JWT `kid` header. |
 | `google_service_account_jwt` | `client_email`, `private_key`, optional `subject` or `sub`. |
 | `aws_sts_assume_role` | `role_arn`, optional `session_name`, `external_id`, `aws_region`, and optional long-lived `aws_access_key_id` / `aws_secret_access_key` for gateways without ambient AWS credentials. |
 | `github_app_installation` | `client_id`, `installation_id`, `private_key`, `repository_ids` (JSON array), and `permissions` (JSON object). |
 
 OpenShell keeps token endpoints profile-owned. Refresh material cannot override `token_url` or `token_uri` during refresh configuration.
 
-The two OAuth2 strategies also accept these optional material keys:
+The `oauth2_refresh_token` and `oauth2_client_credentials` strategies also accept these optional material keys:
 
 | Key | Behavior |
 |---|---|
 | `token_endpoint_auth_method` | `none`, `client_secret_post`, or `client_secret_basic`. The default is `client_secret_post` when `client_secret` is set, otherwise `none`. `client_secret_basic` sends the credentials in an HTTP `Authorization` header and omits them from the request body. |
 | `resource` | An absolute URI without a fragment, sent as the OAuth `resource` indicator ([RFC 8707](https://www.rfc-editor.org/rfc/rfc8707)). |
+
+### OAuth JWT Bearer Grants
+
+Use `oauth2_jwt_bearer` when the authorization server accepts a signed assertion
+as the [authorization grant](https://www.rfc-editor.org/rfc/rfc7523#section-2.1).
+Set both `token_url` and `audience` on the credential's refresh profile.
+The gateway sends the request to `token_url` and signs `audience` as the JWT
+`aud` claim. The audience can be a service identifier.
+
+```yaml
+refresh:
+  strategy: oauth2_jwt_bearer
+  token_url: https://auth.example.org/token
+  audience: https://auth.example.org/
+  scope_placement: form
+  scopes: [inference.read]
+```
+
+By default, the gateway sends scopes in the form's `scope` parameter. Set
+`scope_placement: jwt` to sign them as a `scope` claim instead. Omit `scopes`
+if the issuer requires neither.
+
+Ask the gateway operator to [enable Workspace Secrets](/how-it-works/gateways/configuration#workspace-secrets).
+This example assumes you imported a profile with ID `my-service` and credential
+key `ACCESS_TOKEN` using the refresh block above. Create the provider without
+an initial token and allow the RSA key only at the profile's exact token URL.
+
+```shell
+openshell provider create --name my-service --type my-service --runtime-credentials
+openshell secret create service-key \
+  --value-file /secure/path/service-key.pem \
+  --allowed-endpoint https://auth.example.org/token
+openshell provider refresh configure my-service \
+  --credential-key ACCESS_TOKEN \
+  --strategy oauth2-jwt-bearer \
+  --material issuer=my-service \
+  --material subject=worker \
+  --material-secret private_key=service-key
+```
+
+Configuration schedules the first token exchange immediately. To force an
+exchange and check the result before attaching the provider, run:
+
+```shell
+openshell provider refresh rotate my-service --credential-key ACCESS_TOKEN
+openshell provider refresh status my-service
+```
+
+The gateway signs a fresh RS256 assertion for each exchange. Only the access
+token is available through the provider binding.
 
 ### GitHub App Installation Tokens
 
@@ -1098,6 +1150,7 @@ The profile YAML strategy values use underscores, while the CLI `--strategy` val
 |---|---|
 | `oauth2_refresh_token` | `oauth2-refresh-token` |
 | `oauth2_client_credentials` | `oauth2-client-credentials` |
+| `oauth2_jwt_bearer` | `oauth2-jwt-bearer` |
 | `google_service_account_jwt` | `google-service-account-jwt` |
 
 Create the provider instance first:

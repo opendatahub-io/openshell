@@ -82,6 +82,7 @@ async fn import_profile_with_material(
         strategy,
         token_url,
         extra_material,
+        Some("initial-token"),
     )
     .await;
 }
@@ -94,7 +95,18 @@ async fn import_provider(
     strategy: ProviderCredentialRefreshStrategy,
     token_url: &str,
     extra_material: Vec<ProviderCredentialRefreshMaterial>,
+    initial_token: Option<&str>,
 ) {
+    let jwt = strategy == ProviderCredentialRefreshStrategy::Oauth2JwtBearer;
+    let mut required_material = if jwt {
+        vec![material("private_key", true)]
+    } else {
+        vec![
+            material("client_id", false),
+            material("client_secret", true),
+        ]
+    };
+    required_material.extend(extra_material);
     let credential = ProviderProfileCredential {
         token_grant_owners: Vec::new(),
         name: "access_token".to_string(),
@@ -108,8 +120,18 @@ async fn import_provider(
         path_template: String::new(),
         refresh: Some(ProviderCredentialRefresh {
             strategy: strategy as i32,
+            audience: if jwt {
+                "urn:example:auth".into()
+            } else {
+                String::new()
+            },
+            scope_placement: if jwt {
+                openshell_core::proto::JwtBearerScopePlacement::Form as i32
+            } else {
+                0
+            },
             token_url: token_url.to_string(),
-            scopes: Vec::new(),
+            scopes: if jwt { vec!["read".into()] } else { Vec::new() },
             refresh_before: Some(prost_types::Duration {
                 seconds: 300,
                 nanos: 0,
@@ -119,13 +141,7 @@ async fn import_provider(
                 nanos: 0,
             }),
             additional_outputs: Vec::new(),
-            material: [
-                material("client_id", false),
-                material("client_secret", true),
-            ]
-            .into_iter()
-            .chain(extra_material)
-            .collect(),
+            material: required_material,
         }),
         token_grant: None,
     };
@@ -159,7 +175,10 @@ async fn import_provider(
                 ..Default::default()
             }),
             r#type: profile_id.to_string(),
-            credentials: HashMap::from([(KEY.to_string(), "initial-token".to_string())]),
+            credentials: initial_token
+                .map(|token| (KEY.to_string(), token.to_string()))
+                .into_iter()
+                .collect(),
             profile_workspace: "default".to_string(),
             ..Default::default()
         },
@@ -318,6 +337,126 @@ async fn creating_a_literal_caret_grant_requires_an_explicit_new_destination() {
     .secret
     .unwrap();
     assert_eq!(secret.refresh_use.unwrap().allowed_endpoints, [encoded]);
+}
+
+fn jwt_bearer_request() -> ConfigureProviderRefreshRequest {
+    let mut request = configure_request(ProviderCredentialRefreshStrategy::Oauth2JwtBearer);
+    request.material = HashMap::from([("issuer".into(), "service".into())]);
+    request.secret_material_keys = vec!["private_key".into()];
+    request.material_secrets = HashMap::from([("private_key".into(), "acme".into())]);
+    request
+}
+
+#[tokio::test]
+async fn jwt_bearer_first_sweep_publishes_only_the_minted_access_token() {
+    let server = MockServer::start().await;
+    let token_url = format!("{}/token", server.uri());
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token": "first-token", "expires_in": 3600
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let state = enabled_state().await;
+    import_provider(
+        &state,
+        PROFILE,
+        PROVIDER,
+        ProviderCredentialRefreshStrategy::Oauth2JwtBearer,
+        &token_url,
+        Vec::new(),
+        None,
+    )
+    .await;
+    create_secret(
+        &state,
+        crate::provider_refresh::TEST_RSA_PRIVATE_KEY,
+        &token_url,
+    )
+    .await;
+    let mut request = jwt_bearer_request();
+    request.material.insert("subject".into(), "user".into());
+    configure(&state, request).await.unwrap();
+    assert!(token_requests(&server, "/token").await.is_empty());
+
+    state.refresh.sweep().await.unwrap();
+
+    let provider = state
+        .store
+        .get_message_by_name::<Provider>("default", PROVIDER)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(provider.credentials.is_empty());
+    let resolved = state
+        .credentials
+        .resolve_provider_handles(&provider, crate::persistence::current_time_ms())
+        .await
+        .unwrap();
+    assert_eq!(resolved.values.len(), 1);
+    assert_eq!(resolved.values[KEY], "first-token");
+}
+
+#[tokio::test]
+async fn jwt_bearer_renews_with_a_workspace_key_only_at_the_profile_endpoint() {
+    let server = MockServer::start().await;
+    let token_url = format!("{}/token", server.uri());
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(body_string_contains("scope=read"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token": "short-lived", "expires_in": 120
+        })))
+        .mount(&server)
+        .await;
+    let mut state = enabled_state().await;
+    Arc::get_mut(&mut state)
+        .expect("test state is not shared yet")
+        .config
+        .workspace_secrets
+        .endpoint_updates_enabled = true;
+    let strategy = ProviderCredentialRefreshStrategy::Oauth2JwtBearer;
+    import_profile(&state, strategy, &token_url).await;
+    create_secret(
+        &state,
+        crate::provider_refresh::TEST_RSA_PRIVATE_KEY,
+        &token_url,
+    )
+    .await;
+    let mut request = jwt_bearer_request();
+    assert_eq!(
+        configure(&state, request.clone()).await.unwrap_err().code(),
+        Code::InvalidArgument
+    );
+    request.material.insert("subject".into(), "user".into());
+    request
+        .material
+        .insert("audience".into(), "override".into());
+    assert_eq!(
+        configure(&state, request.clone()).await.unwrap_err().code(),
+        Code::InvalidArgument
+    );
+    request.material.remove("audience");
+    configure(&state, request).await.unwrap();
+    rotate(&state).await.unwrap();
+    let stored = refresh_state(&state).await;
+    assert!(!stored.material.contains_key("private_key"));
+    assert_eq!(stored.audience, "urn:example:auth");
+    assert_eq!(
+        stored.scope_placement,
+        openshell_core::proto::JwtBearerScopePlacement::Form as i32
+    );
+    assert!(stored.expires_at_ms > 0);
+    // The first token expires within the profile's five-minute refresh window.
+    state.refresh.sweep().await.unwrap();
+    let requests = token_requests(&server, "/token").await;
+    assert_eq!(requests.len(), 2);
+    assert_ne!(requests[0], requests[1]);
+    set_allowed_endpoints(&state, &["https://other.example/token"]).await;
+    assert!(rotate(&state).await.is_err());
+    assert_eq!(token_requests(&server, "/token").await.len(), 2);
 }
 
 #[tokio::test]
@@ -926,6 +1065,7 @@ async fn edited_endpoints_gate_new_bindings_and_every_mint() {
         strategy,
         &url_a,
         Vec::new(),
+        Some("initial-token"),
     )
     .await;
     import_provider(
@@ -935,6 +1075,7 @@ async fn edited_endpoints_gate_new_bindings_and_every_mint() {
         strategy,
         &url_b,
         Vec::new(),
+        Some("initial-token"),
     )
     .await;
 

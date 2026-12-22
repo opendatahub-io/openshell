@@ -2693,6 +2693,13 @@ enum ProviderCredentialRefreshStrategy {
   PROVIDER_CREDENTIAL_REFRESH_STRATEGY_AWS_STS_ASSUME_ROLE = 6;
   // Gateway signs an app JWT and mints a scoped installation access token.
   PROVIDER_CREDENTIAL_REFRESH_STRATEGY_GITHUB_APP_INSTALLATION = 7;
+  PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_JWT_BEARER = 8;
+}
+
+enum JwtBearerScopePlacement {
+  JWT_BEARER_SCOPE_PLACEMENT_UNSPECIFIED = 0;
+  JWT_BEARER_SCOPE_PLACEMENT_FORM = 1;
+  JWT_BEARER_SCOPE_PLACEMENT_JWT = 2;
 }
 
 message ProviderCredentialRefreshMaterial {
@@ -2721,6 +2728,10 @@ message ProviderCredentialRefresh {
   google.protobuf.Duration max_lifetime = 105;
   repeated ProviderCredentialRefreshMaterial material = 6;
   repeated ProviderCredentialRefreshOutput additional_outputs = 7;
+  // JWT Bearer grants sign this audience independently of the token URL.
+  string audience = 8;
+  // JWT Bearer grants default to sending scopes in the token request form.
+  JwtBearerScopePlacement scope_placement = 9;
 }
 
 message ProviderCredentialRefreshStatus {

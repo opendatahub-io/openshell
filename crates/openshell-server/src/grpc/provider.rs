@@ -5587,6 +5587,39 @@ pub(super) async fn handle_configure_provider_refresh(
         &additional_output_keys,
     )?;
     validate_refresh_material(&supplied_material, refresh_defaults.as_ref())?;
+    if strategy == ProviderCredentialRefreshStrategy::Oauth2JwtBearer {
+        if refresh_defaults
+            .as_ref()
+            .is_none_or(|r| r.strategy != strategy)
+        {
+            return Err(Status::failed_precondition(
+                "oauth2_jwt_bearer requires a matching provider profile refresh declaration",
+            ));
+        }
+        for name in ["issuer", "subject", "private_key"] {
+            if supplied_material
+                .get(name)
+                .is_none_or(|value| value.trim().is_empty())
+            {
+                return Err(Status::invalid_argument(format!(
+                    "{name} material is required"
+                )));
+            }
+        }
+        for name in [
+            "audience",
+            "scope_placement",
+            "scope",
+            "scopes",
+            "tenant_id",
+        ] {
+            if supplied_material.contains_key(name) {
+                return Err(Status::invalid_argument(format!(
+                    "oauth2_jwt_bearer does not accept {name} material"
+                )));
+            }
+        }
+    }
     if strategy == ProviderCredentialRefreshStrategy::GithubAppInstallation {
         let defaults = refresh_defaults.as_ref().filter(|defaults| defaults.strategy == strategy)
             .ok_or_else(|| Status::failed_precondition(
@@ -5745,6 +5778,14 @@ pub(super) async fn handle_configure_provider_refresh(
             secret_material_keys,
             expires_at_ms: expiration.unwrap_or_default(),
             token_url,
+            audience: refresh_defaults
+                .as_ref()
+                .map(|r| r.audience.clone())
+                .unwrap_or_default(),
+            scope_placement: refresh_defaults
+                .as_ref()
+                .and_then(|r| r.scope_placement)
+                .unwrap_or_default() as i32,
             scopes,
             refresh_before,
             max_lifetime,
@@ -8235,6 +8276,8 @@ pub(super) mod tests {
             path_template: String::new(),
             refresh: Some(ProviderCredentialRefresh {
                 strategy: ProviderCredentialRefreshStrategy::Oauth2ClientCredentials as i32,
+                audience: String::new(),
+                scope_placement: 0,
                 token_url: "https://auth.example.com/token".to_string(),
                 scopes: Vec::new(),
                 refresh_before: Some(prost_types::Duration {
@@ -10059,6 +10102,8 @@ pub(super) mod tests {
                         material: request.material.clone(),
                         secret_material_keys: vec!["private_key".into()],
                         expires_at_ms: 0,
+                        audience: String::new(),
+                        scope_placement: 0,
                         token_url: format!(
                             "{}/app/installations/{{installation_id}}/access_tokens",
                             server.uri()
@@ -10954,6 +10999,8 @@ pub(super) mod tests {
                 material: HashMap::new(),
                 secret_material_keys: Vec::new(),
                 expires_at_ms,
+                audience: String::new(),
+                scope_placement: 0,
                 token_url: String::new(),
                 scopes: Vec::new(),
                 refresh_before: None,
@@ -13491,6 +13538,8 @@ pub(super) mod tests {
                 )]),
                 secret_material_keys: vec!["client_secret".to_string()],
                 expires_at_ms: 123_456,
+                audience: String::new(),
+                scope_placement: 0,
                 token_url: "https://refresh.example.com/token".to_string(),
                 scopes: Vec::new(),
                 refresh_before: Some(prost_types::Duration {
@@ -13733,6 +13782,8 @@ pub(super) mod tests {
                             refresh: Some(ProviderCredentialRefresh {
                                 strategy: ProviderCredentialRefreshStrategy::Oauth2RefreshToken
                                     as i32,
+                                audience: String::new(),
+                                scope_placement: 0,
                                 token_url: "https://login.example/token".to_string(),
                                 scopes: vec!["https://example.test/.default".to_string()],
                                 refresh_before: Some(prost_types::Duration {
@@ -17725,6 +17776,8 @@ pub(super) mod tests {
                 material: HashMap::new(),
                 secret_material_keys: Vec::new(),
                 expires_at_ms: 0,
+                audience: String::new(),
+                scope_placement: 0,
                 token_url: String::new(),
                 scopes: Vec::new(),
                 refresh_before: None,

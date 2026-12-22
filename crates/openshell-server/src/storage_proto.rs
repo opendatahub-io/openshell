@@ -255,14 +255,17 @@ mod tests {
     // control protocols without changing durable schemas or discovery fields.
     // The unused legacy lease message and envelope field are deprecated.
     // Peer discovery notifications now carry an explicit workspace selector.
+    // JWT Bearer adds strategy 8 and profile fields 8 and 9. Public profiles
+    // and durable refresh rows share the JwtBearerScopePlacement enum.
     const PUBLIC_RPC_SCHEMA_SHA256: &str =
-        "1480f838b240f48cfa1b7a53b4438c9f554db4dbb7ae8bdeb1af55f6a436afac";
+        "459e70b2e59db27bfa3f01289acfe499bc0e5a13e17e6d8110afcd0539f82696";
     // The storage.v2 refresh root adds retired handles and the first mint's
     // provider revision. All fields from the prior root retain their wire tags.
+    // Fields 119 and 120 pin the JWT audience and scope placement at configuration.
     const DURABLE_SCHEMA_SHA256: &str =
-        "d3e71c165a719efc14c5b013d75288a9bd0afd53943374f52c4362734f41ae22";
+        "b81c378907873a035fa1d896308b4cb7cbe27184b46fa4440c99e498fd3bcb35";
     const PUBLIC_DURABLE_OVERLAP_SHA256: &str =
-        "36719727c7cb1c9fdfbd3d1db627414063faa4d28f36542b83a370476f874919";
+        "8b97e8e6deadae118eb02155fc2c254e640acc2d38f769eeee4e062a6eabc7f6";
     // Encoded with the schema that omitted stable_placeholder. Keep these
     // bytes fixed so the current encoder cannot hide a compatibility change.
     const LEGACY_STATIC_PROFILE: &str = "0a240a116c65676163792d70726f66696c652d6964120d6c65676163792d737461746963280712510a0d6c65676163792d73746174696312184c6567616379207374617469632063726564656e7469616c2a260a076170695f6b65791a1153594e5448455449435f4150495f4b455920012a06626561726572";
@@ -824,9 +827,9 @@ mod tests {
                 overlap_hash.as_str(),
             ),
             (
-                (374, 32),
-                (105, 23),
-                (89, 23),
+                (374, 33),
+                (105, 24),
+                (89, 24),
                 PUBLIC_RPC_SCHEMA_SHA256,
                 DURABLE_SCHEMA_SHA256,
                 PUBLIC_DURABLE_OVERLAP_SHA256

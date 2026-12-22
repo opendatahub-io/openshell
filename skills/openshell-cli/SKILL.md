@@ -263,6 +263,12 @@ Prefer `--secret-material-env KEY[=ENVVAR]` for secret refresh material. `--mate
 
 When many providers share one OAuth client secret, store it once as a workspace secret and reference it with `--material-secret client_secret=NAME`. Rotating it with `openshell secret update` reaches every referencing provider at its next refresh. A secret only reaches its allowed token endpoints (`--allowed-endpoint` at creation); one without them is reveal-only and cannot be referenced. On a gateway with `enable_secret_endpoint_updates`, an mTLS operator can change them with `openshell secret update-endpoints NAME --add URL|--remove URL|--clear`. and `openshell secret delete` fails while a refresh references it; run `openshell provider refresh inline-secrets` to copy the value into the provider first. The gateway operator must set `enable_workspace_secrets`. See `openshell secret --help`.
 
+For OAuth JWT Bearer grants, check `openshell provider refresh configure --help`
+for `oauth2-jwt-bearer` and follow the
+[JWT Bearer setup guide](https://docs.nvidia.com/openshell/latest/how-it-works/providers/profiles#oauth-jwt-bearer-grants).
+Use `--runtime-credentials` to create the provider without an initial token.
+Check refresh status before attaching it to a sandbox.
+
 For GitHub App installations, check installed refresh help for
 `github-app-installation` and read the
 [provider profile documentation](https://docs.nvidia.com/openshell/latest/how-it-works/providers/profiles#github-app-installation-tokens).

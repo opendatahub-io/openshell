@@ -77,6 +77,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ".openshell.sandbox.v1.SupervisorMiddlewareBinding",
             r#"#[derive(serde::Serialize, serde::Deserialize)] #[serde(rename_all = "snake_case")]"#,
         )
+        .enum_attribute(
+            ".openshell.v1.JwtBearerScopePlacement",
+            r#"#[derive(serde::Serialize, serde::Deserialize)] #[serde(rename_all = "snake_case")]"#,
+        )
         .build_server(true)
         .build_client(true)
         .include_file("openshell.rs")

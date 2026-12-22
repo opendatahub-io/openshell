@@ -455,6 +455,8 @@ async fn refresh_fixture(
             ]),
             secret_material_keys: vec!["refresh_token".into()],
             expires_at_ms: 1,
+            audience: String::new(),
+            scope_placement: 0,
             token_url: endpoint,
             scopes: vec![],
             refresh_before: None,
