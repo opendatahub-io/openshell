@@ -170,4 +170,11 @@ impl RequestPolicy for RegoTunnelEvaluator {
     ) -> Result<std::collections::HashSet<String>> {
         self.admitted_token_grant_owners(ctx, request)
     }
+    fn websocket_upgrade_only_policies(
+        &self,
+        ctx: &L7PolicyContext,
+        upgrade: &L7RequestInfo,
+    ) -> Result<Vec<String>> {
+        self.websocket_upgrade_only_policies(ctx, upgrade)
+    }
 }

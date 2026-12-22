@@ -104,6 +104,15 @@ pub trait RequestPolicy: Send + Sync {
         ctx: &L7PolicyContext,
         request: &L7RequestInfo,
     ) -> Result<HashSet<String>>;
+    /// Policies granting this upgrade only through the WebSocket read-only
+    /// preset. Backends without access presets impose no such restriction.
+    fn websocket_upgrade_only_policies(
+        &self,
+        _ctx: &L7PolicyContext,
+        _upgrade: &L7RequestInfo,
+    ) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
 }
 
 /// Runtime behavior of one policy language. Backends own their reload and snapshot semantics.
@@ -341,5 +350,13 @@ impl TunnelPolicyEngine {
     ) -> Result<HashSet<String>> {
         self.generation_guard.ensure_current()?;
         self.evaluator.admitted_token_grant_owners(ctx, request)
+    }
+    pub fn websocket_upgrade_only_policies(
+        &self,
+        ctx: &L7PolicyContext,
+        upgrade: &L7RequestInfo,
+    ) -> Result<Vec<String>> {
+        self.generation_guard.ensure_current()?;
+        self.evaluator.websocket_upgrade_only_policies(ctx, upgrade)
     }
 }

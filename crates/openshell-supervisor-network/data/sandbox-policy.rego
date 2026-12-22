@@ -272,6 +272,17 @@ _admitted_l7_endpoints := {ep |
 	ep := _policy_allowed_l7_endpoints(data.network_policies[name])[_]
 }
 
+# Binary messages have no authored matcher. Restrict them only when every
+# endpoint granting this upgrade uses the read-only preset. Explicit GET
+# rules and other WebSocket presets retain their binary transport.
+websocket_upgrade_only_policies := request_allowing_policies if {
+	count(_admitted_l7_endpoints) > 0
+	every ep in _admitted_l7_endpoints {
+		ep.protocol == "websocket"
+		ep.access == "read-only"
+	}
+} else := []
+
 # Credentials require the admission of their own endpoint. A sibling endpoint's
 # allow can authorize forwarding, but cannot authorize this endpoint's grant.
 # Keep every admitting owner so overlapping allows retain union semantics, and

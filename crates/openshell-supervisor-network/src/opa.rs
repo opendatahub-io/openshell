@@ -305,6 +305,33 @@ impl RegoTunnelEvaluator {
         Ok(crate::l7::L7Decision::deny(reason, policies))
     }
 
+    pub(crate) fn websocket_upgrade_only_policies(
+        &self,
+        ctx: &openshell_policy_runtime_interface::L7PolicyContext,
+        upgrade: &crate::l7::L7RequestInfo,
+    ) -> Result<Vec<String>> {
+        let input = regorus_input(
+            openshell_policy_runtime_interface::l7::l7_request_policy_input(ctx, upgrade),
+        )?;
+        let mut engine = self.lock()?;
+        engine.set_input(input);
+        // A custom rules file may omit this preset-specific rule.
+        let result = engine
+            .eval_query(
+                "data.openshell.sandbox.websocket_upgrade_only_policies".into(),
+                false,
+            )
+            .map_err(|e| miette::miette!("{e}"))?;
+        result
+            .result
+            .first()
+            .and_then(|row| row.expressions.first())
+            .map_or_else(
+                || Ok(Vec::new()),
+                |result| from_rego(&result.value, "WebSocket upgrade policies"),
+            )
+    }
+
     /// Returns the token-grant owners whose own endpoint admits one request.
     ///
     /// # Errors
