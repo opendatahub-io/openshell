@@ -65,20 +65,6 @@
         port: "{{ content_guard_port }}"
         timeout: 30
 
-    # The binaries installer's gateway reads this. On k3s, Helm values
-    # register the guard instead (k3s-content-guard.yaml).
-    # content_guard_registration's fields are TOML-compatible JSON.
-    - name: Publish middleware registration for the gateway installer
-      ansible.builtin.include_role:
-        name: gateway_overrides
-      vars:
-        gateway_overrides_name: content-guard
-        gateway_overrides_content: |
-          [openshell.supervisor]
-          middleware = [
-            { {% for key, value in content_guard_registration.items() %}{{ key }} = {{ value | to_json }}{{ ", " if not loop.last }}{% endfor %} },
-          ]
-
     - name: Publish the content guard registration for the suite
       ansible.builtin.include_tasks: test-env.yaml
       vars:

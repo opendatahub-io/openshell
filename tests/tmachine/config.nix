@@ -148,9 +148,8 @@ let
     };
   };
   # Features: features/<name>.nix, or features/<name>/default.nix when it has
-  # files beside it. Each is a feature attrset (apply-feature.nix), a
-  # list of them (oidc), or an attrset of them (podman-userns' modes), built
-  # only with tmachineLib; it says nothing about which environments use it.
+  # files beside it. Each is a feature attrset (apply-feature.nix) or a
+  # list of them (oidc), built only with tmachineLib.
   featureFiles = pkgs.lib.filterAttrs (
     file: type:
     (type == "regular" && pkgs.lib.hasSuffix ".nix" file)
@@ -163,55 +162,18 @@ let
     )
   ) featureFiles;
 
-  # The environments core builds: every base, <base>-<feature> for the bases
-  # each feature is used on, and <podman base>-userns-<mode>. Another
-  # repository lists its own with mkEnvironment and core's features.
-  dockerBases = [ "ubuntu-docker-rootful" ];
-  podmanBases = [
-    "fedora-podman-rootful"
-    "fedora-podman-rootless"
-  ];
-  containerBases = dockerBases ++ podmanBases;
-  k3sBases = [ "ubuntu-k3s" ];
-  featureBases = {
-    additional-ca = containerBases ++ k3sBases;
-    cdi = containerBases;
-    config-push = dockerBases;
-    corporate-proxy = containerBases;
-    driver-config = containerBases;
-    ipv6 = k3sBases;
-    keycloak = containerBases ++ k3sBases;
-    mcp-conformance = [ "ubuntu-k3s" ];
-    middleware-http-hooks = dockerBases;
-    oidc = dockerBases ++ k3sBases;
-    otlp = podmanBases ++ k3sBases;
-    spiffe = podmanBases;
-  };
-  # Expand to the same base + ordered features shape consumers declare.
-  combination = baseName: suffix: selected: {
-    name = baseName + suffix;
-    base = bases.${baseName};
-    features = selected;
-  };
-  combinations =
-    map (base: combination base "" [ ]) (builtins.attrNames bases)
-    ++ pkgs.lib.concatLists (
-      pkgs.lib.mapAttrsToList (
-        feature: baseNames: map (base: combination base "-${feature}" [ features.${feature} ]) baseNames
-      ) featureBases
-    )
-    # Desktop checks destination CA delivery in every Podman userns mode.
-    ++ pkgs.lib.concatMap (
-      base:
-      pkgs.lib.mapAttrsToList (
-        mode: modeFeature:
-        combination base "-userns-${mode}" [
-          modeFeature
-          features.additional-ca
-        ]
-      ) features.podman-userns
-    ) podmanBases;
-  environments = map mkEnvironment combinations;
+  # Core boot-tests the bases and runs each feature on k3s. Desktop
+  # composes its own environments from the container bases.
+  environments =
+    pkgs.lib.mapAttrsToList (name: base: mkEnvironment { inherit name base; }) bases
+    ++ pkgs.lib.mapAttrsToList (
+      name: feature:
+      mkEnvironment {
+        name = "ubuntu-k3s-${name}";
+        base = bases.ubuntu-k3s;
+        features = [ feature ];
+      }
+    ) features;
 
   testsuites = [
     {

@@ -6,8 +6,7 @@
 //!
 //! The gateway must allow caller driver config and bind mounts, and resource
 //! admission must be off, because bind mounts can't carry approval labels. The
-//! tmachine `<base>-driver-config` environments configure that. The tests
-//! still label their volumes for the sandbox's workspace, so the volume tests
+//! tests still label their volumes for the sandbox's workspace, so the volume tests
 //! also pass with admission on.
 
 use std::os::unix::fs::PermissionsExt as _;

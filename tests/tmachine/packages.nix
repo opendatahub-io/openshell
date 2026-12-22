@@ -17,9 +17,7 @@
 #
 # Below are the Docker and Fedora environments' layers with their pinned
 # packages: each list is the packages plus the dependencies the stock distro
-# base lacks. An environment has only one package-manager layer, so the SPIFFE
-# feature's libraries are installed by the Fedora layer every Fedora
-# environment uses, and pinned here with it.
+# base lacks.
 {
   pkgs,
   pick,
@@ -189,34 +187,6 @@ let
       x86_64 = "b526494b519d4a123c7a2a860070f17dc7d9005c657596990e03ec29547e7e01";
     })
   ];
-  fedoraSpiffeRpms = [
-    (fedoraRpm "abseil-cpp-20260107.1-1.fc44" {
-      aarch64 = "69599e2779062a0ce333bdb13ccf0d791ae2fb7aaa6233713d4af349b6cb1023";
-      x86_64 = "3d4abe07c1e90aea7d20d09be96ba5d056bc81c5a80863e52fdcd7ee747e2c34";
-    })
-    (fedoraRpm "grpc-data-1.48.4-57.fc44.noarch" "74f8b01f2abf6271ce2d57866da390eea8c9573be715ac6edcd475c3e01d6803")
-    (fedoraRpm "libicu-77.1-2.fc44" {
-      aarch64 = "9e33a40e9440dd366b5fa588d1c95556c774ae635ee0a556ed8cc92c091de239";
-      x86_64 = "ee35c5413aa8300ad9df56626c4c812efdf88736ec9d830f443fbefadb18d2c4";
-    })
-    (fedoraRpm "python3-cffi-2.0.0-3.fc44" {
-      aarch64 = "eee2e08d564c65d6608fcdd49b97e0ca4e48752c77ba58b51e2130ee4dd82481";
-      x86_64 = "a4136efc056cfdb435f6dcde65328bc38afa02e5a54cb5f41400ee29a46cb031";
-    })
-    (fedoraRpm "python3-cryptography-46.0.6-1.fc44" {
-      aarch64 = "8501e3ce81a5e8c4d0bb50bd01e002f115fac66e8cf427e297b4c33448137f99";
-      x86_64 = "f294ae01fd2fe11acc8103a6ebcb146b37986e93dcbbcab27e49afc18c5b7b29";
-    })
-    (fedoraRpm "python3-grpcio-1.48.4-57.fc44" {
-      aarch64 = "3afed25145b97e27adc96d540c39c462dcf723f7e706bb1e0bdc8a34b72f560d";
-      x86_64 = "afa7f44486b12d6fd5f2fb174c6b403791a5cdf24bbab0ef29eb25ae9f3df79d";
-    })
-    (fedoraRpm "python3-pycparser-2.22-8.fc44.noarch" "797e4b985fa497c7e50467f38c150e9e5ea2a13371731c433bc83ce54f553e86")
-    (fedoraRpm "re2-20251105-4.fc44" {
-      aarch64 = "4e9f8f63cf9e1023ca1d872f7ead5fdc4bc40ea7c5f980a9c353b6bfc3cfe5ba";
-      x86_64 = "553686b1dc8c21c6adddd200e28b5ba5f421f32257ff461c9feb1e5fc223950b";
-    })
-  ];
 
 in
 {
@@ -227,10 +197,10 @@ in
     distro = "ubuntu";
     packages = dockerDebs;
   };
-  # Fedora with git (the tests run it) and the SPIFFE feature's libraries.
+  # Fedora with git (the tests run it).
   fedora = mkPackageLayer {
     name = "fedora";
     distro = "fedora";
-    packages = fedoraGitRpms ++ fedoraSpiffeRpms;
+    packages = fedoraGitRpms;
   };
 }

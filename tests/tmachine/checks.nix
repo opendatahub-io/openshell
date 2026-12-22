@@ -226,8 +226,6 @@ in
     assert hooksAgree "inputs" "first";
     assert !(hooksAgree "inputs" "other");
     assert !(hooksAgree "vars" "other");
-    assert expect features.config-push "k3s" false;
-    assert expect features.middleware-http-hooks "k3s" false;
     assert expect split "none" false;
     assert expect (split // { files = [ ]; }) "docker" false;
     assert expect (split // { podman.fiels = [ ]; }) "docker" false;
@@ -252,11 +250,6 @@ in
     assert expect features.oidc "docker" true;
     assert expect features.oidc "podman" false;
     assert expect features.oidc "k3s" true;
-    assert expect features.podman-userns.auto "podman" true;
-    assert expect features.podman-userns.auto "docker" false;
-    assert expect features.cdi "none" false;
-    assert expect features.cdi "k3s" false;
-    assert expect features.driver-config "podman" true;
     assert expect {
       name = "my_driver";
       docker.driverSettings = { };
@@ -372,7 +365,7 @@ in
         };
         podman = {
           base = "fedora-podman-rootless";
-          features = [ "podman-userns.auto" ];
+          features = [ "otlp" ];
         };
       };
       envs = consumer.legacyPackages.${system}.tmachine-envs;

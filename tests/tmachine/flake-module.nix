@@ -41,7 +41,7 @@ in
                   type = coreOrOwn;
                 };
                 features = mkOption {
-                  description = "Features: names of core's (`additional-ca`, `podman-userns.auto`) or feature attrsets.";
+                  description = "Features: names of core's (`additional-ca`, `otlp`) or feature attrsets.";
                   type = types.listOf coreOrOwn;
                   default = [ ];
                 };

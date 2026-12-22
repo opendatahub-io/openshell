@@ -7,10 +7,7 @@
 //! The environment runs a Workload API for the gateway and one for the
 //! supervisors, points the gateway's Workload API socket and the driver's
 //! `provider_spiffe_workload_api_socket` at them, and publishes the bundle
-//! that verifies their JWT-SVIDs in `OPENSHELL_TEST_SPIFFE_JWKS`. Under
-//! `openshell-test-runner`, the tmachine `<podman base>-spiffe` environments
-//! do that (`tests/tmachine/features/spiffe/default.nix`); against your own
-//! deployment, set it yourself:
+//! that verifies their JWT-SVIDs in `OPENSHELL_TEST_SPIFFE_JWKS`:
 //!
 //! | Variable | Example |
 //! |---|---|

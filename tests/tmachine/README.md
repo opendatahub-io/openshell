@@ -16,13 +16,13 @@ A test VM uses a read-only distro disk and up to two writable qcow2 overlays:
 
 - **Distro bases (`images.nix`).** A Nix build boots each pinned Ubuntu 24.04 or Fedora 44 cloud image once to provision the test user and first-boot script. After shutdown, `qemu-img convert` flattens the writable overlay into a standalone compressed qcow2. The original partitions, filesystem metadata and package database stay intact. Direct boots use the distro kernel and initrd with the root UUID and, on Fedora, the Btrfs root subvolume.
 - **Pinned inputs.** Everything is pinned by hash. `guest-inputs.nix` holds what core's boot and k3s layers use (`cargo-nextest`, k3s and its images, Helm, the Agent Sandbox, OpenBao and SPIRE fixtures); the Docker debs and Fedora RPMs are in `packages.nix`, and each feature's images are in its own file.
-- **File layers (`layers.nix`, `boot.nix`, `runtimes/`, `features/`).** Small `.tar.zst` archives of files written by `scripts/build-layer.py`: one boot layer per distro, one per container runtime's configuration (Docker, k3s, rootful or rootless Podman), and one per feature (CDI, Keycloak, OTLP, SPIFFE, corporate proxy, ...). Every file layer adds a `tmpfiles.d` rule so Fedora relabels its files for SELinux at boot, and each runtime layer writes `/etc/ansible/facts.d/tmachine.fact` naming the container runtime and its socket for the installers.
-- **Package-manager layers (`mkPackageLayer` in `packages.nix`).** Pinned packages installed by the distro's own package manager, so their scripts run and the package database lists them: `ubuntuDocker` (Docker's debs) and `fedora` (`git-core`, which the tests run, and the SPIFFE feature's Python libraries). A Nix build (`run-in-vm.nix`, shared with base extraction) boots the base and boot layers in QEMU; a oneshot unit (`scripts/package-layer.sh`) chroots into an overlay of the root, runs `dpkg -i` or `rpm -U` offline (with `policy-rc.d` on Ubuntu, so services don't start), and saves the overlay's upper directory, the files the install wrote, as the layer. Package databases don't stack, so an environment has at most one, directly after its boot layers. The build fails if the install deletes a file from below, which layers can't express. It reruns only when the base or the packages change.
+- **File layers (`layers.nix`, `boot.nix`, `runtimes/`, `features/`).** Small `.tar.zst` archives of files written by `scripts/build-layer.py`: one boot layer per distro, one per container runtime's configuration (Docker, k3s, rootful or rootless Podman), and one per feature (Keycloak, OTLP, ...). Every file layer adds a `tmpfiles.d` rule so Fedora relabels its files for SELinux at boot, and each runtime layer writes `/etc/ansible/facts.d/tmachine.fact` naming the container runtime and its socket for the installers.
+- **Package-manager layers (`mkPackageLayer` in `packages.nix`).** Pinned packages installed by the distro's own package manager, so their scripts run and the package database lists them: `ubuntuDocker` (Docker's debs) and `fedora` (`git-core`). A Nix build (`run-in-vm.nix`, shared with base extraction) boots the base and boot layers in QEMU; a oneshot unit (`scripts/package-layer.sh`) chroots into an overlay of the root, runs `dpkg -i` or `rpm -U` offline (with `policy-rc.d` on Ubuntu, so services don't start), and saves the overlay's upper directory, the files the install wrote, as the layer. Package databases don't stack, so an environment has at most one, directly after its boot layers. The build fails if the install deletes a file from below, which layers can't express. It reruns only when the base or the packages change.
 - **Inputs disks.** Large container images (k3s airgap images, Keycloak, OTLP) ship on a small read-only ext4 disk rather than in the root filesystem: each environment gets one built from its base's images and its layers' `images`. QEMU attaches it as `/dev/vdb`, and `tmachine-inputs.service` mounts it at `/mnt/tmachine-inputs` (bind-mounting `k3s-airgap-images/` where k3s imports images at startup). Inputs disks and the images on them aren't pushed to Cachix: each image is pinned by digest and pulled from its registry, and the disk is built from them in about 13 s, where storing it would add up to a gigabyte to the cache whenever any image changes.
 
 ### 2. One environment, one Nix derivation
 
-An environment is a base plus a list of layers, such as `fedora-podman-rootless-keycloak`. The plain `ubuntu` and `fedora` environments are the stock distro and the boot layers only, with no runtime or other packages, for testing that installing OpenShell's packages pulls in their dependencies (the stock Fedora image ships Podman). `config.nix` makes each one a derivation, `tmachine-envs.<name>`, which:
+An environment is a base plus a list of layers, such as `ubuntu-k3s-keycloak`. The plain `ubuntu` and `fedora` environments are the stock distro and the boot layers only, with no runtime or other packages, for testing that installing OpenShell's packages pulls in their dependencies (the stock Fedora image ships Podman). `config.nix` makes each one a derivation, `tmachine-envs.<name>`, which:
 
 1. links the cached distro disk, kernel, initrd, root arguments and optional inputs disk;
 2. combines the selected file layers in order into `layers.tar` using `bsdtar`, then adds missing directories and SELinux relabel rules;
@@ -52,10 +52,8 @@ After SSH comes up, tmachine runs `sudo systemctl start tmachine-ready.target` (
 |---|---|
 | Docker, rootful Podman | Ordered after `docker.service` / `podman.socket` |
 | Rootless Podman | After `user@1000.service`, whose user manager starts `podman.socket` first |
-| Corporate proxy, SPIFFE | The daemons notify systemd themselves (`Type=notify`) |
 | Keycloak, OTLP on Podman | Podman Quadlet `.image` + `.container` units, with `curl --retry` in `ExecStartPost` |
 | Keycloak on Docker | A oneshot service: load, run, `curl --retry` |
-| CDI | An echo-socket service running as `container_t`; the device node comes from `tmpfiles.d`, then gets the `null_device_t` label |
 | k3s | A unit that waits for the node to report Ready |
 | SELinux (Fedora) | `tmachine-selinux-check.service` (`bootFedora`) fails unless SELinux is `Enforcing` with no AVC denials since boot |
 
@@ -77,7 +75,7 @@ Every input is pinned by hash and every build runs offline, so the same commit a
 | Piece | Byte-identical on rebuild? |
 |---|---|
 | Fetched inputs (cloud images, debs, RPMs, container images, binaries) | Yes: fixed-output derivations, checked against their pinned hash |
-| File layers (`build-layer.py`) | Yes, except layers that generate keys at build time (the additional-CA and corporate-proxy features' CAs) |
+| File layers (`build-layer.py`) | Yes, except layers that generate keys at build time (the additional-CA feature's CA) |
 | Inputs disks | Yes: fixed ext4 UUID, hash seed and time |
 | Distro bases (`images.nix`) | No: the initial cloud boot writes timestamps and machine-specific state |
 | Package-manager layers (`packages.nix`) | No: the package databases record install times, and the layer tar records the build's file times |
@@ -101,19 +99,19 @@ Nothing relies on byte-identical outputs: an environment records a digest of its
 | `features/` | Features, `<feature>.nix` or `<feature>/default.nix` with its config files and scripts beside it: each a declarative attrset built only with `tmachineLib`, saying nothing about which environments use it |
 | `lib.nix` | The library the flake exports as `lib.<system>.tmachine`: `mkEnvironment` (applies features to a base, merges their images and install hooks) and `mkTmachine` |
 | `flake-module.nix` | The flake-parts module the flake exports as `flakeModules.tmachine`: environments, installers and testsuites as options, over `lib.nix` |
-| `config.nix` | Core's use of the library: bases, which features core builds environments for on which bases (`featureBases`), testsuites, and core's `tmachine` / `openshell-test-runner` wrappers |
+| `config.nix` | Core's use of the library: bases, k3s feature environments, testsuites, and core's `tmachine` / `openshell-test-runner` wrappers |
 | `installers.nix` | Core's installers: `none`, `binaries`, and the `k3s*` variants (`k3sInstaller`) |
 | `checks.nix` | The `tmachine-layers` and `tmachine-flake-module` flake checks |
 | `assemble.nix` | Packages the selected layers with links to the distro and inputs disks |
 | `artifacts.nix` | `nix run .#build-artifacts`: builds the installers' inputs into `artifacts/` |
 | `scripts/` | `build-layer.py` (PAX tar layer builder), `finish-layers.py` (missing parents and relabel rules), `layer-init.sh` (first-boot extraction), `package-layer.sh` and `check-no-deletions.py` (package-manager layers) |
-| `fixtures/` | Guest helper scripts shared by features (`corporate-proxy.py`, `spiffe-workload-api.py`, `operator-client-cert.sh`) |
+| `fixtures/` | Guest helper script (`operator-client-cert.sh`) |
 | `src/` | Rust `tmachine` crate: QEMU lifecycle, `Session` API, and the installer and testsuite Ansible runner |
 | `ansible/` | Installers (`openshell*.yaml`, `gateway.yaml`, `k3s-*.yaml`, `content-guard.yaml`) and the `boot.yaml` and `shell.yaml` testsuites |
 
 ## Using tmachine from another repository
 
-Core runs its suites on k3s. The desktop repository runs its driver suites on the Docker and Podman environments using the `binaries` installer.
+Core runs its suites on k3s. Desktop defines its own container environments and features, including `podman-userns`. It runs its driver suites on the Docker and Podman environments using the `binaries` installer.
 
 A repository on [flake-parts](https://flake.parts) imports core's module and lists its environments:
 
@@ -131,9 +129,9 @@ A repository on [flake-parts](https://flake.parts) imports core's module and lis
             base = "ubuntu-docker-rootful";          # one of core's bases, or a base attrset
             features = [ "additional-ca" ];          # core's features by name, or your own attrsets
           };
-          fedora-podman-rootless-envoy = {
+          fedora-podman-rootless-otlp = {
             base = "fedora-podman-rootless";
-            features = [ (import ./tests/tmachine/features/envoy { inherit (inputs.openshell.lib.${system}.tmachine) tmachineLib; }) ];
+            features = [ "otlp" ];
           };
         };
         installers = [ "binaries" ];             # core's by name, or your own attrsets
@@ -145,7 +143,7 @@ A repository on [flake-parts](https://flake.parts) imports core's module and lis
 }
 ```
 
-The module sets `legacyPackages.tmachine-envs` (which the wrappers build on demand) and `packages.tmachine`, `openshell-test-runner`, `openshell-test-runner-prebuilt` and `openshell-test-matrix`, built with core's nixpkgs so environments built from core's features and bases are core's derivations and come from core's Cachix. Nested features are named with a dot (`podman-userns.auto`). A feature that can't run on its base, or a misspelled name, fails at evaluation with a message naming it.
+The module sets `legacyPackages.tmachine-envs` (which the wrappers build on demand) and `packages.tmachine`, `openshell-test-runner`, `openshell-test-runner-prebuilt` and `openshell-test-matrix`, built with core's nixpkgs. Desktop pulls base layers from core's Cachix and builds its feature layers locally. A feature that can't run on its base, or a misspelled name, fails at evaluation with a message naming it.
 
 For `openshell-test-runner build`, select `guest = inputs.openshell.lib.${system}.tmachine.toolchains."${pkgs.stdenv.hostPlatform.parsed.cpu.name}-musl"` in `perSystem`. Set `tmachine.runner.runtimeEnv = guest.env;` and `tmachine.runner.runtimeInputs = [ (rustToolchain.override { targets = [ guest.target ]; }) ];` using your repository's Rust toolchain.
 
@@ -224,14 +222,14 @@ Implementation fields go beside `name` for universal features or inside the sele
 | `ready`, `setup` | k3s only. `ready` lists workloads (`deployment/x`) in `namespace` whose rollout `tmachine-ready.target` waits for; `setup` is a script run once per disk after them (`kubectl` works), which may write `env.d` files |
 | `airgapImages` | k3s only. Images from `tmachineLib.image` in the inputs disk's `k3s-airgap-images/`, which k3s imports |
 | `helmValues` | k3s only. Values for OpenShell's chart, including gateway settings as `gatewayConfig` (`"openshell.gateway.otlp".endpoint = ...`), in `helm-values.d/<name>.yaml`, which the k3s installer applies before its own values. Helm keeps only the last value at a path, so an environment fails to evaluate when two features set the same path |
-| `install` | `{ playbooks; inputs; vars; }`, run at install time, for things built from the commit under test (`middleware-http-hooks`) |
+| `install` | `{ playbooks; inputs; vars; }`, run at install time, for things built from the commit under test |
 
 1. Add `tests/tmachine/features/<feature>.nix`, or `features/<feature>/default.nix` with its config files and scripts beside it (read them with `builtins.readFile ./<file>`). It's a function of `{ pkgs, tmachineLib, muslTarget, ... }` returning the attrset (or a list of them, as `oidc` adds `keycloak`).
    - Spec helpers for `files` and `units`: `testEnvFile "<name>" { ... }` (publishes `OPENSHELL_TEST_*` variables to tests), `gatewayOverrideFile "<name>" ''<toml>''` (gateway settings that aren't driver settings), `unit { ... }` (systemd units; add `requiredBy = [ "tmachine-ready.target" ]` and make the unit active only once usable), `homeDirs`, `containerFile` (an SELinux label containers can read).
    - Use only `tmachineLib`, so the feature works from another repository as is. Run `git add` on new files so Nix flakes can see them.
-2. List the environments that use it: in core, add the feature and its bases to `featureBases` in `config.nix`, which builds `<base>-<feature>`; reference that in `tests/suites/ci-matrix.yaml`.
+2. Core builds `ubuntu-k3s-<feature>` for each feature automatically. Reference the environment in `tests/suites/ci-matrix.yaml`.
 
-On `ubuntu-k3s`, `additional-ca`, `ipv6`, `keycloak`, `oidc` and `otlp` are features. PostgreSQL, OpenBao, SPIRE, the corporate proxy and the content guard are still set up with Ansible at install time (`ansible/playbooks/k3s-*.yaml` and the `k3s-*` installers). Installers stay for choices made at install time: TLS, HA, the Agent Sandbox release, things built from the commit under test.
+On `ubuntu-k3s`, `additional-ca`, `ipv6`, `keycloak`, `mcp-conformance`, `oidc` and `otlp` are features. PostgreSQL, OpenBao, SPIRE, the corporate proxy and the content guard are still set up with Ansible at install time (`ansible/playbooks/k3s-*.yaml` and the `k3s-*` installers). Installers stay for choices made at install time: TLS, HA, the Agent Sandbox release, things built from the commit under test.
 
 `ubuntu-k3s-autoscaling` uses the same Kubernetes runtime as `ubuntu-k3s`.
 Pair it with `k3s-autoscaling` for the
@@ -244,7 +242,7 @@ provisions the controllers, metric storage, and PostgreSQL before OpenShell.
 Distro packages belong in the distro's package-manager layer (`packages.nix`): add the pinned package and the dependencies the base lacks there. If a feature needs something else to run, use one of:
 
 1. **Boot-time unit in a layer.** Ship the package or script as a file and run it from a oneshot unit with `requiredBy = [ "tmachine-ready.target" ]`. It runs on every boot (session disks are discarded), so keep it fast and idempotent.
-2. **Environment `install` hook.** Give a feature an `install = { playbooks = [ ... ]; inputs = { ... }; vars = { ... }; }` (`vars` optional), as `features/middleware-http-hooks.nix` does. The playbooks run in a booted VM during the install step and can use `apt`, `dnf` or anything else. The result is cached in the install disk, which is rebuilt whenever the artifacts under test change. There is no cached equivalent for setup layers: work that must run in a VM is redone for each new build under test.
+2. **Environment `install` hook.** Give a feature an `install = { playbooks = [ ... ]; inputs = { ... }; vars = { ... }; }` (`vars` optional). The playbooks run in a booted VM during the install step and can use `apt`, `dnf` or anything else. The result is cached in the install disk, which is rebuilt whenever the artifacts under test change. There is no cached equivalent for setup layers: work that must run in a VM is redone for each new build under test.
 
 ## Add an installer
 
@@ -263,7 +261,7 @@ For `binaries`, stage a gateway with the Docker and Podman drivers compiled in,
 such as `openshelld` from [desktop](https://github.com/ai-openshell/desktop),
 at `artifacts/binaries/<gnu target>/openshell-gateway`. The CLI and sandbox
 binary go under `artifacts/binaries/<musl target>/`. Use `gatewayOverrideFile`
-for gateway drop-ins as in [config-push.nix](features/config-push.nix).
+for gateway drop-ins.
 k3s uses Helm values instead.
 
 ## Common commands

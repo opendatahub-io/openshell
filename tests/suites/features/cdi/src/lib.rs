@@ -3,10 +3,9 @@
 
 //! Scenario support for the CDI injection tests.
 //!
-//! The `feature-cdi` tmachine layer (`tests/tmachine/features/cdi/default.nix`, from
-//! the scenarios in `tests/tmachine/features/cdi/scenarios.nix`) creates one
+//! The test environment must create one
 //! CDI device per scenario, together with the host files it references, and
-//! publishes each scenario's expectations as `scenarios.json`. The document names the device kind
+//! publish each scenario's expectations as `scenarios.json`. The document names the device kind
 //! the devices belong to, so the suite assumes no kind of its own. [`scenario`]
 //! creates a sandbox that selects one scenario device, runs a probe in it, and
 //! compares what the workload observed with the published expectations. The
@@ -20,9 +19,7 @@
 //! `perl` or `python3` there. The default workload image has them.
 //!
 //! The environment variable [`SCENARIOS_ENV`] holds the path of that document.
-//! The layer publishes it under `/etc/openshell-test/env.d/`, and any other
-//! environment that creates matching devices can set it the same way. The tests
-//! fail when it is unset.
+//! The tests fail when it is unset.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
