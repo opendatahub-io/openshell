@@ -3647,6 +3647,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn websocket_tunnel_rejects_upgrades_with_an_origin() {
+        use tokio_tungstenite::tungstenite::{Error, client::IntoClientRequest};
+
+        let (addr, shutdown, handle) =
+            start_plaintext_gateway_listener_with(|config| config.enable_websocket_tunnel = true)
+                .await;
+        let url = format!("ws://{addr}/_ws_tunnel");
+        for origin in ["https://app.example", "null", &format!("http://{addr}")] {
+            let mut request = url.as_str().into_client_request().unwrap();
+            request
+                .headers_mut()
+                .insert(http::header::ORIGIN, origin.parse().unwrap());
+            let status = match tokio_tungstenite::connect_async(request).await {
+                Ok(_) => panic!("unexpected WebSocket upgrade for Origin: {origin}"),
+                Err(Error::Http(response)) => response.status(),
+                Err(error) => panic!("unexpected WebSocket handshake error: {error}"),
+            };
+            assert_eq!(status, StatusCode::FORBIDDEN, "Origin: {origin}");
+        }
+        stop_listener(shutdown, handle).await;
+    }
+
+    #[tokio::test]
     async fn websocket_tunnel_is_mounted_only_when_enabled() {
         let state = test_state("127.0.0.1:17670".parse().unwrap(), true).await;
         let response = super::http_router(state.clone())
