@@ -310,7 +310,7 @@ CI validates the entries and passes those for each row as
 entries separated by commas or whitespace:
 
 ```shell
-export OPENSHELL_TEST_UNSUPPORTED="cdi::read_only_file=https://github.com/ai-openshell/openshell/issues/1234"
+export OPENSHELL_TEST_UNSUPPORTED="resource_limits::declared_limits_are_enforced_by_the_sandbox_cgroup=https://github.com/ai-openshell/openshell/issues/1234"
 ```
 
 `<test>` is the crate name (`conformance` or `continuity`, the `[[test]]` target

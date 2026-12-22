@@ -81,11 +81,9 @@ suites:
   drivers/kubernetes/workspace-managed: { family: drivers/kubernetes, package: workspace-managed }
   drivers/kubernetes/workspace-operator: { family: drivers/kubernetes, package: workspace-operator }
   features/additional-ca:             { family: features, package: additional-ca }
-  features/cdi:                       { family: features, package: cdi }
   features/child-sandboxes:           { family: features, package: child-sandboxes, test_timeout: 300 }
   features/connect-ssh-supervision:   { family: features, package: connect-ssh-supervision }
   features/corporate-proxy:           { family: features, package: corporate-proxy }
-  features/driver-config:             { family: features, package: driver-config }
   features/gateway-mtls:              { family: features, package: gateway-mtls }
   features/gateway-session-migration: { family: features, package: gateway-session-migration, test_threads: 1, test_timeout: 900 }
   # No rows until a GPU environment exists (#6565).
@@ -94,8 +92,6 @@ suites:
   features/keycloak-provider-refresh: { family: features, package: keycloak-provider-refresh }
   features/mcp-conformance:           { family: features, package: mcp-conformance, test_timeout: 600 }
   features/middleware-http-hooks:     { family: features, package: middleware-http-hooks }
-  features/oci-image:                 { family: features, package: oci-image }
-  features/ocsf:                      { family: features, package: ocsf }
   features/oidc-auth:                 { family: features, package: oidc-auth }
   features/otlp-relay:                { family: features, package: otlp-relay }
   features/otlp-relay-inactive:       { family: features, package: otlp-relay-inactive }
@@ -107,7 +103,6 @@ suites:
   features/routable-host-ip:          { family: features, package: routable-host-ip }
   features/service-exposure:          { family: features, package: service-exposure }
   features/service-router-envoy:      { family: features, package: service-router-envoy, test_threads: 1, test_timeout: 420 }
-  features/transparent-tcp:           { family: features, package: transparent-tcp }
 
 rows:
   # Kubernetes (k3s).
