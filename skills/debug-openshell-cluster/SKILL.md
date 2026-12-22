@@ -61,6 +61,16 @@ still open at the deadline must reconnect. StatefulSet updates do not surge.
 The chart omits the supervisor-session table unless values explicitly override
 it; supported gateway binaries supply the rebalancing and drain defaults.
 
+For KEDA scale-in delays, inspect the HPA's stabilization reason and OpenShell's
+membership guard metrics. The gateway setting `membership_settle_secs`
+(default 30) controls settling for both gateway and supervisor membership;
+Helm exposes it under `gatewayConfig."openshell.gateway"`. Zero skips the timed
+wait, while ownership and capacity checks remain active. Apply the same value
+to all gateway replicas with a rollout. Each guard hold enters the HPA's
+scale-down stabilization history, so membership changes and session rebalancing
+can restart that delay. Shortening settling does not shorten membership expiry
+or bypass the chart's minimum interval between single-replica removals.
+
 Run diagnostics in order and stop once the root cause is clear.
 
 ### Step 1: Check CLI Reachability
@@ -1544,7 +1554,43 @@ OpenShell chart rather than treating missing workload Pods as Pod failures.
 
 #### Shared supervisor high availability
 
-`supervisor.autoscaling.enabled=true` gives replica ownership to a separate
+Both gateway and shared supervisor autoscaling support `provider: hpa` (the
+default, CPU/memory only) or `provider: keda` (CPU, memory, and allocated
+capacity, default target 75%). Inspect `kubectl get scaledobjects,hpa -n
+<namespace>` before changing replicas. KEDA creates `keda-hpa-*`; the chart
+suppresses its native HPA for that deployment. The largest trigger
+recommendation wins. CPU uses Metrics Server and a positive CPU request;
+absolute memory targets do not depend on memory requests. The native HPA
+supports those same resource targets without KEDA or Prometheus.
+
+For KEDA, check Prometheus `up` and the
+`openshell_server_supervisor_pool_*` gauges. Each gateway reports a replicated
+pool snapshot, including prepared runtime capacity; do not sum snapshots.
+Queries use the `namespace` and `openshell_release` scrape labels and OpenShell's
+gateway/pool membership. No kube-state-metrics installation is required. Check
+`openshell_server_gateway_members`, `openshell_server_gateway_membership_stable`,
+and `openshell_server_gateway_membership_snapshot_timestamp_seconds` as well.
+The `membership-guard` Value trigger returns one to hold the current replica
+count until membership settles for 30 seconds, ownership resolves, and the live
+pool can spare one member. Missing or stale observations fail that guard,
+blocking scale-in. The independent capacity, CPU, and memory triggers can still
+request scale-up. KEDA policies must remove at most one Pod per period and
+allow at least 30 + snapshotMaxAgeSeconds + 2 * pollingInterval seconds between
+removals (120 seconds by default), or disable scale-down. Check
+the ScaledObject's conditions and generated HPA events. Capacity targets follow
+the cluster's standard HPA tolerance: with the usual 10% tolerance, a 75%
+target starts scale-up above approximately 82.5% allocation. Ensure no other
+HPA targets the same Deployment. To switch providers, pin the current replica
+counts and disable autoscaling first, wait for the old HPA and ScaledObject to
+disappear, then enable the new provider. See the published High Availability
+guide for configuration and provider migration.
+
+When checking a capacity threshold, confirm the expected allocation appears
+in Prometheus and allow multiple HPA sync periods before judging replica
+counts. Disable CPU/memory triggers for a capacity-only reproduction; an
+independent resource trigger can otherwise explain additional replicas.
+
+`supervisor.autoscaling.enabled=true` with the default `hpa` provider gives replica ownership to a separate
 memory HPA named `<fullname>-supervisor`; `supervisor.replicas` is then ignored.
 The default target is `512Mi` average memory per Pod, with two to four members.
 Check `kubectl describe hpa <fullname>-supervisor -n <namespace>` and
@@ -1644,7 +1690,9 @@ shared supervisor as a pool, and the `<release>-supervisor` Deployment runs
 (`supervisor.pool.maxMembersPerGateway`, 1 or more, default 32); the driver's
 `shared_supervisor` table carries no pool settings. Rendering fails when
 `supervisor.replicas` or `supervisor.autoscaling.maxReplicas` exceeds the
-gateway replica count times `maxMembersPerGateway`. A create that finds every
+gateway replica count times `maxMembersPerGateway`. With gateway autoscaling,
+the bound uses the minimum gateway count for the native HPA and the maximum
+for KEDA, whose capacity trigger grows the gateway pool. A create that finds every
 member at its cap, or the pool at gateway replicas × members × instances
 (never above 131072), fails with `FAILED_PRECONDITION` "sandbox capacity
 reached"; the gateway log warns "every supervisor is at its sandbox limit" or

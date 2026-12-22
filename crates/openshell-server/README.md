@@ -42,6 +42,14 @@ the configured deadline before ending the runtime.
 
 ## Shared supervisor pool
 
+The autoscaling membership guard requires an unchanged gateway or supervisor
+membership view for `openshell.gateway.membership_settle_secs`
+(default 30 seconds). Both membership trackers use this setting; observation
+failures clear their state without changing the configured delay. Zero skips
+the timed wait, while ownership and capacity checks still gate scale-in.
+Membership expiry is independent. HPA stabilization also applies after guard
+holds, so lowering the settling delay alone may not produce faster removals.
+
 The `SharedSupervision` the gateway hands a compute driver that asks for it
 always coordinates a pool of shared supervisor hosts, at any member count; the
 driver itself is unchanged. `[openshell.gateway.supervisor_pool]` only tunes it
@@ -49,6 +57,16 @@ driver itself is unchanged. `[openshell.gateway.supervisor_pool]` only tunes it
 driver uses the shared supervisor. `supervisor_pool` keeps the
 pool's durable state and reconciles it every two seconds on every gateway
 replica, independent of which replica runs the compute driver's watch:
+
+Successful passes also publish the pool-wide membership, charged slot count,
+configured per-member limits, ownership stability, and snapshot timestamp as
+`openshell_server_supervisor_pool_*` gauges. Counts reuse the pass's membership
+and capacity rows, including prepared runtime reservations; scrapes do not
+query the store. Each gateway exports the replicated view, so capacity queries
+deduplicate fresh snapshots instead of adding them. Failed passes leave the
+last snapshot timestamp unchanged.
+
+The durable records cover the following state.
 
 - **Membership.** The replica serving a member's host stream refreshes its
   `supervisor_pool_member` record from a task of its own, every two seconds and
@@ -112,6 +130,16 @@ replica, independent of which replica runs the compute driver's watch:
   the route's previous member, whose record already lists it, so a member
   whose process restarted re-adopts its instances even when every member is
   full.
+- **Autoscaling observations.** Gateway discovery publishes its live member
+  count, freshness, and membership stability during existing refreshes. Pool
+  reconciliation publishes charged slots and marks scale-in unsafe until member
+  identities (including process and serving gateway) settle for 30 seconds and
+  ownership resolves. Neither path performs extra store reads for metrics.
+  The chart combines an absolute capacity recommendation with a separate HPA
+  `Value` guard: one holds the HPA's current count and zero permits scale-in.
+  The guard requires enough live capacity to remove any one member. One-Pod
+  removal policies leave time for membership expiry and cached observations
+  before another removal, without reading Kubernetes Deployment state.
 - **Takeover.** Only an instance whose owner failed or left moves. A replica
   records the intent (new owner, next term, the process the runtime will pin,
   a new token lineage), advances the sandbox's persisted epoch with

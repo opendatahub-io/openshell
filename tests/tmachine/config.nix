@@ -30,6 +30,9 @@ let
   layers = import ./layers.nix {
     inherit pkgs guestInputs;
   };
+  autoscaling = import ./runtimes/k3s-autoscaling.nix {
+    inherit pkgs guestInputs layers;
+  };
   packages = import ./packages.nix {
     inherit
       pkgs
@@ -112,6 +115,16 @@ let
       ];
       runtime = "k3s";
       images = layers.k3sImages;
+    };
+    ubuntu-k3s-autoscaling = {
+      machine = "ubuntu";
+      runtime = "k3s";
+      layers = [
+        layers.boot.ubuntu
+        layers.baseK3s
+        autoscaling.fixtures
+      ];
+      images = autoscaling.images;
     };
     fedora-podman-rootful = {
       machine = "fedora";

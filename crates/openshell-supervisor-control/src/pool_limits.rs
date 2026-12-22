@@ -92,6 +92,12 @@ impl PoolLimits {
         self.max_instances_per_member
     }
 
+    /// Most shared supervisor members budgeted per gateway replica.
+    #[must_use]
+    pub fn max_members_per_gateway(self) -> usize {
+        self.max_members_per_gateway
+    }
+
     /// Most sandbox instances the pool runs while `gateway_replicas` live
     /// replicas serve it; a gateway always counts itself.
     #[must_use]

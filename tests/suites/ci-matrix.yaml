@@ -36,6 +36,7 @@ installers:
   k3s-child-sandboxes:        {}
   k3s-service-router-envoy:   {}
   k3s-service-router-envoy-dedicated: {}
+  k3s-autoscaling:            {}
   k3s-credentials-secrets:    {}
   k3s-credentials-vault:      {}
   k3s-external-driver:        { kubernetes_driver: true }
@@ -60,6 +61,7 @@ suites:
   continuity/gateway-restart:         { family: continuity, disruption: gateway-restart }
   destructive/global-settings:        { family: destructive, package: global-settings, test_threads: 1 }
   destructive/kubernetes-additional-ca: { family: destructive, package: kubernetes-additional-ca, test_threads: 1, test_timeout: 600 }
+  destructive/kubernetes-autoscaling: { family: destructive, package: kubernetes-autoscaling, test_threads: 1, test_timeout: 1200 }
   destructive/kubernetes-ha:          { family: destructive, package: kubernetes-ha, test_threads: 1, test_timeout: 300 }
   destructive/kubernetes-shared-supervisor: { family: destructive, package: kubernetes-shared-supervisor, test_threads: 1, test_timeout: 300 }
   destructive/kubernetes-shared-supervisor-node: { family: destructive, package: kubernetes-shared-supervisor-node, test_threads: 1, test_timeout: 720 }
@@ -171,6 +173,7 @@ rows:
   - { suite: destructive/kubernetes-additional-ca, environment: ubuntu-k3s-additional-ca,                    installer: k3s-shared-supervisor }
   - { suite: drivers/kubernetes/additional-ca,   environment: ubuntu-k3s-additional-ca,                    installer: k3s-shared-supervisor }
   - { suite: features/additional-ca,             environment: ubuntu-k3s-additional-ca,                    installer: k3s-shared-supervisor }
+  - { suite: destructive/kubernetes-autoscaling, environment: ubuntu-k3s-autoscaling, installer: k3s-autoscaling }
   - { suite: conformance,                        environment: ubuntu-k3s-ipv6,                             installer: k3s-ha }
   - { suite: features/policy-dns-ipv6,           environment: ubuntu-k3s-ipv6,                             installer: k3s-ha }
   - { suite: features/mcp-conformance,           environment: ubuntu-k3s-mcp-conformance,                  installer: k3s }

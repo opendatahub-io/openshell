@@ -851,6 +851,12 @@ fn assemble_server_config(
     {
         config.policy_validation_failure_mode = mode;
     }
+    if let Some(seconds) = file
+        .as_ref()
+        .and_then(|f| f.openshell.gateway.membership_settle_secs)
+    {
+        config.membership_settle_secs = seconds;
+    }
     config.config_delivery_mode = args
         .config_delivery_mode
         .or_else(|| {
@@ -6154,6 +6160,18 @@ mem_mib = "not-a-number"
                 ]);
                 check(super::prepare_server_config(&mut args, &matches));
             });
+    }
+
+    #[test]
+    fn server_config_prepares_membership_settle_secs_from_toml() {
+        with_gateway_toml("", |prepared| {
+            assert_eq!(prepared.unwrap().config.membership_settle_secs, 30);
+        });
+        for seconds in [0, 5, 90] {
+            with_gateway_toml(&format!("membership_settle_secs = {seconds}"), |prepared| {
+                assert_eq!(prepared.unwrap().config.membership_settle_secs, seconds);
+            });
+        }
     }
 
     #[test]

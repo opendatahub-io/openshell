@@ -131,6 +131,71 @@ async fn inventory(pool: &SupervisorPool, prepared: &PreparationRequest) -> Prep
 }
 
 #[tokio::test]
+async fn capacity_metrics_include_prepared_slots_and_replicate_the_pool_view() {
+    use crate::gateway_metrics::{self, MetricsCapture};
+
+    let metrics = MetricsCapture::install();
+    let (fixture, first, _) = setup().await;
+    first.reconcile_once().await.unwrap();
+    assert_eq!(
+        metrics.value(gateway_metrics::SUPERVISOR_POOL_MEMBERS),
+        Some(1)
+    );
+    assert_eq!(
+        metrics.value(gateway_metrics::SUPERVISOR_POOL_ALLOCATED_SLOTS),
+        Some(1)
+    );
+    assert_eq!(
+        metrics.value(gateway_metrics::SUPERVISOR_POOL_MAX_INSTANCES),
+        Some(128)
+    );
+    assert_eq!(
+        metrics.value(gateway_metrics::SUPERVISOR_POOL_MAX_MEMBERS),
+        Some(32)
+    );
+    assert_eq!(
+        metrics.value(gateway_metrics::SUPERVISOR_POOL_DOWNSCALE_SAFE),
+        Some(0)
+    );
+    // A fresh replica publishes capacity immediately, but membership must
+    // settle before it authorizes scale-in. Advance only the settling clock;
+    // leave database operations on a running clock.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(30)).await;
+    tokio::time::resume();
+    first.reconcile_once().await.unwrap();
+    assert_eq!(
+        metrics.value(gateway_metrics::SUPERVISOR_POOL_DOWNSCALE_SAFE),
+        Some(1)
+    );
+
+    let second = fixture.replica("gateway-b");
+    second.reconcile_once().await.unwrap();
+    assert_eq!(
+        metrics.value(gateway_metrics::SUPERVISOR_POOL_ALLOCATED_SLOTS),
+        Some(1)
+    );
+    assert_eq!(
+        metrics.value(gateway_metrics::SUPERVISOR_POOL_DOWNSCALE_SAFE),
+        Some(0)
+    );
+    fixture.remove_member("m1").await;
+    second.reconcile_once().await.unwrap();
+    assert_eq!(
+        metrics.value(gateway_metrics::SUPERVISOR_POOL_MEMBERS),
+        Some(0)
+    );
+    assert_eq!(
+        metrics.value(gateway_metrics::SUPERVISOR_POOL_ALLOCATED_SLOTS),
+        Some(1)
+    );
+    assert_eq!(
+        metrics.value(gateway_metrics::SUPERVISOR_POOL_DOWNSCALE_SAFE),
+        Some(0)
+    );
+}
+
+#[tokio::test]
 async fn preparation_inventory_is_scoped_durable_and_excludes_unadmitted_and_claimed_runtimes() {
     let (fixture, pool, prepared) = setup().await;
     let before = inventory(&pool, &prepared).await;

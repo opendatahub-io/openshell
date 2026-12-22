@@ -154,6 +154,19 @@ in
     ];
     tls = true;
   })
+  (k3sInstaller {
+    name = "k3s-autoscaling";
+    fixtures = [
+      "postgres"
+      "autoscaling"
+    ];
+    values = [
+      (chartValues "values-keda.yaml")
+      (chartValues "values-keda-e2e.yaml")
+      "${ansible}/playbooks/files/k3s-values-config-push.yaml"
+    ];
+    tls = true;
+  })
   # The default install on the other Agent Sandbox releases CI tests.
   (k3sInstaller {
     name = "k3s-agent-sandbox-v1alpha1";

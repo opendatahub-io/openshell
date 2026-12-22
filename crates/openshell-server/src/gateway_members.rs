@@ -199,12 +199,16 @@ pub fn spawn_membership_worker(
         let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last_refreshed = tokio::time::Instant::now();
+        let mut membership_stability = crate::autoscaling::MembershipStability::new(
+            Duration::from_secs(u64::from(state.config.membership_settle_secs)),
+        );
 
         loop {
             tokio::select! {
                 _ = ticker.tick() => {}
                 _ = shutdown.changed() => {
                     if *shutdown.borrow() {
+                        crate::gateway_metrics::invalidate_gateway_membership();
                         leave_ring(&state, &index, &replica_id).await;
                         return;
                     }
@@ -214,12 +218,19 @@ pub fn spawn_membership_worker(
 
             if let Err(error) = index.register(&replica_id, &peer_endpoint).await {
                 tracing::warn!(%error, "gateway membership: refresh failed");
+                membership_stability.reset();
+                crate::gateway_metrics::invalidate_gateway_membership();
                 clear_ring_if_stale(&state, last_refreshed);
                 continue;
             }
 
             match index.ring().await {
                 Ok((ring, members)) => {
+                    let stable = membership_stability.observe(
+                        members.iter().map(|member| member.replica_id.clone()),
+                        tokio::time::Instant::now(),
+                    );
+                    crate::gateway_metrics::record_gateway_membership(ring.replica_count(), stable);
                     if let Some(controller) = state.compute.supervisor_host() {
                         controller.set_gateway_replicas(ring.replica_count());
                     }
@@ -237,6 +248,8 @@ pub fn spawn_membership_worker(
                 }
                 Err(error) => {
                     tracing::warn!(%error, "gateway membership: ring refresh failed");
+                    membership_stability.reset();
+                    crate::gateway_metrics::invalidate_gateway_membership();
                     clear_ring_if_stale(&state, last_refreshed);
                 }
             }

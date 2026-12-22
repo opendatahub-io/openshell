@@ -68,6 +68,7 @@ run = """
   deploy/helm/test-gateway-config-parser.sh
   deploy/helm/test-gateway-resource-coherence.sh
   deploy/helm/test-supervisor-pool-scaling.sh
+  bash tasks/scripts/test-helm-k3s-autoscaling.sh
 """
 run_windows = "echo Skipping helm:test: Helm validation is not part of the native Windows lane."
 
@@ -121,6 +122,29 @@ hide = true
 ["helm:k3s:forward"]
 description = "Forward collector OTLP ingest (4317), trace UI (18888), and the local gateway (8090) when deployed"
 run = "tasks/scripts/helm-k3s-local.sh forward"
+
+["helm:k3s:autoscaling:install"]
+description = "Install pinned KEDA and Prometheus with shared-pool and container metrics into the local k3s cluster"
+run = "bash tasks/scripts/helm-k3s-autoscaling.sh install"
+
+["helm:k3s:autoscaling:status"]
+description = "Check local KEDA, Prometheus, Metrics Server, and autoscaler status"
+run = "bash tasks/scripts/helm-k3s-autoscaling.sh status"
+
+["helm:k3s:autoscaling:delete"]
+description = "Remove the local KEDA and Prometheus releases after removing their ScaledObjects"
+run = "bash tasks/scripts/helm-k3s-autoscaling.sh delete"
+
+["helm:test:keda"]
+description = "Evaluate rendered KEDA capacity queries with Prometheus against threshold, handoff, and missing-data fixtures (requires Docker)"
+run = '''
+set -eu
+work_dir="$(mktemp -d)"
+trap 'rm -rf "$work_dir"' EXIT
+uv run --no-project --with pyyaml==6.0.3 python deploy/helm/test-keda-queries.py "$work_dir"
+docker run --rm --entrypoint /bin/promtool --volume "$work_dir:/tests:ro" \
+  prom/prometheus:v3.17.0 test rules /tests/queries.yaml
+'''
 
 # Install Envoy Gateway's GatewayClass into the cluster
 

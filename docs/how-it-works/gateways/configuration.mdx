@@ -404,6 +404,12 @@ policy_validation_failure_mode = "fail_closed"
 # apply it; supervisors that do not support streamed configuration keep polling.
 config_delivery_mode = "poll"
 
+# Seconds gateway and shared supervisor membership must remain unchanged
+# before the autoscaling scale-in guard clears. Default 30; zero skips the
+# timed wait. Ownership and remaining-capacity checks still apply.
+# Restart all gateway replicas to apply the same value throughout the cluster.
+membership_settle_secs = 30
+
 # Subject Alternative Names baked into the gateway server certificate.
 # Wildcard DNS SANs (e.g. "*.dev.openshell.localhost") also enable sandbox
 # service URLs under that domain.

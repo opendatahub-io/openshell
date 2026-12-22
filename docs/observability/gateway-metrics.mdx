@@ -180,6 +180,31 @@ Supervisor sessions:
 | `openshell_server_supervisor_hosts` | Gauge | None | Shared supervisors whose assignment streams this replica serves. |
 | `openshell_server_supervisor_host_instances_max` | Gauge | None | Most sandbox instances placed on one shared supervisor this replica serves. |
 
+Gateways export pool-wide scaling observations from successful membership
+refreshes and pool reconciliation. Deduplicate them across gateway targets rather than summing.
+They have no application labels; the scraper supplies the release and target
+labels.
+
+| Metric | Type | Description |
+|---|---|---|
+| `openshell_server_supervisor_pool_members` | Gauge | Live shared supervisor members across the pool, including leaving members. |
+| `openshell_server_supervisor_pool_allocated_slots` | Gauge | Charged sandbox slots, including prepared runtimes and reservations. |
+| `openshell_server_supervisor_pool_max_members_per_gateway` | Gauge | Configured maximum supervisor members per gateway. |
+| `openshell_server_supervisor_pool_max_instances_per_member` | Gauge | Configured maximum sandbox slots per supervisor. |
+| `openshell_server_supervisor_pool_downscale_safe` | Gauge | One after supervisor membership settles for 30 seconds with no leaving members or unresolved ownership; zero otherwise. |
+| `openshell_server_supervisor_pool_snapshot_timestamp_seconds` | Gauge | Unix timestamp of the last published pool snapshot, initially zero. |
+| `openshell_server_gateway_members` | Gauge | Live gateways in database-backed discovery; deduplicate across gateway targets. |
+| `openshell_server_gateway_membership_stable` | Gauge | One after gateway membership settles for 30 seconds; zero after changes or failed refreshes. |
+| `openshell_server_gateway_membership_snapshot_timestamp_seconds` | Gauge | Unix timestamp of the last successful gateway membership refresh; zero before initialization or after a failed refresh. |
+
+KEDA capacity queries require `namespace`, `openshell_release`, `job`, and
+`instance` target labels. A separate membership guard blocks scale-in until
+membership settles, ownership resolves, and the live pool can spare one member.
+It uses OpenShell observations without kube-state-metrics or additional Kubernetes
+permissions. Stale or missing observations fail the guard instead of reporting
+zero demand; the independent capacity trigger can still request scale-up.
+See [KEDA autoscaling](/kubernetes/high-availability#autoscale-on-cpu-memory-and-capacity-with-keda).
+
 Relays:
 
 | Metric | Type | Labels | Description |

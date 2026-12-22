@@ -112,6 +112,11 @@ pub struct GatewayFileSection {
     #[serde(default)]
     pub log_level: Option<String>,
 
+    /// Stable gateway and supervisor membership interval before scale-in.
+    /// Omit for 30 seconds; zero skips only the timed settling wait.
+    #[serde(default)]
+    pub membership_settle_secs: Option<u32>,
+
     // ── Database ─────────────────────────────────────────────────────────
     /// Explicit identity source; connection URL stays environment-only.
     #[serde(default)]
@@ -3387,6 +3392,29 @@ config_delivery_mode = "enabled"
 "#,
         );
         assert!(load(tmp.path()).is_err());
+    }
+
+    #[test]
+    fn parses_membership_settle_secs_and_rejects_invalid_values() {
+        for seconds in [0, 5, 30, 90] {
+            let tmp = write_tmp(&format!(
+                "[openshell.gateway]\nmembership_settle_secs = {seconds}\n"
+            ));
+            assert_eq!(
+                load(tmp.path())
+                    .unwrap()
+                    .openshell
+                    .gateway
+                    .membership_settle_secs,
+                Some(seconds)
+            );
+        }
+        for invalid in ["-1", "1.5", "4294967296", "\"5\""] {
+            let tmp = write_tmp(&format!(
+                "[openshell.gateway]\nmembership_settle_secs = {invalid}\n"
+            ));
+            assert!(load(tmp.path()).is_err(), "accepted {invalid}");
+        }
     }
 
     #[test]

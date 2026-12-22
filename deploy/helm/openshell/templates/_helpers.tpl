@@ -552,13 +552,20 @@ node topology defaults to more than the kubelet's default maxPods.
 {{- end }}
 
 {{/*
-Refuse more supervisors than the fewest gateway replicas can serve:
+Refuse more supervisors than the gateway replica bound can serve:
 supervisor.replicas, or supervisor.autoscaling.maxReplicas, must not exceed
-the gateway replica count * supervisor.pool.maxMembersPerGateway.
+the gateway replica count * supervisor.pool.maxMembersPerGateway. KEDA uses
+the maximum gateway count because its capacity trigger grows that pool;
+other providers use the minimum.
 */}}
 {{- define "openshell.validateSupervisorMembers" -}}
 {{- $members := int64 (include "openshell.supervisorMaxMembersPerGateway" .) -}}
 {{- $gateways := int64 (include "openshell.minReplicas" .) -}}
+{{- $gatewaySource := include "openshell.minReplicasSource" . -}}
+{{- if and (eq (include "openshell.autoscalingEnabled" .) "true") (eq (include "openshell.autoscalingProvider" .Values.autoscaling) "keda") -}}
+{{- $gateways = int64 (include "openshell.maxReplicas" .) -}}
+{{- $gatewaySource = include "openshell.maxReplicasSource" . -}}
+{{- end -}}
 {{- $served := mul $gateways $members -}}
 {{- $source := "supervisor.replicas" -}}
 {{- $supervisors := 0 -}}
@@ -569,7 +576,7 @@ the gateway replica count * supervisor.pool.maxMembersPerGateway.
 {{- $supervisors = int64 (include "openshell.supervisorReplicas" .) -}}
 {{- end -}}
 {{- if gt $supervisors $served -}}
-{{- fail (printf "%s (%d) exceeds %s (%d) * supervisor.pool.maxMembersPerGateway (%d) = %d; add gateway replicas or raise maxMembersPerGateway" $source $supervisors (include "openshell.minReplicasSource" .) $gateways $members $served) -}}
+{{- fail (printf "%s (%d) exceeds %s (%d) * supervisor.pool.maxMembersPerGateway (%d) = %d; add gateway replicas or raise maxMembersPerGateway" $source $supervisors $gatewaySource $gateways $members $served) -}}
 {{- end -}}
 {{- end }}
 
@@ -938,7 +945,7 @@ Validate chart values that Helm would otherwise accept silently.
 {{- if hasKey (get (.Values.gatewayConfig | default dict) "openshell.drivers.kubernetes" | default dict) "shared_supervisor" -}}
 {{- fail "shared_supervisor is rendered by the chart; set only supervisor_topology" -}}
 {{- end -}}
-{{- include "openshell.validateSupervisorAutoscaling" . -}}
+{{- include "openshell.validateAutoscalers" . -}}
 {{- $pdb := get (.Values.supervisor | default dict) "podDisruptionBudget" | default dict -}}
 {{- if not (kindIs "map" $pdb) -}}
 {{- fail "supervisor.podDisruptionBudget must be a map" -}}
@@ -963,7 +970,6 @@ Validate chart values that Helm would otherwise accept silently.
 {{- if and (eq $workloadKind "deployment") (not .Values.server.externalDbSecret) -}}
 {{- fail "workload.kind=deployment requires server.externalDbSecret; use workload.kind=statefulset for the default SQLite database." -}}
 {{- end -}}
-{{- include "openshell.validateAutoscaling" . -}}
 {{- if and (gt $maxReplicas 1) (not .Values.server.externalDbSecret) -}}
 {{- fail (printf "%s > 1 requires server.externalDbSecret; multiple gateway replicas cannot share the default per-pod SQLite database." $maxReplicasSource) -}}
 {{- end -}}
