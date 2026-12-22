@@ -74,7 +74,8 @@ filesystem_policy:
 | `compatibility` | string | `best_effort` | `best_effort` or `hard_requirement` |
 
 Both values skip individual paths that are missing or that the workload cannot
-open. If none of the listed paths can be applied, launch fails in either mode.
+open. Launch on Linux requires at least one usable path after OpenShell adds
+any runtime paths and applies `include_workdir`.
 They differ when Landlock fails to build or enforce the policy's rules:
 
 | Value | Behavior |

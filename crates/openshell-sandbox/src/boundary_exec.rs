@@ -865,6 +865,7 @@ impl BoundaryProcess for LocalExecProcess {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    use crate::sandbox::linux::test_support::command_policy;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn executor() -> LocalBoundaryExec {
@@ -893,13 +894,7 @@ mod tests {
             }
         });
         LocalBoundaryExec::new(
-            SandboxPolicy {
-                version: 1,
-                filesystem: openshell_core::policy::FilesystemPolicy::default(),
-                network: openshell_core::policy::NetworkPolicy::default(),
-                landlock: openshell_core::policy::LandlockPolicy::default(),
-                process: openshell_core::policy::ProcessPolicy::default(),
-            },
+            command_policy(),
             workspace.map(|path| path.to_str().unwrap().to_owned()),
             None,
             ProviderCredentialState::from_environment(
@@ -1359,6 +1354,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn empty_filesystem_policy_stops_exec_before_launch() {
+        use openshell_core::policy::LandlockCompatibility;
+
+        if crate::sandbox::linux::require_landlock_abi().is_err() {
+            return;
+        }
+        let workspace = tempfile::tempdir().unwrap();
+        let marker = workspace.path().join("started");
+        let mut executor = test_executor(true, Some(workspace.path()));
+        let policy = openshell_policy::parse_sandbox_policy("version: 1\nfilesystem_policy: {}")
+            .expect("parse empty filesystem policy");
+        executor.policy = policy.try_into().unwrap();
+
+        for compatibility in [
+            LandlockCompatibility::BestEffort,
+            LandlockCompatibility::HardRequirement,
+        ] {
+            executor.policy.landlock.compatibility = compatibility;
+            let result = executor
+                .exec(ExecSpec {
+                    program: "/bin/sh".into(),
+                    args: vec!["-c".into(), "echo started > started".into()],
+                    shell: None,
+                    runtime_helper: None,
+                    env: vec![],
+                    workdir: None,
+                    pty: false,
+                })
+                .await;
+            if let Ok(session) = &result {
+                session.process.wait().await.unwrap();
+            }
+            assert!(!marker.exists(), "workload wrote its startup marker");
+            assert!(
+                matches!(result, Err(BackendError::Process(ref message)) if message.contains("zero valid paths")),
+                "expected an empty filesystem policy error"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn failed_exec_leaves_boundary_active_without_registered_processes() {
         let executor = executor();
         let runtime = executor.runtime.clone();
@@ -1813,7 +1849,7 @@ mod tests {
             shell: None,
             runtime_helper: None,
             env: vec![],
-            workdir: None,
+            workdir: Some(scratch.path().to_str().unwrap().into()),
             pty: true,
         };
 

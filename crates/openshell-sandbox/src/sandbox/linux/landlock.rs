@@ -115,8 +115,8 @@ enum PathOpenMode {
 /// hard-requirement mode and are skipped in best-effort mode. Unlike
 /// [`prepare_current_user`], this does not always omit inaccessible paths.
 ///
-/// Returns `None` if there are no filesystem paths to restrict (no-op).
-/// Returns `Some(PreparedRuleset)` on success, or an error.
+/// A best-effort policy returns `None` when Landlock is unavailable or the
+/// kernel cannot build the ruleset.
 pub fn prepare(policy: &SandboxPolicy, workdir: Option<&str>) -> Result<Option<PreparedRuleset>> {
     prepare_with_path_open_mode(policy, workdir, PathOpenMode::Privileged)
 }
@@ -262,10 +262,6 @@ fn prepare_with_path_open_mode(
         }
     }
 
-    if read_only.is_empty() && read_write.is_empty() {
-        return Ok(None);
-    }
-
     let compatibility = &policy.landlock.compatibility;
 
     // Probe first: kernels without Landlock (e.g. gVisor's sentry returns
@@ -331,9 +327,8 @@ fn prepare_with_path_open_mode(
     let rules_applied = read_only.len() + read_write.len();
     if rules_applied == 0 {
         return Err(miette::miette!(
-            "Landlock ruleset has zero valid paths — all {} path(s) failed to open. \
-             Refusing to continue without filesystem restrictions.",
-            total_paths,
+            "Landlock ruleset has zero valid paths ({total_paths} configured). \
+             Refusing to continue without filesystem restrictions."
         ));
     }
 

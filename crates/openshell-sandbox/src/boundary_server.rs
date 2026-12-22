@@ -5507,6 +5507,7 @@ mod linux {
         use crate::boundary_io::test_proc_stat::{
             ProcessGroupKillGuard, process_group_of, process_parent, process_stopped,
         };
+        use crate::sandbox::linux::test_support::command_policy;
 
         struct FailedWaitProcess;
 
@@ -8769,13 +8770,7 @@ mod linux {
                 )
                 .expect("test boundary runtime"),
             );
-            let policy = SandboxPolicyWire::from(openshell_core::policy::SandboxPolicy {
-                version: 1,
-                filesystem: openshell_core::policy::FilesystemPolicy::default(),
-                network: openshell_core::policy::NetworkPolicy::default(),
-                landlock: openshell_core::policy::LandlockPolicy::default(),
-                process: openshell_core::policy::ProcessPolicy::default(),
-            });
+            let policy = SandboxPolicyWire::from(command_policy());
             let spec = AgentSpecWire {
                 program: "/bin/sleep".to_string(),
                 args: vec!["30".to_string()],
@@ -9195,13 +9190,7 @@ mod linux {
                     bearer_request((), token).metadata(),
                 )
             };
-            let policy = SandboxPolicyWire::from(openshell_core::policy::SandboxPolicy {
-                version: 1,
-                filesystem: openshell_core::policy::FilesystemPolicy::default(),
-                network: openshell_core::policy::NetworkPolicy::default(),
-                landlock: openshell_core::policy::LandlockPolicy::default(),
-                process: openshell_core::policy::ProcessPolicy::default(),
-            });
+            let policy = SandboxPolicyWire::from(command_policy());
 
             // The launch owner attaches, confirms, and starts the workload.
             let launch_owner = test_supervisor_instance_id();
@@ -9420,13 +9409,7 @@ mod linux {
         }
 
         fn takeover_test_policy() -> SandboxPolicyWire {
-            SandboxPolicyWire::from(openshell_core::policy::SandboxPolicy {
-                version: 1,
-                filesystem: openshell_core::policy::FilesystemPolicy::default(),
-                network: openshell_core::policy::NetworkPolicy::default(),
-                landlock: openshell_core::policy::LandlockPolicy::default(),
-                process: openshell_core::policy::ProcessPolicy::default(),
-            })
+            SandboxPolicyWire::from(command_policy())
         }
 
         /// Send one control request through `serve_one`, as a connection of
@@ -10795,16 +10778,13 @@ mod linux {
                 .build()
                 .expect("test process runtime");
             let policy = openshell_core::policy::SandboxPolicy {
-                version: 1,
-                filesystem: openshell_core::policy::FilesystemPolicy::default(),
                 network: openshell_core::policy::NetworkPolicy {
                     mode: openshell_core::policy::NetworkMode::Proxy,
                     proxy: Some(openshell_core::policy::ProxyPolicy {
                         http_addr: Some("127.0.0.1:3128".parse().expect("proxy address")),
                     }),
                 },
-                landlock: openshell_core::policy::LandlockPolicy::default(),
-                process: openshell_core::policy::ProcessPolicy::default(),
+                ..command_policy()
             };
             let (network_broker, workload_launcher) = test_network_broker();
             let prepared = PreparedBoundary {
