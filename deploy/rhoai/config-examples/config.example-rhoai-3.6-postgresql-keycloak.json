@@ -12,21 +12,21 @@
       "gateway": {
         "registry": "registry.redhat.io",
         "repository": "rhoai/odh-openshell-gateway-rhel9",
-        "digest": "sha256:047f6737c921fc5f8c38140af9dd052d9c494c295eca52f91bd7f5c2cba0f079"
+        "digest": "sha256:ef3f53511cedb32dda2301f06fa32946eaeda3ce11e1d8ee71be340a5cb1c319"
       },
       "supervisor": {
         "registry": "registry.redhat.io",
         "repository": "rhoai/odh-openshell-supervisor-rhel9",
-        "digest": "sha256:74730d0078db3eb39ba7b88e027100d49fa09018a8c048b85e07dcdde8cb579e"
+        "digest": "sha256:be51e8917a95e49aa1869d0b6bbba0e1b2fee5a6e9bfcb65c5693812a51553ca"
       },
       "sandboxRuntime": {
         "registry": "registry.redhat.io",
         "repository": "rhoai/odh-openshell-sandbox-rhel9",
-        "digest": "sha256:f3edb7c938d7fdacc05ae40dd83656d6b737304aa3c29a55157bfad5719d8595"
+        "digest": "sha256:748ef537690580ae6356d58db8f6e58dbfa8337e8d91ada5dd29365254088129"
       },
       "sandbox": {
         "repository": "registry.redhat.io/rhoai/odh-openshell-sandbox-rhel9",
-        "digest": "sha256:f3edb7c938d7fdacc05ae40dd83656d6b737304aa3c29a55157bfad5719d8595"
+        "digest": "sha256:748ef537690580ae6356d58db8f6e58dbfa8337e8d91ada5dd29365254088129"
       }
     }
   },
@@ -38,7 +38,7 @@
       "dashboard": {
         "registry": "registry.redhat.io",
         "repository": "rhoai/odh-openshell-dashboard-rhel9",
-        "digest": "sha256:b1c4ae0e112ae974a7e61f62c7a5f6ed806585dec584e5289157d3c10ac12aa7"
+        "digest": "sha256:beef1dec6370950f92fc8673bfe7a4385f1a2a6105ac16689c7d45b387339145"
       },
       "authProxy": {
         "registry": "registry.access.redhat.com",
