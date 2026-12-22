@@ -10,6 +10,16 @@ contact_links:
     about: >
       The Python SDK (the `openshell` package on PyPI) lives in
       ai-openshell/sdk-python. Report SDK bugs and requests there.
+  - name: TypeScript SDK issue?
+    url: https://github.com/ai-openshell/sdk-typescript/issues
+    about: >
+      The TypeScript SDK (the `@ai-openshell/sdk` package on npm) lives in
+      ai-openshell/sdk-typescript. Report SDK bugs and requests there.
+  - name: Go SDK issue?
+    url: https://github.com/ai-openshell/sdk-go/issues
+    about: >
+      The Go SDK (the `github.com/ai-openshell/sdk-go` module) lives in
+      ai-openshell/sdk-go. Report SDK bugs and requests there.
   - name: Security vulnerability?
     url: https://github.com/ai-openshell/openshell/blob/main/SECURITY.md
     about: >
