@@ -258,6 +258,9 @@ the task needs:
 }
 ```
 
+`openshell rule get` displays `intent_summary` on the `Rationale` line, with
+embedded newlines shown as `\n` and tabs as `\t`.
+
 Agents cannot propose `protocol: tcp` or `tls: skip`, because OpenShell cannot
 inspect that traffic. The API also has no fields for GraphQL operation rules,
 MCP tool rules, query matchers, credential settings, or endpoint path selectors,

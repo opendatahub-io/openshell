@@ -7699,6 +7699,22 @@ fn format_log_line(log: &openshell_core::proto::SandboxLogLine) -> String {
 // Network rule commands
 // ---------------------------------------------------------------------------
 
+/// Keep review values on one line and preserve printable text, including paths.
+fn rule_review_text(value: &str) -> String {
+    let mut text = String::with_capacity(value.len());
+    for c in value.chars() {
+        // Unicode line separators and bidi controls are outside the C0/C1 sets.
+        if c.is_control()
+            || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        {
+            text.extend(c.escape_default());
+        } else {
+            text.push(c);
+        }
+    }
+    text
+}
+
 /// Show network rules for a sandbox.
 pub async fn sandbox_draft_get(
     server: &str,
@@ -7741,57 +7757,76 @@ pub async fn sandbox_draft_get(
             "pending" => chunk.status.yellow().to_string(),
             "approved" => chunk.status.green().to_string(),
             "rejected" => chunk.status.red().to_string(),
-            _ => chunk.status.clone(),
+            _ => rule_review_text(&chunk.status),
         };
 
-        println!("  {} {}", "Chunk:".dimmed(), chunk.id);
+        println!("  {} {}", "Chunk:".dimmed(), rule_review_text(&chunk.id));
         println!("  {} {}", "Status:".dimmed(), status_colored);
-        println!("  {} {}", "Rule:".dimmed(), chunk.rule_name);
+        println!(
+            "  {} {}",
+            "Rule:".dimmed(),
+            rule_review_text(&chunk.rule_name)
+        );
         if !chunk.binary.is_empty() {
-            println!("  {} {}", "Binary:".dimmed(), chunk.binary);
+            println!(
+                "  {} {}",
+                "Binary:".dimmed(),
+                rule_review_text(&chunk.binary)
+            );
         }
         println!(
             "  {} {:.0}%",
             "Confidence:".dimmed(),
             chunk.confidence * 100.0
         );
-        println!("  {} {}", "Rationale:".dimmed(), chunk.rationale);
+        println!(
+            "  {} {}",
+            "Rationale:".dimmed(),
+            rule_review_text(&chunk.rationale)
+        );
 
         if !chunk.security_notes.is_empty() {
             println!(
                 "  {} {}",
                 "Security:".dimmed(),
-                chunk.security_notes.yellow()
+                rule_review_text(&chunk.security_notes).yellow()
             );
         }
         if !chunk.validation_result.is_empty() {
             println!(
                 "  {} {}",
                 "Prover:".dimmed(),
-                chunk.validation_result.cyan()
+                rule_review_text(&chunk.validation_result).cyan()
             );
         }
         if !chunk.application_error.is_empty() {
             println!(
                 "  {} {}",
                 "Application:".dimmed(),
-                chunk.application_error.red()
+                rule_review_text(&chunk.application_error).red()
             );
         }
         if !chunk.candidate_effective_policy_hash.is_empty() {
             println!(
-                "  {} {}",
+                "  {} {:.12}",
                 "Candidate:".dimmed(),
-                &chunk.candidate_effective_policy_hash
-                    [..12.min(chunk.candidate_effective_policy_hash.len())]
+                rule_review_text(&chunk.candidate_effective_policy_hash)
             );
         }
 
         if let Some(ref rule) = chunk.proposed_rule {
-            println!("  {} {}", "Endpoints:".dimmed(), format_endpoints(rule));
+            println!(
+                "  {} {}",
+                "Endpoints:".dimmed(),
+                rule_review_text(&format_endpoints(rule))
+            );
             if !rule.binaries.is_empty() {
                 let bins: Vec<&str> = rule.binaries.iter().map(|b| b.path.as_str()).collect();
-                println!("  {} {}", "Binaries:".dimmed(), bins.join(", "));
+                println!(
+                    "  {} {}",
+                    "Binaries:".dimmed(),
+                    rule_review_text(&bins.join(", "))
+                );
             }
         }
 
