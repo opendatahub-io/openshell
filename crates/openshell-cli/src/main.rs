@@ -995,6 +995,33 @@ impl From<CliEditor> for openshell_cli::ssh::Editor {
     }
 }
 
+#[derive(Clone)]
+struct ProviderCredentialArg;
+
+impl clap::builder::TypedValueParser for ProviderCredentialArg {
+    type Value = String;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &std::ffi::OsStr,
+    ) -> std::result::Result<String, clap::Error> {
+        let value = clap::builder::StringValueParser::new().parse_ref(cmd, arg, value)?;
+        if value
+            .split_once('=')
+            .is_some_and(|(_, literal)| !literal.is_empty())
+        {
+            // Clap's default value-validation diagnostic includes the entire argument.
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::ValueValidation,
+                "pass only the name with --credential KEY. For environment lookup, export KEY before running the command",
+            ));
+        }
+        Ok(value)
+    }
+}
+
 #[derive(Subcommand, Debug)]
 enum ProviderCommands {
     /// Create a provider config.
@@ -1016,10 +1043,13 @@ enum ProviderCommands {
         #[arg(long, conflicts_with_all = ["credentials", "from_gcloud_adc", "runtime_credentials", "from_oidc_token"])]
         from_existing: bool,
 
-        /// Provider credential pair (`KEY=VALUE`) or env lookup key (`KEY`).
+        /// Read the named provider credential from the local environment.
+        ///
+        /// With `--from-oidc-token`, KEY selects the destination for the gateway token.
         #[arg(
             long = "credential",
-            value_name = "KEY[=VALUE]",
+            value_name = "KEY",
+            value_parser = ProviderCredentialArg,
             conflicts_with_all = ["from_existing", "from_gcloud_adc", "runtime_credentials"]
         )]
         credentials: Vec<String>,
@@ -1119,10 +1149,13 @@ enum ProviderCommands {
         #[arg(long, conflicts_with = "from_existing")]
         from_oidc_token: bool,
 
-        /// Provider credential pair (`KEY=VALUE`) or env lookup key (`KEY`).
+        /// Read the named provider credential from the local environment. Use KEY= to remove it.
+        ///
+        /// With `--from-oidc-token`, KEY selects the destination for the gateway token.
         #[arg(
             long = "credential",
-            value_name = "KEY[=VALUE]",
+            value_name = "KEY",
+            value_parser = ProviderCredentialArg,
             conflicts_with = "from_existing"
         )]
         credentials: Vec<String>,
@@ -6412,6 +6445,31 @@ mod tests {
     }
 
     #[test]
+    fn provider_credential_arguments_reject_inline_values_without_echoing_them() {
+        for args in [
+            vec![
+                "openshell",
+                "provider",
+                "create",
+                "--name",
+                "fixture",
+                "--type",
+                "openai",
+            ],
+            vec!["openshell", "provider", "update", "fixture"],
+        ] {
+            let err = Cli::try_parse_from(
+                args.into_iter()
+                    .chain(["--credential", "API_KEY=fixture=value"]),
+            )
+            .expect_err("inline credential should fail");
+            assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+            assert!(err.to_string().contains("--credential KEY"));
+            assert!(!err.to_string().contains("fixture=value"));
+        }
+    }
+
+    #[test]
     fn provider_create_accepts_custom_profile_type_ids() {
         let cli = Cli::try_parse_from([
             "openshell",
@@ -6422,7 +6480,7 @@ mod tests {
             "--type",
             "github-readonly",
             "--credential",
-            "GITHUB_TOKEN=token",
+            "GITHUB_TOKEN",
         ])
         .expect("provider create should parse custom profile ids");
 
@@ -6438,7 +6496,7 @@ mod tests {
             }) => {
                 assert_eq!(name, "work-github");
                 assert_eq!(provider_type, "github-readonly");
-                assert_eq!(credentials, vec!["GITHUB_TOKEN=token"]);
+                assert_eq!(credentials, vec!["GITHUB_TOKEN"]);
             }
             other => panic!("expected provider create command, got: {other:?}"),
         }
@@ -6449,7 +6507,7 @@ mod tests {
         for source in [
             vec![],
             vec!["--from-existing"],
-            vec!["--credential", "GITHUB_TOKEN=token"],
+            vec!["--credential", "GITHUB_TOKEN"],
             vec!["--from-gcloud-adc"],
             vec!["--from-oidc-token"],
             vec!["--runtime-credentials"],
@@ -6611,7 +6669,7 @@ mod tests {
             "google-vertex-ai",
             "--from-gcloud-adc",
             "--credential",
-            "GOOGLE_VERTEX_AI_TOKEN=token",
+            "GOOGLE_VERTEX_AI_TOKEN",
         ])
         .expect_err("clap should reject conflicting credential sources");
 
@@ -6751,6 +6809,26 @@ mod tests {
     }
 
     #[test]
+    fn provider_update_preserves_empty_value_for_credential_removal() {
+        let cli = Cli::try_parse_from([
+            "openshell",
+            "provider",
+            "update",
+            "fixture",
+            "--credential",
+            "API_KEY=",
+        ])
+        .expect("provider update should accept credential removal");
+
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Provider {
+                command: Some(ProviderCommands::Update { credentials, .. })
+            }) if credentials == ["API_KEY="]
+        ));
+    }
+
+    #[test]
     fn provider_update_accepts_credential_expiry() {
         let cli = Cli::try_parse_from([
             "openshell",
@@ -6758,7 +6836,7 @@ mod tests {
             "update",
             "my-graph",
             "--credential",
-            "MS_GRAPH_ACCESS_TOKEN=abc",
+            "MS_GRAPH_ACCESS_TOKEN",
             "--credential-expires-at",
             "MS_GRAPH_ACCESS_TOKEN=1767225600000",
         ])

@@ -54,9 +54,10 @@ openshell profile import -f ./provider-profile.yaml
 openshell provider create --name <provider> --type <profile-id>
 ```
 
-Add the required `--credential KEY` or `--credential KEY=VALUE` arguments shown
-by the profile. Never broaden endpoint policy merely to silence a credential
-binding error.
+Export each required credential under a name listed in `env_vars`.
+For a broker-only credential with no `env_vars`, use the credential's `name`,
+such as `subject_token`. Pass the exported name with `--credential KEY`.
+Never broaden endpoint policy merely to silence a credential binding error.
 
 ### 3. Confirm Attachment
 

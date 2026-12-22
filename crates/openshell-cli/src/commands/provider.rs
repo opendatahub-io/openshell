@@ -924,8 +924,8 @@ fn missing_credentials_error(provider_type: &str) -> miette::Report {
 
     miette::miette!(
         "no credentials resolved for provider type '{provider_type}'. \
-         Use --credential KEY[=VALUE], --runtime-credentials for runtime-resolved profile credentials, or --from-existing \
-         with the appropriate env vars set."
+         Use --credential KEY to read an exported environment variable, --runtime-credentials for runtime-resolved \
+         profile credentials, or --from-existing to discover local credentials."
     )
 }
 

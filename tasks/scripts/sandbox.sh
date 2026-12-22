@@ -50,7 +50,7 @@ ensure_anthropic_provider() {
   openshell provider create \
     --name anthropic \
     --type claude-code \
-    --credential "ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}"
+    --credential ANTHROPIC_API_KEY
 }
 
 ensure_anthropic_provider

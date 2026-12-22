@@ -1005,7 +1005,7 @@ Inspect the provider:
 openshell provider get custom-api
 ```
 
-Update provider credentials:
+Export the replacement `CUSTOM_API_TOKEN` in your shell, then update the provider.
 
 ```shell
 openshell provider update custom-api --credential CUSTOM_API_TOKEN
@@ -1015,7 +1015,7 @@ Set or clear credential expiry metadata:
 
 ```shell
 openshell provider update custom-api \
-  --credential CUSTOM_API_TOKEN="$CUSTOM_API_TOKEN" \
+  --credential CUSTOM_API_TOKEN \
   --credential-expires-at CUSTOM_API_TOKEN=2026-01-01T00:00:00Z
 ```
 

@@ -50,11 +50,16 @@ sandbox receives opaque handles for only the access token and account ID; it
 never receives the refresh token. Run these commands once per workspace.
 
 ```shell
-openshell provider create \
-  --name codex \
-  --type codex \
-  --credential "CODEX_AUTH_ACCESS_TOKEN=$(jq -er '.tokens.access_token' "$HOME/.codex/auth.json")" \
-  --credential "CODEX_AUTH_ACCOUNT_ID=$(jq -er '.tokens.account_id' "$HOME/.codex/auth.json")"
+(
+  CODEX_AUTH_ACCESS_TOKEN="$(jq -er '.tokens.access_token' "$HOME/.codex/auth.json")" || exit 1
+  CODEX_AUTH_ACCOUNT_ID="$(jq -er '.tokens.account_id' "$HOME/.codex/auth.json")" || exit 1
+  export CODEX_AUTH_ACCESS_TOKEN CODEX_AUTH_ACCOUNT_ID
+  openshell provider create \
+    --name codex \
+    --type codex \
+    --credential CODEX_AUTH_ACCESS_TOKEN \
+    --credential CODEX_AUTH_ACCOUNT_ID
+)
 ```
 
 ```shell

@@ -150,7 +150,7 @@ openshell provider create --name my-openai --type openai \
   --credential OPENAI_API_KEY
 ```
 
-Bare `KEY` reads the value from the environment variable of that name and avoids placing the secret in shell history. Use `KEY=VALUE` only when the user explicitly accepts that exposure.
+Export each credential under a name listed in `env_vars`. For a broker-only credential with no `env_vars`, use the credential's `name`, such as `subject_token`. Pass the exported name with `--credential KEY`.
 
 Other credential sources are `--from-gcloud-adc` for compatible profiles and `--runtime-credentials` when the gateway or sandbox resolves the required credentials at runtime.
 

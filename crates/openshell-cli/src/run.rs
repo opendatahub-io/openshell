@@ -8747,6 +8747,17 @@ mod tests {
     }
 
     #[test]
+    fn parse_credential_pairs_preserves_explicit_empty_value_for_removal() {
+        Environment::new()
+            .set("NAV_PARSE_CREDENTIAL_TO_REMOVE", "existing")
+            .run(|| {
+                let parsed = parse_credential_pairs(&["NAV_PARSE_CREDENTIAL_TO_REMOVE=".into()])
+                    .expect("empty value removes the credential on update");
+                assert_eq!(parsed["NAV_PARSE_CREDENTIAL_TO_REMOVE"], "");
+            });
+    }
+
+    #[test]
     fn parse_credential_pairs_rejects_missing_environment_for_key_only_form() {
         Environment::new()
             .remove("NAV_PARSE_CREDENTIAL_MISSING")

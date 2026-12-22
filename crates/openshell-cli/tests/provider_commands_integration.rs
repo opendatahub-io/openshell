@@ -1503,6 +1503,13 @@ fn provider_wait_options() -> run::ProviderWaitOptions<'static> {
 async fn run_readiness_cli(server: &TestServer, args: &[&str]) -> std::process::Output {
     let config_dir = helpers::tempdir().unwrap();
     let mut command = isolated_cli(server, args, config_dir.path());
+    // Supply the fixture only when the command explicitly reads this credential.
+    if args
+        .windows(2)
+        .any(|pair| pair == ["--credential", "OPENAI_API_KEY"])
+    {
+        command.env("OPENAI_API_KEY", SYNTHETIC_ROTATED_CREDENTIAL);
+    }
     tokio::time::timeout(Duration::from_secs(8), command.output())
         .await
         .expect("bounded readiness CLI process")
@@ -1546,6 +1553,7 @@ fn assert_readiness_output_redacted(output: &std::process::Output) {
     for bytes in [&output.stdout, &output.stderr] {
         let text = String::from_utf8_lossy(bytes);
         assert!(!text.contains(SYNTHETIC_READINESS_CREDENTIAL));
+        assert!(!text.contains(SYNTHETIC_ROTATED_CREDENTIAL));
         assert!(!text.contains(SYNTHETIC_READINESS_BACKEND_ERROR));
         assert!(!text.contains(SYNTHETIC_PROFILE_BACKEND_ERROR));
         assert!(!text.contains(SYNTHETIC_MUTATION_ERROR_METADATA));
@@ -1937,7 +1945,7 @@ async fn provider_readiness_update_rejects_unbound_batch_identity() {
                 "update",
                 READINESS_PROVIDER,
                 "--credential",
-                "OPENAI_API_KEY=updated-fixture",
+                "OPENAI_API_KEY",
                 "--timeout",
                 "1",
                 "--output",
@@ -1968,7 +1976,7 @@ async fn provider_readiness_update_with_no_targets_preserves_saved_success() {
             "update",
             READINESS_PROVIDER,
             "--credential",
-            "OPENAI_API_KEY=updated-fixture",
+            "OPENAI_API_KEY",
             "--output",
             "json",
         ];
@@ -2015,13 +2023,6 @@ async fn attach_ready_readiness_sandbox(server: &TestServer, sandbox: &str) {
     .await;
 }
 
-fn assert_rotation_output_redacted(output: &std::process::Output) {
-    assert_readiness_output_redacted(output);
-    for bytes in [&output.stdout, &output.stderr] {
-        assert!(!String::from_utf8_lossy(bytes).contains(SYNTHETIC_ROTATED_CREDENTIAL));
-    }
-}
-
 #[tokio::test]
 async fn provider_update_tells_operators_how_running_processes_get_rotated_credentials() {
     let server = run_server().await;
@@ -2041,21 +2042,20 @@ async fn provider_update_tells_operators_how_running_processes_get_rotated_crede
     for sandbox in ["sandbox-a", "sandbox-b"] {
         attach_ready_readiness_sandbox(&server, sandbox).await;
     }
-    let credential = format!("OPENAI_API_KEY={SYNTHETIC_ROTATED_CREDENTIAL}");
     for wait in [false, true] {
         let mut args = vec![
             "provider",
             "update",
             READINESS_PROVIDER,
             "--credential",
-            &credential,
+            "OPENAI_API_KEY",
         ];
         if wait {
             args.extend(["--wait", "--timeout", "2"]);
         }
         let output = run_readiness_cli(&server, &args).await;
         assert!(output.status.success(), "wait={wait}: {output:?}");
-        assert_rotation_output_redacted(&output);
+        assert_readiness_output_redacted(&output);
         let stdout = String::from_utf8_lossy(&output.stdout);
         // Every selected sandbox is reported before one shared reminder.
         for sandbox in ["sandbox-a", "sandbox-b"] {
@@ -2094,7 +2094,6 @@ async fn provider_update_rotation_reminder_keeps_structured_output_parseable() {
     let server = run_server().await;
     seed_readiness_provider(&server).await;
     attach_ready_readiness_sandbox(&server, "sandbox-a").await;
-    let credential = format!("OPENAI_API_KEY={SYNTHETIC_ROTATED_CREDENTIAL}");
     for wait in [false, true] {
         for format in ["json", "yaml"] {
             let mut args = vec![
@@ -2102,7 +2101,7 @@ async fn provider_update_rotation_reminder_keeps_structured_output_parseable() {
                 "update",
                 READINESS_PROVIDER,
                 "--credential",
-                &credential,
+                "OPENAI_API_KEY",
                 "--output",
                 format,
             ];
@@ -2115,7 +2114,7 @@ async fn provider_update_rotation_reminder_keeps_structured_output_parseable() {
                 output.stderr.is_empty(),
                 "{format}, wait={wait}: {output:?}"
             );
-            assert_rotation_output_redacted(&output);
+            assert_readiness_output_redacted(&output);
             // The whole stream must remain one document of the existing shape.
             let value: serde_json::Value = if format == "json" {
                 serde_json::from_slice(&output.stdout).expect("update JSON")
@@ -2137,7 +2136,6 @@ async fn provider_update_rotation_reminder_keeps_structured_output_parseable() {
 async fn provider_update_omits_rotation_reminder_when_no_running_process_is_affected() {
     let server = run_server().await;
     seed_readiness_provider(&server).await;
-    let credential = format!("OPENAI_API_KEY={SYNTHETIC_ROTATED_CREDENTIAL}");
     // No attached sandbox: nothing is running with the old reference.
     let output = run_readiness_cli(
         &server,
@@ -2146,14 +2144,14 @@ async fn provider_update_omits_rotation_reminder_when_no_running_process_is_affe
             "update",
             READINESS_PROVIDER,
             "--credential",
-            &credential,
+            "OPENAI_API_KEY",
         ],
     )
     .await;
     assert!(output.status.success(), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stdout).contains("no attached sandboxes"));
     assert!(!String::from_utf8_lossy(&output.stdout).contains(ROTATION_GUIDANCE));
-    assert_rotation_output_redacted(&output);
+    assert_readiness_output_redacted(&output);
 
     // Attached, but the update changes no credential value.
     attach_ready_readiness_sandbox(&server, "sandbox-a").await;
@@ -2174,7 +2172,7 @@ async fn provider_update_omits_rotation_reminder_when_no_running_process_is_affe
             !String::from_utf8_lossy(&output.stdout).contains(ROTATION_GUIDANCE),
             "{flag}"
         );
-        assert_rotation_output_redacted(&output);
+        assert_readiness_output_redacted(&output);
     }
 
     // A failed wait reports the failure, not next steps for a working update.
@@ -2195,7 +2193,7 @@ async fn provider_update_omits_rotation_reminder_when_no_running_process_is_affe
             "update",
             READINESS_PROVIDER,
             "--credential",
-            &credential,
+            "OPENAI_API_KEY",
             "--wait",
             "--timeout",
             "2",
@@ -2204,7 +2202,7 @@ async fn provider_update_omits_rotation_reminder_when_no_running_process_is_affe
     .await;
     assert!(!output.status.success(), "{output:?}");
     assert!(!String::from_utf8_lossy(&output.stdout).contains(ROTATION_GUIDANCE));
-    assert_rotation_output_redacted(&output);
+    assert_readiness_output_redacted(&output);
 }
 
 #[tokio::test]
@@ -2236,7 +2234,7 @@ async fn provider_profile_permission_denial_preserves_safe_workspace_guidance() 
                 "--type",
                 profile,
                 "--credential",
-                "OPENAI_API_KEY=fixture-provider-credential",
+                "OPENAI_API_KEY",
             ],
             vec![
                 "provider",
@@ -2395,7 +2393,7 @@ async fn assert_later_readiness_targets_are_polled(
             "update",
             READINESS_PROVIDER,
             "--credential",
-            "OPENAI_API_KEY=updated-fixture",
+            "OPENAI_API_KEY",
             "--wait",
             "--timeout",
             "1",
@@ -2503,7 +2501,7 @@ async fn assert_slow_readiness_targets_complete(target_count: usize, delay: Dura
             "update",
             READINESS_PROVIDER,
             "--credential",
-            "OPENAI_API_KEY=updated-fixture",
+            "OPENAI_API_KEY",
             "--wait",
             "--timeout",
             "2",

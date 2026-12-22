@@ -47,8 +47,9 @@
 #      The sk-... secret is returned once. Rotate with `api-key renew`,
 #      disable with `api-key set-api-key-state`; sandboxes are unaffected
 #      because the gateway, not the sandbox, holds the value.
-#   3. openshell provider create --name my-oci-genai --type oci-genai \
-#        --credential OCI_GENAI_API_KEY="$OCI_GENAI_API_KEY"
+#   3. Export the key as OCI_GENAI_API_KEY, then create the provider:
+#        openshell provider create --name my-oci-genai --type oci-genai \
+#          --credential OCI_GENAI_API_KEY
 #
 # Verified through the sandbox proxy with this profile: chat completions with
 # stream=true, tool calling, vision input via data: URLs (for example
