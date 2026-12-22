@@ -77,7 +77,7 @@ client certificates and private keys stay outside the sandbox boundary.
 
 ### Extension Drivers
 
-Any name other than a built-in driver selects an extension driver. Point the gateway at the Unix socket where the driver listens:
+Any name other than a built-in driver selects an extension driver. Point the gateway at the Unix socket where the driver listens (on Windows, a local named pipe):
 
 ```toml
 [openshell.gateway]
@@ -87,7 +87,7 @@ compute_driver = "kyma"
 socket_path = "/run/openshell/kyma.sock"
 ```
 
-The gateway does not start or supervise extension drivers. Restrict the socket so only the gateway user can access it.
+The gateway does not start or supervise extension drivers. Restrict the socket so only the gateway user can access it. On Windows, set `socket_path` to a local named pipe such as `'\\.\pipe\kyma-compute-driver'` and run the driver and the gateway as the same account; see [Drivers](/extensibility/drivers).
 
 ## Size Sandboxes
 

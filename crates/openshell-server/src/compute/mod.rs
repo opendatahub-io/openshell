@@ -8215,7 +8215,21 @@ async fn connect_remote_compute_driver_trusting(
                 let trusted = trusted.clone();
                 let refused = refused.clone();
                 async move {
-                    let client = windows_pipe::open_pipe(&connector_pipe).await?;
+                    let client = match windows_pipe::open_pipe(&connector_pipe).await {
+                        Ok(client) => client,
+                        Err(error) => {
+                            // Retrying does not change an access decision, so report it now
+                            // instead of leaving the operator to wait out the startup deadline.
+                            // Windows gives one code for every reason, so the message lists
+                            // what to check rather than naming one cause.
+                            if windows_pipe::is_access_denied(&error) {
+                                *refused.lock().expect("refusal lock") = Some(format!(
+                                    "Windows denied access to the pipe ({error}); check that the pipe's access list allows the gateway's account, that the driver and the gateway run as the same account, and that the pipe grants both read and write access (duplex)"
+                                ));
+                            }
+                            return Err(error);
+                        }
+                    };
                     if let Err(error) = windows_pipe::verify_pipe_owner(&client, &trusted) {
                         *refused.lock().expect("refusal lock") = Some(error.to_string());
                         return Err(error);
@@ -21424,6 +21438,96 @@ mod tests {
             "a refusal must not be retried until the 30 s connect deadline, took {:?}",
             started.elapsed()
         );
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    #[allow(unsafe_code)] // Builds a security descriptor for the test pipe.
+    async fn a_pipe_whose_access_list_excludes_the_gateway_is_reported_at_once() {
+        use tokio::net::windows::named_pipe::ServerOptions;
+        use windows::Win32::Foundation::{HLOCAL, LocalFree};
+        use windows::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+        use windows::core::w;
+
+        /// Frees the descriptor Windows allocated, on every exit path of the test.
+        struct LocalDescriptor(PSECURITY_DESCRIPTOR);
+        impl Drop for LocalDescriptor {
+            fn drop(&mut self) {
+                if !self.0.0.is_null() {
+                    // SAFETY: the pointer came from
+                    // `ConvertStringSecurityDescriptorToSecurityDescriptorW`, which
+                    // documents `LocalFree` as the way to release it; it is freed once.
+                    unsafe {
+                        let _ = LocalFree(Some(HLOCAL(self.0.0)));
+                    }
+                }
+            }
+        }
+
+        let pipe = unique_test_pipe("denied");
+        // Deny everyone, so the account running this test cannot open the pipe even
+        // though it created it.
+        let mut guard = LocalDescriptor(PSECURITY_DESCRIPTOR::default());
+        // SAFETY: the descriptor is written by Windows and stays alive, and the
+        // attributes point at it, for the whole test; both outlive the pipe. The
+        // guard releases it after the pipe, even if creation or an assertion fails.
+        let mut attributes = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                w!("D:(D;;GA;;;WD)"),
+                SDDL_REVISION_1,
+                &raw mut guard.0,
+                None,
+            )
+            .expect("build a deny-everyone descriptor");
+            SECURITY_ATTRIBUTES {
+                nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).unwrap(),
+                lpSecurityDescriptor: guard.0.0,
+                bInheritHandle: false.into(),
+            }
+        };
+        // SAFETY: `attributes` is valid for the call, which copies the descriptor.
+        let _server = unsafe {
+            ServerOptions::new()
+                .first_pipe_instance(true)
+                .create_with_security_attributes_raw(&pipe, (&raw mut attributes).cast())
+        }
+        .expect("create the test pipe");
+
+        let started = Instant::now();
+        let error = connect_remote_compute_driver_trusting(
+            "denied-test",
+            Path::new(&pipe),
+            "S-1-1-0".to_string(),
+        )
+        .await
+        .expect_err("a pipe the gateway cannot open is refused");
+        let message = error.to_string();
+        assert!(message.contains("Windows denied access"), "{message}");
+        assert!(message.contains("access list"), "{message}");
+        assert!(message.contains("duplex"), "{message}");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "an access-denied open must not be retried until the 30 s deadline, took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn only_access_denied_stops_the_connect_retries() {
+        // A driver that has not created its pipe yet (file not found) must still be waited for.
+        assert!(windows_pipe::is_access_denied(
+            &std::io::Error::from_raw_os_error(5)
+        ));
+        for code in [2, 231, 53] {
+            assert!(
+                !windows_pipe::is_access_denied(&std::io::Error::from_raw_os_error(code)),
+                "os error {code} must keep retrying"
+            );
+        }
     }
 
     #[test]

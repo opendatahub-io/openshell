@@ -1512,7 +1512,8 @@ impl Config {
         self
     }
 
-    /// Register a Unix domain socket endpoint for a named remote driver.
+    /// Register the endpoint of a named remote driver: a Unix domain socket path, or on
+    /// Windows a local named pipe path such as `\\.\pipe\name`.
     #[must_use]
     pub fn with_compute_driver_endpoint(
         mut self,

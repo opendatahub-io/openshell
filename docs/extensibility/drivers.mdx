@@ -74,7 +74,12 @@ socket_path = '\\.\pipe\example-compute'
 The gateway checks who owns the pipe each time it opens it, and connects only to
 a pipe owned by the account the gateway runs as. A pipe owned by any other
 account is refused at once, with an error that names the owner, and is not
-retried. The trusted account is the gateway's own; it cannot be changed yet.
+retried. The owner can only be read after the pipe opens. If Windows refuses the
+open itself with access denied, the gateway stops at once instead of waiting out
+the startup deadline. Windows does not say why, so the error lists what to check:
+the pipe's access list must allow the gateway's account, the driver and the
+gateway must run as the same account, and the pipe must grant both read and
+write access. Run the driver and the gateway as the same account. The trusted account is the gateway's own; it cannot be changed yet.
 
 Run the driver as the same account as the gateway, and create the pipe with that
 account as its owner and with an access list that allows only that account. A

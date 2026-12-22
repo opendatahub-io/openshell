@@ -1,6 +1,6 @@
 ---
 name: debug-openshell-cluster
-description: Debug why an OpenShell gateway deployment is unhealthy, unreachable, or unable to create sandboxes. Use for gateway health failures, Docker/Podman runtime issues, Helm failures, Kubernetes scheduling, TLS or auth, gateway interceptors, supervisor middleware startup or runtime failures, external compute-driver sockets, VM drivers, or sandbox startup. Trigger keywords - debug gateway, gateway failing, deployment failing, helm install failing, cluster health, gateway health, gateway not starting, health check failed, sandbox pending, docker driver, podman driver, kubernetes driver, external driver, compute driver socket, gateway interceptor, supervisor middleware, middleware failed, vm driver.
+description: Debug why an OpenShell gateway deployment is unhealthy, unreachable, or unable to create sandboxes. Use for gateway health failures, Docker/Podman runtime issues, Helm failures, Kubernetes scheduling, TLS or auth, gateway interceptors, supervisor middleware startup or runtime failures, external compute-driver sockets or Windows named pipes, VM drivers, or sandbox startup. Trigger keywords - debug gateway, gateway failing, deployment failing, helm install failing, cluster health, gateway health, gateway not starting, health check failed, sandbox pending, docker driver, podman driver, kubernetes driver, external driver, compute driver socket, compute driver named pipe, gateway interceptor, supervisor middleware, middleware failed, vm driver.
 ---
 
 # Debug OpenShell Gateway Deployment
@@ -100,7 +100,7 @@ Use gateway metadata, deployment values, or the user's setup notes to identify t
 | Kubernetes | Helm release, gateway workload, service, secrets, sandbox pods, events. |
 | OpenShift | Same as Kubernetes, plus SecurityContextConstraints (SCCs) and, for external access, an OpenShift `Route`. Detect OpenShift by the presence of the `route.openshift.io` API group (`oc api-resources --api-group=route.openshift.io`). |
 | VM | VM driver logs, rootfs availability, host virtualization support. |
-| Extension | External driver process, Unix socket ownership/mode, configured driver name, capability handshake, gateway logs. |
+| Extension | External driver process, Unix socket ownership/mode or, on Windows, named-pipe owner and access list, configured driver name, capability handshake, gateway logs. |
 
 ### Step 3: Check Gateway Startup Dependencies
 
@@ -167,6 +167,18 @@ stat /run/openshell/<driver>.sock
 journalctl -u <driver-service> --no-pager --lines=200
 journalctl -u openshell-gateway --no-pager --lines=200
 ```
+
+On Windows the driver endpoint is a named pipe, `socket_path = '\\.\pipe\<driver>'`,
+so there is no socket file to `stat`. The gateway connects only to a pipe owned by
+the account it runs as. If the gateway log says `Windows denied access to the
+pipe`, Windows refused the open and gave no reason, and the gateway does not
+retry. Check these three things:
+
+- The pipe's owner is the account the gateway runs as. A pipe owned by another
+  account is reported separately, with the owner named.
+- The driver and the gateway run as that same account. For a Windows service,
+  that is the service's logon account.
+- The pipe's access list grants that account both read and write access.
 
 Gateway configuration requires `[openshell] version = 2`, a singular
 `compute_driver` selector, and driver-owned settings under

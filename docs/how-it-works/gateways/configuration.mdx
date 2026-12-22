@@ -2643,7 +2643,8 @@ gateway's staging directory and rootfs tar sources fail with a
 ### Extension Driver
 
 Extension drivers run outside the gateway and expose the
-`compute_driver.proto` gRPC service on a Unix socket. Use a non-reserved driver
+`compute_driver.proto` gRPC service on a Unix socket, or on Windows a local named
+pipe. Use a non-reserved driver
 name; built-in names such as `vm`, `docker`, `podman`, and `kubernetes` cannot
 be selected through unmanaged socket endpoints. The selected driver name is the
 key used for driver-owned sandbox config such as `template.driver_config.<name>`.
@@ -2659,6 +2660,17 @@ compute_driver = "kyma"
 
 [openshell.drivers.kyma]
 socket_path = "/run/openshell/kyma-compute-driver.sock"
+```
+
+On Windows, set `socket_path` to a local pipe written as `\\.\pipe\NAME`, in a TOML
+literal (single-quoted) string so the backslashes are not read as escapes. The
+gateway connects only to a pipe owned by the account it runs as, so run the driver
+as that same account. The full requirements are in
+[Extensibility: drivers](/extensibility/drivers).
+
+```toml
+[openshell.drivers.kyma]
+socket_path = '\\.\pipe\kyma-compute-driver'
 ```
 
 ## Preflight package configuration {#gateway-config-preflight}

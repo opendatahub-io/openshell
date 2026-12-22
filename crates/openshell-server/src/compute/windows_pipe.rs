@@ -52,7 +52,10 @@ fn plain_pipe_name(name: &str) -> bool {
 }
 
 #[cfg(windows)]
-pub(super) use client::{current_user_sid, open_pipe, pipe_owner_sid, verify_pipe_owner};
+pub(super) use client::{current_user_sid, is_access_denied, open_pipe, verify_pipe_owner};
+
+#[cfg(all(windows, test))]
+pub(super) use client::pipe_owner_sid;
 
 #[cfg(windows)]
 #[allow(unsafe_code)] // Win32 security descriptors and handles.
@@ -190,6 +193,19 @@ mod client {
                 ),
             ))
         }
+    }
+
+    /// Windows error code for "the pipe's access list does not allow this account".
+    const ERROR_ACCESS_DENIED: i32 = 5;
+
+    /// True when Windows refused to open the pipe with access denied. The code does not
+    /// say why: the access list may exclude the calling account, or may not grant the
+    /// read and write access the gateway asks for. Waiting does not change the decision,
+    /// so the caller should stop retrying.
+    /// The pipe's owner can only be read after a successful open, so this case never
+    /// reaches [`verify_pipe_owner`].
+    pub fn is_access_denied(error: &io::Error) -> bool {
+        error.raw_os_error() == Some(ERROR_ACCESS_DENIED)
     }
 
     /// Windows error code for "the pipe exists but no server instance is waiting".
