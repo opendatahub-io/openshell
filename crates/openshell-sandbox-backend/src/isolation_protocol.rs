@@ -86,9 +86,34 @@ pub fn validate_open(
     config: &BoundaryConfig,
     principal: &crate::sandbox_auth::SandboxProtocolPrincipal,
 ) -> Result<(), tonic::Status> {
-    if request.backend_name != crate::BACKEND_NAME
-        || request.session_id != config.session_id.to_string()
-    {
+    validate_open_for_backend(request, config, principal, crate::BACKEND_NAME)
+}
+
+/// Like [`validate_open`], for a backend that serves the Sandbox Protocol under
+/// its own `backend_name`.
+///
+/// The checks are the same: the request must name `backend_name` and the
+/// launch's session, and its runtime descriptor must match the provisioned
+/// boundary and the authenticated principal's sandbox.
+///
+/// `backend_name` is the backend's own identity, taken from the server's
+/// configuration. Never pass `request.backend_name`: the request comes from
+/// the caller, so the name check would then always succeed.
+///
+/// As with [`validate_open`], the caller must first authenticate the bearer
+/// with `SandboxProtocolAuthenticator` and pass the resulting `principal`.
+///
+/// This helper expects `request.driver_descriptor` to hold this crate's
+/// [`SandboxRuntimeDescriptor`] as JSON. A registered driver can send its own
+/// descriptor format; this helper rejects it with `InvalidArgument`, so such a
+/// backend must parse and check its own descriptor instead.
+pub fn validate_open_for_backend(
+    request: &OpenBoundaryRequest,
+    config: &BoundaryConfig,
+    principal: &crate::sandbox_auth::SandboxProtocolPrincipal,
+    backend_name: &str,
+) -> Result<(), tonic::Status> {
+    if request.backend_name != backend_name || request.session_id != config.session_id.to_string() {
         return Err(tonic::Status::permission_denied(
             "boundary launch identity does not match runtime",
         ));
