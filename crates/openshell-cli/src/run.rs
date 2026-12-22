@@ -8082,16 +8082,17 @@ fn format_endpoints(rule: &openshell_core::proto::NetworkPolicyRule) -> String {
         .join(", ")
 }
 
-/// Render an endpoint as `host:port [layer, …allows…, …denies…]` so a reader
-/// can tell L4-only access apart from a method/path-scoped L7 grant. The L7
-/// fields (`protocol: rest`, `rules`, `access`) materially change what gets
-/// allowed; surfacing them in the default text output is what makes
-/// `openshell rule get` useful for approval review.
+/// Show the ports, protocol, and applicable L7 settings for proposal review.
 fn format_endpoint(endpoint: &openshell_core::proto::NetworkEndpoint) -> String {
-    let host_port = if endpoint.port > 0 {
-        format!("{}:{}", endpoint.host, endpoint.port)
-    } else {
+    let ports = openshell_policy::effective_endpoint_ports(endpoint)
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let host_port = if ports.is_empty() {
         endpoint.host.clone()
+    } else {
+        format!("{}:{ports}", endpoint.host)
     };
 
     let mut tags: Vec<String> = Vec::new();
@@ -8106,6 +8107,13 @@ fn format_endpoint(endpoint: &openshell_core::proto::NetworkEndpoint) -> String 
         return format!("{host_port} [{layer_tag}, no HTTP method/path filter]");
     }
     tags.push(layer_tag.to_string());
+    let enforcement = match openshell_policy::network_enforcement_mode_to_str(endpoint.enforcement)
+    {
+        Some("") => "audit (default)".to_string(),
+        Some(mode) => mode.to_string(),
+        None => format!("unknown({})", endpoint.enforcement),
+    };
+    tags.push(format!("enforcement={enforcement}"));
 
     if endpoint.access != 0 {
         tags.push(format!(
@@ -10212,7 +10220,9 @@ mod tests {
 
     #[test]
     fn format_endpoint_distinguishes_l4_from_l7_rest() {
-        use openshell_core::proto::{L7Allow, L7DenyRule, L7Rule, NetworkEndpoint};
+        use openshell_core::proto::{
+            L7Allow, L7DenyRule, L7Rule, NetworkEndpoint, NetworkEnforcementMode,
+        };
 
         let l4 = NetworkEndpoint {
             host: "host.example.test".to_string(),
@@ -10251,13 +10261,14 @@ mod tests {
         };
         assert_eq!(
             format_endpoint(&l7_readonly),
-            "host.example.test:443 [L7 rest, access=read-only]"
+            "host.example.test:443 [L7 rest, enforcement=audit (default), access=read-only]"
         );
 
         let l7_scoped = NetworkEndpoint {
             host: "host.example.test".to_string(),
             port: 443,
             protocol: "rest".to_string(),
+            enforcement: NetworkEnforcementMode::Enforce as i32,
             rules: vec![L7Rule {
                 allow: Some(L7Allow {
                     method: "PUT".to_string(),
@@ -10274,7 +10285,35 @@ mod tests {
         };
         assert_eq!(
             format_endpoint(&l7_scoped),
-            "host.example.test:443 [L7 rest, allow PUT /v1/example/resource, deny DELETE /v1/example/resource]"
+            "host.example.test:443 [L7 rest, enforcement=enforce, allow PUT /v1/example/resource, deny DELETE /v1/example/resource]"
+        );
+    }
+
+    #[test]
+    fn format_endpoint_shows_ports_and_enforcement() {
+        use openshell_core::proto::{NetworkEndpoint, NetworkEnforcementMode};
+
+        let mut endpoint = NetworkEndpoint {
+            host: "host.example.test".into(),
+            ports: vec![443],
+            protocol: "rest".into(),
+            enforcement: NetworkEnforcementMode::Audit as i32,
+            ..Default::default()
+        };
+        assert_eq!(
+            format_endpoint(&endpoint),
+            "host.example.test:443 [L7 rest, enforcement=audit]"
+        );
+        endpoint.ports.push(8443);
+        endpoint.port = 80;
+        assert_eq!(
+            format_endpoint(&endpoint),
+            "host.example.test:443,8443 [L7 rest, enforcement=audit]"
+        );
+        endpoint.enforcement = NetworkEnforcementMode::Enforce as i32;
+        assert_eq!(
+            format_endpoint(&endpoint),
+            "host.example.test:443,8443 [L7 rest, enforcement=enforce]"
         );
     }
 
