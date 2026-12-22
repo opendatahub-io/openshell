@@ -252,6 +252,22 @@ impl RegoTunnelEvaluator {
         middleware_configs_from_rego(&configs, &input.host)?.select(&input.host)
     }
 
+    pub(crate) fn rest_query_rules_apply(
+        &self,
+        ctx: &openshell_policy_runtime_interface::L7PolicyContext,
+        request: &crate::l7::L7RequestInfo,
+    ) -> Result<bool> {
+        let input = regorus_input(
+            openshell_policy_runtime_interface::l7::l7_request_policy_input(ctx, request),
+        )?;
+        let mut engine = self.lock()?;
+        engine.set_input(input);
+        let applies = engine
+            .eval_rule("data.openshell.sandbox.rest_query_rules_apply".into())
+            .map_err(|error| miette::miette!("{error}"))?;
+        Ok(applies != regorus::Value::from(false))
+    }
+
     /// Evaluates one L7 request and the policies that decided it.
     ///
     /// # Errors

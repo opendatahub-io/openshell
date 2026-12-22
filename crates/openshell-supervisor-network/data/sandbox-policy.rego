@@ -333,13 +333,42 @@ request_denied_for_endpoint(request, endpoint) if {
 
 # --- L7 deny rule matching: REST method + path + query ---
 
+rest_method_path_matches(request, rule) if {
+	method_matches(request.method, rule.method)
+	path_matches(request.path, rule.path)
+}
+
+# The REST inspector asks this only for a query with a literal semicolon.
+# Include any matching sibling whose allow or deny can consult the query.
+default rest_query_rules_apply := false
+
+rest_query_rules_apply if {
+	some name in _matching_policy_names
+	some ep in data.network_policies[name].endpoints
+	endpoint_matches_l7_request(ep, input.network, input.request)
+	endpoint_checks_rest_query(ep)
+}
+
+endpoint_checks_rest_query(ep) if {
+	lower(ep.protocol) == "rest"
+	some rule in ep.rules
+	count(rule.allow.query) > 0
+	rest_method_path_matches(input.request, rule.allow)
+}
+
+endpoint_checks_rest_query(ep) if {
+	not jsonrpc_family_endpoint(ep)
+	some rule in ep.deny_rules
+	count(rule.query) > 0
+	rest_method_path_matches(input.request, rule)
+}
+
 request_matches_deny_rule(request, endpoint) if {
 	not jsonrpc_family_endpoint(endpoint)
 	some deny_rule
 	deny_rule := endpoint.deny_rules[_]
 	deny_rule.method
-	method_matches(request.method, deny_rule.method)
-	path_matches(request.path, deny_rule.path)
+	rest_method_path_matches(request, deny_rule)
 	deny_query_params_match(request, deny_rule)
 }
 
@@ -564,8 +593,7 @@ request_allowed_for_endpoint(request, endpoint) if {
 	some rule
 	rule := endpoint.rules[_]
 	rule.allow.method
-	method_matches(request.method, rule.allow.method)
-	path_matches(request.path, rule.allow.path)
+	rest_method_path_matches(request, rule.allow)
 	query_params_match(request, rule)
 }
 

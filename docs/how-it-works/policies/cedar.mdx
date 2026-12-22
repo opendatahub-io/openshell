@@ -300,6 +300,8 @@ A YAML GraphQL endpoint is authoritative for the requests it parses, so a broade
 
 ### Query Parameters
 
+If a deciding policy or token grant rule reads query parameters, use `&` between parameters and `%3B` for a literal semicolon on all inspected REST routes in that policy.
+
 `context.query` holds the request's decoded query parameters as tags, one per key. Check that a key is present with `hasTag` before reading its value with `getTag`. YAML query globs treat `.` as a delimiter, so write the same globs with `like("pattern", ".")`:
 
 ```cedar

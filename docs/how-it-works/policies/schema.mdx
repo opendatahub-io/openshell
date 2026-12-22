@@ -302,7 +302,8 @@ The matcher fields depend on the endpoint's `protocol`.
 
 In an allow rule, every value of a repeated query parameter must match. In a
 deny rule, every configured parameter must be present, and one matching value
-per parameter is enough.
+per parameter is enough. When a REST query rule applies, separate parameters
+with `&` and encode a semicolon in a name or value as `%3B`.
 
 ```yaml showLineNumbers={false}
 rules:

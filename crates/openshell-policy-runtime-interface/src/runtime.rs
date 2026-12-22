@@ -85,6 +85,15 @@ pub trait PreparedPolicy: Send {
 
 pub trait RequestPolicy: Send + Sync {
     fn query_middleware_chain(&self, input: &NetworkInput) -> Result<Vec<ChainEntry>>;
+    /// Whether the request or its credential admission can depend on query parameters.
+    /// Backends that cannot rule this out require an unambiguous REST query.
+    fn rest_query_rules_apply(
+        &self,
+        _ctx: &L7PolicyContext,
+        _request: &L7RequestInfo,
+    ) -> Result<bool> {
+        Ok(true)
+    }
     fn evaluate_request(
         &self,
         ctx: &L7PolicyContext,
@@ -308,6 +317,14 @@ impl TunnelPolicyEngine {
     }
     pub fn query_middleware_chain(&self, input: &NetworkInput) -> Result<Vec<ChainEntry>> {
         self.evaluator.query_middleware_chain(input)
+    }
+    pub fn rest_query_rules_apply(
+        &self,
+        ctx: &L7PolicyContext,
+        request: &L7RequestInfo,
+    ) -> Result<bool> {
+        self.generation_guard.ensure_current()?;
+        self.evaluator.rest_query_rules_apply(ctx, request)
     }
     pub fn evaluate_request(
         &self,

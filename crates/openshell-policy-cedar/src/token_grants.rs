@@ -298,6 +298,12 @@ impl TokenGrantRules {
         &self.source
     }
 
+    /// Whether token-grant owner selection reads HTTP query parameters.
+    #[must_use]
+    pub fn reads_http_query(&self) -> bool {
+        self.fail_closed.is_none() && !self.query_keys.is_empty()
+    }
+
     /// Returns the selectors compiled other than exactly.
     #[must_use]
     pub fn untranslated(&self) -> &[UntranslatedRule] {
