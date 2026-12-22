@@ -196,6 +196,7 @@ impl ResourceAdmissionConfig {
             return Ok(());
         }
         let labels: BTreeMap<_, _> = labels.into_iter().collect();
+        let mut missing = Vec::new();
         for (key, expected) in &self.required_labels {
             let expected = if expected == WORKSPACE_PLACEHOLDER {
                 let Some(workspace) = workspace else {
@@ -211,12 +212,16 @@ impl ResourceAdmissionConfig {
                 expected
             };
             if labels.get(key).map(|value| value.as_str()) != Some(expected) {
-                return Err(tonic::Status::failed_precondition(
-                    "external resource not admitted by required labels",
-                ));
+                missing.push(format!("{key}={expected}"));
             }
         }
-        Ok(())
+        if missing.is_empty() {
+            return Ok(());
+        }
+        Err(tonic::Status::failed_precondition(format!(
+            "external resource not admitted by required labels; set {}",
+            missing.join(", ")
+        )))
     }
 
     pub fn reject_unlabelable(&self, kind: &str) -> Result<(), tonic::Status> {
@@ -296,6 +301,25 @@ mod tests {
         assert!(policy.admit("a", &BTreeMap::new()).is_err());
         assert!(policy.admit_shared(&BTreeMap::new()).is_err());
         assert!(policy.admit("", &labels("")).is_err());
+    }
+
+    #[test]
+    fn denial_names_every_missing_label() {
+        let policy = ResourceAdmissionConfig::default();
+        let message = |status: tonic::Status| status.message().to_owned();
+        let denied = policy.admit("a", &BTreeMap::new()).unwrap_err();
+        assert_eq!(
+            message(denied),
+            "external resource not admitted by required labels; set \
+             openshell.ai/sandbox-attachable=true, \
+             openshell.ai/sandbox-attachable-workspace=a"
+        );
+        let shared = policy.admit_shared(&BTreeMap::new()).unwrap_err();
+        assert_eq!(
+            message(shared),
+            "external resource not admitted by required labels; set \
+             openshell.ai/sandbox-attachable=true"
+        );
     }
 
     #[test]
