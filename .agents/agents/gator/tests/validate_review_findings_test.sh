@@ -81,6 +81,12 @@ write_ledger() {
         threads: [$ARGS.positional[] | {finding_id: ., is_resolved: false}]
     }' "${@:2}" > "$tmp/ledger.json"
 }
+# Marks the given finding's thread resolved in the current ledger.
+resolve_thread() {
+    jq --arg id "$1" '.threads += [{finding_id: $id, is_resolved: true}]' \
+        "$tmp/ledger.json" > "$tmp/ledger.resolved.json"
+    mv "$tmp/ledger.resolved.json" "$tmp/ledger.json"
+}
 write_ledger follow_up
 "$VALIDATOR" "$tmp/findings.json" "$tmp/ledger.json" > "$tmp/normalized.json"
 
@@ -135,5 +141,21 @@ jq '.fix_checks = [{finding_id:"GATOR-11111111-01", verdict:"regressed",
 "$VALIDATOR" "$tmp/with-fix.json" "$tmp/ledger.json" >/dev/null
 reject '.fix_checks[0].new_finding = "GATOR-22222222-99"' "$tmp/with-fix.json"
 reject '.fix_checks += .fix_checks' "$tmp/with-fix.json"
+
+# A fix check for a finding whose thread is already resolved is accepted and
+# dropped. Unknown and repeated IDs are still rejected, and every unresolved
+# finding still needs a check.
+resolve_thread GATOR-33333333-01
+jq '.fix_checks += [{finding_id:"GATOR-33333333-01", verdict:"fixed",
+    checked_at:["server.rs:50"]}]' \
+    "$tmp/with-fix.json" > "$tmp/with-resolved-fix.json"
+"$VALIDATOR" "$tmp/with-resolved-fix.json" "$tmp/ledger.json" \
+    > "$tmp/with-resolved-fix.normalized.json"
+jq -e '[.fix_checks[].finding_id] == ["GATOR-11111111-01"]' \
+    "$tmp/with-resolved-fix.normalized.json" >/dev/null
+"$VALIDATOR" "$tmp/with-fix.json" "$tmp/ledger.json" >/dev/null
+reject '.fix_checks += [.fix_checks[1]]' "$tmp/with-resolved-fix.json"
+reject '.fix_checks[1].finding_id = "GATOR-44444444-01"' "$tmp/with-resolved-fix.json"
+reject '.fix_checks |= .[1:]' "$tmp/with-resolved-fix.json"
 
 printf 'PASS: gator review finding schema tests\n'

@@ -47,6 +47,12 @@ jq -es --slurpfile ledger "$2" '
     | (if $scope.mode == "initial" then []
        else [$ledger[0].threads[] | select(.is_resolved == false) | .finding_id] | unique
        end) as $open
+    # A thread resolved before this review needs no fix check, but a check for
+    # it is accepted and dropped rather than failing the review.
+    | (if $scope.mode == "initial" then []
+       else [$ledger[0].threads[] | select(.is_resolved == true) | .finding_id]
+            | unique - $open
+       end) as $resolved
     | if (
         .schema_version != 1 or
         ($scope.current_head_sha | type != "string" or (test("^[0-9A-Fa-f]{40}$") | not)) or
@@ -67,13 +73,19 @@ jq -es --slurpfile ledger "$2" '
         then error("review findings must have unique nonempty IDs")
         elif (
             ($checks | type != "array") or
-            ([$checks[].finding_id] | sort) != ($open | sort) or
+            ([$checks[].finding_id] | length) != ([$checks[].finding_id] | unique | length) or
+            ([$checks[].finding_id | select(IN($open[]))] | sort) != ($open | sort) or
+            any($checks[]; .finding_id | IN(($open + $resolved)[]) | not) or
             any($checks[];
                 (.verdict | IN("fixed", "not_fixed", "regressed", "waived", "unclear") | not) or
                 (.checked_at | type != "array" or length == 0 or any(.[]; nonempty | not)) or
                 (.verdict == "regressed" and (.new_finding as $id | ($ids | index($id)) == null))
             )
         ) then error("invalid fix checks for the review ledger") else . end
+        | if has("fix_checks")
+          then .fix_checks |= map(select(.finding_id | IN($open[])))
+          else .
+          end
         | $scope.mode as $mode
         | .findings |= map(
             . as $finding

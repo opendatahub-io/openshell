@@ -73,7 +73,8 @@ creating a sibling finding.
 ## Fix checks
 
 In `follow_up` and `critical_only` modes, the envelope includes a `fix_checks`
-entry for every unresolved Gator finding in the ledger:
+entry for every unresolved Gator finding in the ledger. The validator drops a
+check for a finding whose thread is already resolved:
 
 ```json
 {
