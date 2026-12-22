@@ -561,6 +561,17 @@ KEDA creates the HPAs; do not install another HPA or manually scale these
 Deployments during the test. Use `helm:k3s:forward` and the mTLS client setup in
 this skill to access the gateway.
 
+For gateway-only resource KEDA with shared supervisors, set
+`autoscaling.targetCapacityUtilizationPercentage: null` and
+`supervisor.autoscaling.enabled: false`. Dedicated supervisors automatically
+omit the capacity trigger. Node supervisor DaemonSets support gateway KEDA too.
+Dedicated and node supervisors receive no autoscaler;
+dedicated lifecycle stays gateway-managed and DaemonSets follow eligible nodes.
+The dedicated gateway guard must query gateway membership without any
+shared-pool series. Shared topologies retain the pool ownership and capacity
+guard even without a capacity trigger. Gateway capacity scaling defaults to
+75% for shared supervisors, as in the shared test profile above.
+
 The resource-only fallback selects `provider: hpa` in both autoscaling blocks.
 It supports the same CPU and absolute memory targets without KEDA or Prometheus.
 With the small limits in this profile, also reduce

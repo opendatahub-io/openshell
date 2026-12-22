@@ -26,7 +26,7 @@ tests:
       metrics.enabled: false
     asserts:
       - failedTemplate:
-          errorMessage: KEDA capacity scaling requires metrics.enabled = true
+          errorMessage: KEDA autoscaling requires metrics.enabled = true
   - it: rejects an allocation target above one hundred percent
     set:
       autoscaling.targetCapacityUtilizationPercentage: 101

@@ -554,15 +554,15 @@ node topology defaults to more than the kubelet's default maxPods.
 {{/*
 Refuse more supervisors than the gateway replica bound can serve:
 supervisor.replicas, or supervisor.autoscaling.maxReplicas, must not exceed
-the gateway replica count * supervisor.pool.maxMembersPerGateway. KEDA uses
-the maximum gateway count because its capacity trigger grows that pool;
-other providers use the minimum.
+the gateway replica count * supervisor.pool.maxMembersPerGateway. A gateway
+KEDA capacity trigger uses the maximum gateway count because it grows that
+pool; resource-only scaling uses the minimum.
 */}}
 {{- define "openshell.validateSupervisorMembers" -}}
 {{- $members := int64 (include "openshell.supervisorMaxMembersPerGateway" .) -}}
 {{- $gateways := int64 (include "openshell.minReplicas" .) -}}
 {{- $gatewaySource := include "openshell.minReplicasSource" . -}}
-{{- if and (eq (include "openshell.autoscalingEnabled" .) "true") (eq (include "openshell.autoscalingProvider" .Values.autoscaling) "keda") -}}
+{{- if and (eq (include "openshell.autoscalingEnabled" .) "true") (eq (include "openshell.autoscalingProvider" .Values.autoscaling) "keda") (include "openshell.capacityScalingEnabled" (dict "root" . "settings" .Values.autoscaling)) -}}
 {{- $gateways = int64 (include "openshell.maxReplicas" .) -}}
 {{- $gatewaySource = include "openshell.maxReplicasSource" . -}}
 {{- end -}}

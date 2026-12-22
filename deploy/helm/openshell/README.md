@@ -677,15 +677,22 @@ Set `supervisor_topology: node` in `gatewayConfig.openshell.drivers.kubernetes`
 to run one shared supervisor per node as a DaemonSet. See the
 [per-node supervisor guide](https://docs.nvidia.com/openshell/latest/kubernetes/high-availability#run-one-supervisor-per-node).
 
-Select `autoscaling.provider: keda` and
-`supervisor.autoscaling.provider: keda` to add a Prometheus capacity trigger to
-each deployment's CPU and memory targets, plus a membership guard for scale-in.
+Select `autoscaling.provider: keda` for gateway CPU/memory scaling in any
+supervisor topology. Gateway capacity scaling defaults to 75% for shared
+supervisors; set `autoscaling.targetCapacityUtilizationPercentage: null` to
+disable that trigger. The chart automatically omits it for dedicated
+supervisors. Dedicated supervisors remain gateway-managed; node DaemonSets follow
+their eligible nodes. Neither gets a supervisor autoscaler.
+For a shared supervisor Deployment, `supervisor.autoscaling.provider: keda`
+combines its resource and capacity targets with membership guarding.
 Install KEDA, Prometheus, and Metrics Server separately.
 Set `keda.prometheus.serverAddress` and preserve the scraper labels
 described in the [KEDA autoscaling guide](https://docs.nvidia.com/openshell/latest/kubernetes/high-availability#autoscale-on-cpu-memory-and-capacity-with-keda).
-Both capacity targets default to 75%. KEDA owns the HPAs, and the chart omits
+The shared supervisor Deployment capacity target also defaults to 75%.
+KEDA owns the HPAs, and the chart omits
 its native HPAs. Scale-down waits for settled OpenShell membership and enough
-live capacity to remove one member; KEDA policies must remove at most one Pod
+live capacity to remove one member, including when shared topologies disable
+the gateway capacity trigger; KEDA policies must remove at most one Pod
 per period. The autoscaling guide describes the required observation interval.
 Scaling follows the cluster's standard HPA tolerance. With the usual 10%
 tolerance, a 75% capacity target starts scale-up above approximately 82.5%.
@@ -815,9 +822,9 @@ for peer identity policies, multi-node registrations, and authorization.
 | autoscaling.maxReplicas | int | `4` | Maximum gateway replicas. Each replica opens up to database_max_connections + database_lock_max_connections PostgreSQL connections (14 with the defaults; set them under gatewayConfig.openshell.gateway); size the database for rollouts at this count, as the High Availability guide describes. With a Deployment and the default pool sizes, the default of 4 needs `max_connections` of at least 126, more than the PostgreSQL default of 100. |
 | autoscaling.metrics | list | `[]` | Additional autoscaling/v2 MetricSpec entries appended verbatim, such as Pods metrics served by prometheus-adapter. |
 | autoscaling.minReplicas | int | `2` | Minimum gateway replicas. Use 2 or more to survive a pod failure. |
-| autoscaling.provider | string | `"hpa"` | Replica controller: hpa or keda. KEDA adds shared supervisor capacity to CPU and memory triggers. |
+| autoscaling.provider | string | `"hpa"` | Replica controller: hpa or keda, independent of supervisor topology. KEDA supports CPU/memory and optional shared supervisor capacity. |
 | autoscaling.targetCPUUtilizationPercentage | int | `80` | Target average CPU utilization, as a percentage of resources.requests.cpu. Set to null to disable. Requires resources.requests.cpu, or resources.limits.cpu, which Kubernetes copies into the request. |
-| autoscaling.targetCapacityUtilizationPercentage | int | `75` | KEDA target shared supervisor members as a percentage of maxMembersPerGateway per gateway replica. |
+| autoscaling.targetCapacityUtilizationPercentage | int | `75` | KEDA target shared supervisor members as a percentage of maxMembersPerGateway per gateway replica. Defaults to 75 for shared supervisor Deployments and DaemonSets; null disables the capacity trigger. Omitted automatically for dedicated supervisors, which use gateway CPU/memory scaling. |
 | autoscaling.targetMemoryAverageValue | string | `nil` | Absolute average memory working set per gateway container for either provider. Mutually exclusive with targetMemoryUtilizationPercentage. |
 | autoscaling.targetMemoryUtilizationPercentage | int | `nil` | Target average memory utilization, as a percentage of resources.requests.memory. Null disables it. Requires resources.requests.memory, or resources.limits.memory, which Kubernetes copies into the request. |
 | certManager.caSecretName | string | `"openshell-ca-tls"` | Secret created for the intermediate CA (Certificate with isCA: true). |
@@ -1071,7 +1078,7 @@ for peer identity policies, multi-node registrations, and authorization.
 | supervisor.affinity | object | `{}` | Affinity rules for the shared supervisor pod, rendered only when gatewayConfig selects supervisor_topology = "gateway" or "node". Top-level affinity applies only to the gateway pod. |
 | supervisor.autoscaling.behavior | object | `{"scaleDown":{"policies":[{"periodSeconds":120,"type":"Pods","value":1}],"stabilizationWindowSeconds":300}}` | HPA scaling behavior. Remove at most one member every two minutes, after a five-minute stabilization window, to allow ownership handoff. |
 | supervisor.autoscaling.enabled | bool | `false` | Enable CPU/memory autoscaling of the shared supervisor Deployment, with capacity scaling when provider is keda. Requires supervisor_topology = "gateway". CPU/memory triggers use the resource metrics API (usually Metrics Server). When enabled, the HPA owns the replica count and supervisor.replicas is ignored. |
-| supervisor.autoscaling.maxReplicas | int | `4` | Maximum supervisor replicas. Must fit the minimum gateway count's capacity for a native gateway HPA, or the maximum count's capacity for KEDA. |
+| supervisor.autoscaling.maxReplicas | int | `4` | Maximum supervisor replicas. Must fit the minimum gateway count's capacity unless gateway KEDA capacity scaling is enabled, which uses the maximum gateway count. |
 | supervisor.autoscaling.minReplicas | int | `2` | Minimum supervisor replicas. Keep at least 2 for failover capacity. |
 | supervisor.autoscaling.provider | string | `"hpa"` | Replica controller: hpa (CPU/memory) or keda (CPU, memory, and allocated sandbox capacity). |
 | supervisor.autoscaling.targetCPUUtilizationPercentage | string | `nil` | Target CPU utilization against supervisor.resources.requests.cpu for either provider. Null disables the CPU trigger. |

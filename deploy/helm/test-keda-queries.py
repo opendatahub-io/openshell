@@ -20,13 +20,15 @@ def observations(values, prefix, instance):
     ]
 
 
-def pool_series(slots=6, members=2, safe=1, snapshot=120, instance="gateway-a"):
+def pool_series(
+    slots=6, members=2, safe=1, snapshot=120, instance="gateway-a", max_members=2
+):
     return observations(
         {
             "allocated_slots": slots,
             "members": members,
             "max_instances_per_member": 4,
-            "max_members_per_gateway": 2,
+            "max_members_per_gateway": max_members,
             "downscale_safe": safe,
             "snapshot_timestamp_seconds": snapshot,
         },
@@ -322,6 +324,150 @@ def main():
             }
         )
     args.output.mkdir(parents=True, exist_ok=True)
+    # Dedicated supervisors need no pool metrics. Shared topologies retain
+    # their admission-capacity guard even if the capacity trigger is disabled.
+    dedicated_guard = None
+    shared_guards = []
+    for topology, capacity_enabled in [
+        (None, False),
+        ("gateway", False),
+        ("node", False),
+        ("gateway", True),
+        ("node", True),
+    ]:
+        command = [
+            "helm",
+            "template",
+            "openshell",
+            "deploy/helm/openshell",
+            "--namespace",
+            "openshell",
+            "--kube-version",
+            "1.33.0",
+            "--values",
+            "deploy/helm/openshell/tests/fixtures/keda-resource-only-values.yaml",
+            "--set",
+            "agentSandbox.preflight.enabled=false",
+            "--show-only",
+            "templates/autoscaling.yaml",
+        ]
+        if topology is not None:
+            override = args.output / f"{topology}-{capacity_enabled}.yaml"
+            settings = {
+                "gatewayConfig": {
+                    "openshell.drivers.kubernetes": {"supervisor_topology": topology}
+                }
+            }
+            if not capacity_enabled:
+                settings["autoscaling"] = {"targetCapacityUtilizationPercentage": None}
+            override.write_text(yaml.safe_dump(settings))
+            command += ["--values", str(override)]
+        result = subprocess.run(
+            command, cwd=ROOT, check=True, capture_output=True, text=True
+        )
+        documents = [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+        assert len(documents) == 1
+        triggers = documents[0]["spec"]["triggers"]
+        capacity = [
+            trigger for trigger in triggers if trigger.get("name") == "capacity"
+        ]
+        assert bool(capacity) == capacity_enabled
+        if capacity_enabled:
+            assert capacity[0]["metadata"]["threshold"] == "0.75"
+        guard = next(
+            trigger for trigger in triggers if trigger.get("name") == "membership-guard"
+        )
+        expression = guard["metadata"]["query"]
+        if topology is None:
+            assert "supervisor_pool" not in expression
+            dedicated_guard = expression
+        else:
+            assert expression == expressions["gateway"][1]
+            shared_guards.append((topology, capacity_enabled, expression))
+    assert dedicated_guard is not None
+    for name, series, expected in [
+        ("stable gateways without a shared pool", gateway_series(members=3), 0),
+        (
+            "pool state is irrelevant with dedicated supervisors",
+            gateway_series(members=3) + pool_series(safe=0, snapshot=0),
+            0,
+        ),
+        ("unsettled gateway membership", gateway_series(members=3, stable=0), 1),
+        ("last live gateway", gateway_series(members=1), 1),
+        ("missing gateway membership", [], None),
+        ("stale gateway membership", gateway_series(snapshot=1), None),
+        ("invalidated gateway membership", gateway_series(snapshot=0), None),
+        (
+            "one unsettled observer",
+            gateway_series() + gateway_series(stable=0, instance="gateway-b"),
+            1,
+        ),
+        (
+            "one observer sees fewer members",
+            gateway_series() + gateway_series(members=1, instance="gateway-b"),
+            1,
+        ),
+    ]:
+        tests.append(
+            {
+                "name": f"dedicated gateway: {name}",
+                "interval": "15s",
+                "input_series": series,
+                "promql_expr_test": [
+                    {
+                        "expr": dedicated_guard,
+                        "eval_time": "2m",
+                        "exp_samples": []
+                        if expected is None
+                        else [{"labels": "{}", "value": expected}],
+                    }
+                ],
+            }
+        )
+        check_count += 1
+    for topology, capacity_enabled, guard in shared_guards:
+        for name, series, expected in [
+            (
+                "three supervisors need all three gateways despite unused sandbox slots",
+                pool_series(slots=8, members=3, max_members=1)
+                + gateway_series(members=3),
+                1,
+            ),
+            (
+                "two gateways can serve all three supervisors",
+                pool_series(slots=8, members=3, max_members=2)
+                + gateway_series(members=3),
+                0,
+            ),
+            ("missing pool observations prevent downscale", gateway_series(), None),
+            (
+                "stale pool observations prevent downscale",
+                pool_series(snapshot=1) + gateway_series(),
+                None,
+            ),
+            (
+                "handoff prevents downscale despite spare capacity",
+                pool_series(slots=1, safe=0) + gateway_series(members=3),
+                1,
+            ),
+        ]:
+            tests.append(
+                {
+                    "name": f"{topology} gateway capacity={capacity_enabled}: {name}",
+                    "interval": "15s",
+                    "input_series": series,
+                    "promql_expr_test": [
+                        {
+                            "expr": guard,
+                            "eval_time": "2m",
+                            "exp_samples": []
+                            if expected is None
+                            else [{"labels": "{}", "value": expected}],
+                        }
+                    ],
+                }
+            )
+            check_count += 1
     (args.output / "queries.yaml").write_text(
         yaml.safe_dump({"evaluation_interval": "15s", "tests": tests})
     )

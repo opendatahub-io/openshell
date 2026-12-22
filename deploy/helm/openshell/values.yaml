@@ -130,7 +130,7 @@ supervisor:
     provider: hpa
     # -- Minimum supervisor replicas. Keep at least 2 for failover capacity.
     minReplicas: 2
-    # -- Maximum supervisor replicas. Must fit the minimum gateway count's capacity for a native gateway HPA, or the maximum count's capacity for KEDA.
+    # -- Maximum supervisor replicas. Must fit the minimum gateway count's capacity unless gateway KEDA capacity scaling is enabled, which uses the maximum gateway count.
     maxReplicas: 4
     # -- Target CPU utilization against supervisor.resources.requests.cpu for either provider. Null disables the CPU trigger.
     targetCPUUtilizationPercentage: null
@@ -399,7 +399,7 @@ podLifecycle:
 autoscaling:
   # -- Enable autoscaling and stop rendering spec.replicas. The selected provider renders a native HPA or a KEDA ScaledObject.
   enabled: false
-  # -- Replica controller: hpa or keda. KEDA adds shared supervisor capacity to CPU and memory triggers.
+  # -- Replica controller: hpa or keda, independent of supervisor topology. KEDA supports CPU/memory and optional shared supervisor capacity.
   provider: hpa
   # -- Minimum gateway replicas. Use 2 or more to survive a pod failure.
   minReplicas: 2
@@ -423,7 +423,7 @@ autoscaling:
   targetMemoryUtilizationPercentage: null
   # -- Absolute average memory working set per gateway container for either provider. Mutually exclusive with targetMemoryUtilizationPercentage.
   targetMemoryAverageValue: null
-  # -- KEDA target shared supervisor members as a percentage of maxMembersPerGateway per gateway replica.
+  # -- KEDA target shared supervisor members as a percentage of maxMembersPerGateway per gateway replica. Defaults to 75 for shared supervisor Deployments and DaemonSets; null disables the capacity trigger. Omitted automatically for dedicated supervisors, which use gateway CPU/memory scaling.
   targetCapacityUtilizationPercentage: 75
   # -- Additional autoscaling/v2 MetricSpec entries appended verbatim, such as
   # Pods metrics served by prometheus-adapter.

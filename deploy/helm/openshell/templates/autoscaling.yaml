@@ -50,9 +50,11 @@ spec:
         value: {{ ($a.targetMemoryAverageValue | default $a.targetMemoryUtilizationPercentage) | quote }}
     {{- end }}
     {{- $context := dict "root" $root "component" $c.component }}
-    {{- range $trigger := list
-      (dict "name" "capacity" "type" "AverageValue" "threshold" (divf $a.targetCapacityUtilizationPercentage 100) "query" (include "openshell.kedaCapacityQuery" $context))
-      (dict "name" "membership-guard" "type" "Value" "threshold" 1 "query" (include "openshell.kedaDownscaleGuardQuery" $context)) }}
+    {{- $triggers := list (dict "name" "membership-guard" "type" "Value" "threshold" 1 "query" (include "openshell.kedaDownscaleGuardQuery" $context)) }}
+    {{- if include "openshell.capacityScalingEnabled" (dict "root" $root "settings" $a) }}
+    {{- $triggers = prepend $triggers (dict "name" "capacity" "type" "AverageValue" "threshold" (divf $a.targetCapacityUtilizationPercentage 100) "query" (include "openshell.kedaCapacityQuery" $context)) }}
+    {{- end }}
+    {{- range $trigger := $triggers }}
     - type: prometheus
       name: {{ $trigger.name }}
       metricType: {{ $trigger.type }}

@@ -54,6 +54,12 @@ Name of the value that sets the largest replica count, for error messages.
 {{- if kindIs "map" . -}}{{- get . "provider" | default "hpa" -}}{{- else -}}hpa{{- end -}}
 {{- end }}
 
+{{/* Capacity targets apply only when a shared supervisor pool exists. */}}
+{{- define "openshell.capacityScalingEnabled" -}}
+{{- $settings := .settings | default dict -}}
+{{- if and (include "openshell.supervisorEnabled" .root) (hasKey $settings "targetCapacityUtilizationPercentage") (ne (get $settings "targetCapacityUtilizationPercentage") nil) -}}true{{- end -}}
+{{- end }}
+
 {{/* Component data keeps gateway/supervisor choices out of the renderers. */}}
 {{- define "openshell.autoscalingComponents" -}}
 {{- $gateway := .Values.autoscaling | default dict -}}
@@ -131,15 +137,16 @@ Name of the value that sets the largest replica count, for error messages.
 {{- end -}}
 {{- if eq $c.provider "keda" -}}
 {{- $usesKeda = true -}}
-{{- if or (not (include "openshell.supervisorEnabled" $root)) (include "openshell.supervisorNodeTopology" $root) -}}
-{{- fail "KEDA capacity scaling requires supervisor_topology = gateway" -}}
-{{- end -}}
 {{- if ne $c.kind "Deployment" -}}
-{{- fail "KEDA capacity scaling requires workload.kind = deployment" -}}
+{{- fail "KEDA autoscaling requires workload.kind = deployment" -}}
 {{- end -}}
+{{- if or $c.sharedSupervisor (include "openshell.capacityScalingEnabled" (dict "root" $root "settings" $a)) -}}
 {{- $target := include "openshell.wholeNumber" (get $a "targetCapacityUtilizationPercentage") -}}
 {{- if or (eq $target "") (lt (int64 $target) 1) (gt (int64 $target) 100) -}}
 {{- fail (printf "%s.targetCapacityUtilizationPercentage must be an integer between 1 and 100" $c.scope) -}}
+{{- end -}}
+{{- else if not (or $a.targetCPUUtilizationPercentage $a.targetMemoryUtilizationPercentage $a.targetMemoryAverageValue) -}}
+{{- fail (printf "%s requires at least one CPU, memory, or capacity target" $c.scope) -}}
 {{- end -}}
 {{- if $a.metrics -}}
 {{- fail "autoscaling.metrics is supported only by the hpa provider" -}}
@@ -151,7 +158,7 @@ Name of the value that sets the largest replica count, for error messages.
 {{- end -}}
 {{- if $usesKeda -}}
 {{- if not (include "openshell.metricsEnabled" .) -}}
-{{- fail "KEDA capacity scaling requires metrics.enabled = true" -}}
+{{- fail "KEDA autoscaling requires metrics.enabled = true" -}}
 {{- end -}}
 {{- $keda := .Values.keda -}}
 {{- if not (regexMatch "^https?://[^[:space:]]+$" $keda.prometheus.serverAddress) -}}
