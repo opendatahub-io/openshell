@@ -12,7 +12,7 @@ Kubernetes, and MicroVM are not native Windows compute backends.
 
 ## Runtime and current limits
 
-The gateway links the MXC compute driver. It starts a trusted
+The gateway built from the `windows` branch links the MXC compute driver. It starts a trusted
 `openshell-supervisor.exe` on the host and an
 `openshell-windows-sandbox.exe` boundary inside each ProcessContainer. The pair
 uses the authenticated Sandbox Protocol for process operations and forwarding.

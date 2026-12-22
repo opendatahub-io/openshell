@@ -14,9 +14,9 @@ lifecycle.
 ## Compute Drivers
 
 Compute drivers create, inspect, and delete sandbox workloads. OpenShell ships
-drivers for Kubernetes, Docker, Podman, virtual machines, and Windows MXC. An
+drivers for Kubernetes, Docker, Podman, and virtual machines. An
 external compute driver communicates with the gateway over a Unix domain
-socket and negotiates its protocol version and capabilities before serving
+socket, or over a local named pipe on Windows, and negotiates its protocol version and capabilities before serving
 requests.
 
 For built-in driver configuration and behavior, refer to
@@ -29,7 +29,6 @@ to each driver crate:
 | Podman | [`openshell-driver-podman`](https://github.com/ai-openshell/desktop/blob/main/crates/openshell-driver-podman/README.md) |
 | MicroVM | [`openshell-driver-vm`](https://github.com/ai-openshell/desktop/blob/main/crates/openshell-driver-vm/README.md) |
 | Kubernetes | [`openshell-driver-kubernetes`](https://github.com/ai-openshell/openshell/blob/main/crates/openshell-driver-kubernetes/README.md) |
-| Windows MXC | [`openshell-driver-mxc`](https://github.com/ai-openshell/openshell/blob/main/crates/openshell-driver-mxc/README.md) |
 
 The gateway launches the VM, Podman, and Docker drivers itself. Refer to
 [Launched drivers](/how-it-works/gateways/configuration#launched-drivers) for how the gateway starts them, delivers configuration, and detects them.

@@ -287,20 +287,20 @@ This file contains supervisor-originated events, not the [sandbox-runtime events
 
 ### Windows MXC Gateways
 
-MXC audit events originate in the Windows gateway rather than an in-sandbox
-supervisor. Enable the MXC ETW consumer in `gateway.toml`, then explicitly opt
-the gateway into durable JSONL output:
+MXC runs as an external compute driver, so a gateway built from `main` cannot
+enable ETW capture for it through `etw_audit`. Configure MXC audit capture with a build from the
+[`windows` branch](https://github.com/ai-openshell/openshell/tree/windows). That
+branch maintains the recipe in
+[MXC audit configuration](https://github.com/ai-openshell/openshell/blob/windows/docs/how-it-works/gateways/configuration.mdx#mxc-audit-configuration).
 
-```toml
-[openshell.drivers.mxc]
-etw_audit = true
-```
+The gateway can write durable JSONL audit output on any platform when you opt in
+through the environment:
 
 ```powershell
 $env:OPENSHELL_OCSF_JSON = "1"
 # Optional; defaults to %PROGRAMDATA%\OpenShell\logs.
 $env:OPENSHELL_OCSF_LOG_DIR = "D:\OpenShell\audit"
-openshell-gateway --drivers mxc --config gateway.toml
+openshell-gateway --config gateway.toml
 ```
 
 This environment-configured sink is available on all platforms independently of

@@ -303,9 +303,9 @@ Run these commands in a `windows`-based checkout. To build the full set of
 Windows binaries, including `openshell-gateway.exe`, `openshell.exe`,
 `openshell-supervisor.exe`, and `openshell-windows-sandbox.exe`,
 use the `windows:build:x64` mise task instead of a
-single-crate `cargo build`. It downloads the pinned prebuilt Z3 release by default. A
-full build also compiles crates that use `bindgen` (e.g. the MXC driver on
-Windows), so it requires `libclang.dll`; if LLVM is not on the default search
+single-crate `cargo build`. It downloads the pinned prebuilt Z3 release by default. The
+task looks for `libclang.dll` (installed with the Visual Studio C++ Clang tools)
+and fails if it cannot find it; if LLVM is not on the default search
 path, set `LIBCLANG_PATH` to the directory containing `libclang.dll`:
 
 ```powershell
@@ -316,8 +316,8 @@ mise run --skip-tools windows:build:x64
 For ARM64, use `windows:build:arm64` with ARM64 MSVC components and host-native
 LLVM. Keep the matching `libz3.dll` staged by the build beside the executables.
 See [Windows validation](https://github.com/ai-openshell/openshell/blob/windows/TESTING.md#native-windows-validation)
-for native tests and MXC E2E requirements. Docker is not required for the native
-Windows build or MXC runtime.
+for the native Windows test requirements. Docker is not required for the native
+Windows build.
 
 To use a local x64 Z3 release instead of the prebuilt download, set
 `Z3_LIBRARY_PATH_OVERRIDE` and `Z3_SYS_Z3_HEADER` before running the task:

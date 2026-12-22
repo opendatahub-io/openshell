@@ -27,12 +27,9 @@ mod podman;
 #[cfg(all(not(target_os = "windows"), feature = "driver-launcher"))]
 mod vm;
 
-#[cfg(any(
-    all(target_os = "windows", feature = "compute-driver-mxc"),
-    all(
-        not(target_os = "windows"),
-        any(feature = "driver-launcher", feature = "compute-driver-kubernetes")
-    )
+#[cfg(all(
+    not(target_os = "windows"),
+    any(feature = "driver-launcher", feature = "compute-driver-kubernetes")
 ))]
 use openshell_core::telemetry::TelemetryComputeDriver;
 #[cfg(any(
@@ -60,21 +57,9 @@ pub fn install_default_compute_drivers() -> ComputeDriverRegistry {
         any(feature = "driver-launcher", feature = "compute-driver-kubernetes")
     ))]
     install_in_tree_compute_drivers(&mut registry);
-    #[cfg(all(target_os = "windows", feature = "compute-driver-mxc"))]
-    install_mxc_compute_driver(&mut registry);
     #[cfg(target_os = "windows")]
     install_unsupported_windows_compute_drivers(&mut registry);
     registry
-}
-
-#[cfg(all(target_os = "windows", feature = "compute-driver-mxc"))]
-fn install_mxc_compute_driver(registry: &mut ComputeDriverRegistry) {
-    let registration = ComputeDriverRegistration::new("mxc", u16::MAX, None, MxcFactory)
-        .expect("first-party driver name is valid")
-        .with_telemetry_category(TelemetryComputeDriver::anonymous_category("mxc"));
-    registry
-        .install(registration)
-        .expect("first-party driver names are unique");
 }
 
 #[cfg(target_os = "windows")]
@@ -134,38 +119,6 @@ impl openshell_server::ComputeDriverFactory for UnsupportedWindowsFactory {
 #[cfg(target_os = "windows")]
 fn unsupported_windows_compute_driver(name: &str) -> openshell_core::Error {
     openshell_core::Error::config(format!("compute driver '{name}' is unsupported on Windows"))
-}
-
-#[cfg(all(target_os = "windows", feature = "compute-driver-mxc"))]
-#[derive(Clone, Copy)]
-struct MxcFactory;
-
-#[cfg(all(target_os = "windows", feature = "compute-driver-mxc"))]
-#[async_trait::async_trait]
-impl openshell_server::ComputeDriverFactory for MxcFactory {
-    fn supports_config_preflight(&self) -> bool {
-        true
-    }
-
-    fn validate_config(
-        &self,
-        context: openshell_server::ComputeDriverConfigContext<'_>,
-    ) -> openshell_core::Result<()> {
-        let _: openshell_driver_mxc::MxcComputeConfig = context.driver_config()?;
-        Ok(())
-    }
-
-    async fn build(
-        &self,
-        context: openshell_server::ComputeDriverBuildContext<'_>,
-    ) -> openshell_core::Result<openshell_server::ComputeDriverInstance> {
-        let config: openshell_driver_mxc::MxcComputeConfig = context.driver_config()?;
-        let backend = openshell_driver_mxc::MxcComputeBackend::new(context.gateway_name(), config);
-        let driver = openshell_driver_mxc::ComputeDriverService::new(backend);
-        Ok(openshell_server::ComputeDriverInstance::InProcess(
-            std::sync::Arc::new(driver),
-        ))
-    }
 }
 
 #[cfg(all(
@@ -636,10 +589,7 @@ mod windows_tests {
     #[test]
     fn windows_builtin_compute_drivers_report_unsupported() {
         let registry = install_default_compute_drivers();
-        for name in registry
-            .installed_driver_names()
-            .filter(|name| *name != "mxc")
-        {
+        for name in registry.installed_driver_names() {
             let message = unsupported_windows_compute_driver(name).to_string();
             assert!(
                 message.contains("unsupported on Windows"),
@@ -670,8 +620,6 @@ mod tests {
             "docker",
             #[cfg(feature = "compute-driver-kubernetes")]
             "kubernetes",
-            #[cfg(all(target_os = "windows", feature = "compute-driver-mxc"))]
-            "mxc",
             #[cfg(feature = "driver-launcher")]
             "podman",
             #[cfg(feature = "driver-launcher")]

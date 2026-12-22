@@ -175,21 +175,11 @@ a target that does not match the host architecture. `windows:ci` is the x64-host
 aggregate, including ARM64 cross-check/build unless explicitly skipped; it
 does not establish native ARM64 test coverage.
 
-For runtime validation, provision a capable MXC host and build its native
-release binaries first. On x64, run:
-
-```powershell
-mise run --skip-tools windows:test:mxc-real:x64
-mise run --skip-tools windows:e2e:mxc
-```
-
-Use `windows:test:mxc-real:arm64` on ARM64. The real-runtime unit tests can
-report `SKIP` when the executor or backend is absent; E2E returns nonzero
-when required runtime coverage is missing. Report passed, failed, and
-skipped/ignored executions separately, including why any probe gated coverage.
-Passing E2E does not qualify the [known Windows enforcement gaps](WINDOWS.md#runtime-and-current-limits).
-See the [Windows test task definitions](https://github.com/ai-openshell/openshell/blob/windows/tasks/windows.toml)
-for boundary, loopback, network, and audit suites.
+Runtime validation against a real MXC host uses the tasks defined on the
+[`windows` branch](https://github.com/ai-openshell/openshell/blob/windows/tasks/windows.toml).
+Report passed, failed, and skipped/ignored executions separately, including why
+any probe gated coverage. Passing that validation does not qualify the
+[known Windows enforcement gaps](WINDOWS.md#runtime-and-current-limits).
 
 Use `mise run --skip-tools pre-commit` with the existing Rust/MSVC toolchain.
 Windows now checks tracked Cargo lockfiles through PowerShell rather than

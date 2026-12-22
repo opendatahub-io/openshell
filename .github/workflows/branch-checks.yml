@@ -651,27 +651,6 @@ jobs:
         shell: nix develop -c bash -euo pipefail {0}
         run: tasks/scripts/verify-no-compute-drivers.sh
 
-  rust-gateway-extended-features:
-    name: Rust gateway extended features
-    runs-on: openshell-hosted-amd64-16
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: ./.github/actions/setup-nix
-        with:
-          prepare-shell: "true"
-          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
-
-      - uses: ./.github/actions/setup-rust
-        with:
-          cache-key: rust-checks-v2
-
-      - name: Verify extended gateway compute-driver feature sets
-        shell: nix develop -c bash -euo pipefail {0}
-        run: |
-          cargo nextest run --locked --profile ci -p openshell-gateway --all-targets --no-default-features --features compute-driver-mxc
-
   python:
     name: Python (${{ matrix.runner }})
     strategy:

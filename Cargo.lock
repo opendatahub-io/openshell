@@ -4779,30 +4779,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "openshell-driver-mxc"
-version = "0.0.0"
-dependencies = [
- "base64 0.22.1",
- "futures",
- "noyalib",
- "openshell-core",
- "openshell-crypto",
- "openshell-ocsf",
- "openshell-policy",
- "openshell-supervisor-network",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-stream",
- "tonic",
- "tracing",
- "uuid",
- "windows",
-]
-
-[[package]]
 name = "openshell-driver-sdk"
 version = "0.0.0"
 dependencies = [
@@ -4880,7 +4856,6 @@ dependencies = [
  "openshell-crypto",
  "openshell-driver-kubernetes",
  "openshell-driver-launch",
- "openshell-driver-mxc",
  "openshell-driver-sdk",
  "openshell-otel",
  "openshell-otel-test-support",
