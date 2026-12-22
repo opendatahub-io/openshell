@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: Apache-2.0
+# Apply after controller.yaml. This reserves mesh-policy writes in openshell
+# for the controller and protects its NetworkPolicies while it is unavailable.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openshell-istio-ambient-resources
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    namespaceSelector: {}
+    objectSelector: {}
+    resourceRules:
+      - apiGroups: [security.istio.io]
+        apiVersions: ['*']
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [authorizationpolicies, peerauthentications]
+        scope: '*'
+      - apiGroups: [networking.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [networkpolicies]
+        scope: '*'
+  validations:
+    - expression: >-
+        request.userInfo.username == 'system:serviceaccount:openshell:istio-ambient' ||
+        (request.operation == 'DELETE' && request.resource.group == 'networking.k8s.io' &&
+         request.userInfo.username in ['system:kube-controller-manager',
+           'system:serviceaccount:kube-system:generic-garbage-collector'] &&
+         oldObject != null && has(oldObject.metadata.ownerReferences) &&
+         oldObject.metadata.ownerReferences.exists(o, o.kind == 'Pod' && o.apiVersion == 'v1') &&
+         has(oldObject.metadata.labels) &&
+         'app.kubernetes.io/managed-by' in oldObject.metadata.labels &&
+         oldObject.metadata.labels['app.kubernetes.io/managed-by'] == 'openshell-istio-ambient') ||
+        (request.resource.group == 'networking.k8s.io' &&
+         !request.name.startsWith('istio-ambient-') &&
+         (object == null || !has(object.metadata.labels) ||
+          !('app.kubernetes.io/managed-by' in object.metadata.labels) ||
+          object.metadata.labels['app.kubernetes.io/managed-by'] != 'openshell-istio-ambient') &&
+         (oldObject == null || !has(oldObject.metadata.labels) ||
+          !('app.kubernetes.io/managed-by' in oldObject.metadata.labels) ||
+          oldObject.metadata.labels['app.kubernetes.io/managed-by'] != 'openshell-istio-ambient'))
+      message: ambient example mesh resources may only be changed by its controller
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openshell-istio-ambient-resources
+spec:
+  policyName: openshell-istio-ambient-resources
+  validationActions: [Deny]
+  matchResources:
+    matchPolicy: Equivalent
+    objectSelector: {}
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: openshell

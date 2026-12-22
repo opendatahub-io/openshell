@@ -2075,16 +2075,19 @@ the SPIRE OIDC discovery endpoint or its TLS CA.
 Omit `openshell.drivers.kubernetes.trusted_sidecar` to keep the default rejection
 of projected ServiceAccount tokens in workload Pods. Setting this table opts into
 one administrator-approved injected container. Sandbox requests cannot override
-it. The option is experimental and requires dedicated supervisors without user
-namespaces or the optional app listener. Templates get no warm spares while it is
-set.
+it. The option supports dedicated supervisors and shared supervisors in gateway
+or node topology. User namespaces and the optional app listener must be disabled.
+Templates get no warm spares while it is set.
 
 The driver applies the configured metadata and hostname aliases to workload
-templates and dedicated supervisor Pods. Before releasing the workload scheduling
-gate, it validates the admitted sidecar and token against the contract. The
+templates and supervisor Pods. Before releasing the workload scheduling
+gate, it validates the workload sidecar and token against the contract. The
 approved proxy must run in `spec.containers` or as a restartable init sidecar
 with `restartPolicy: Always`. Ordinary init containers may provide credential-free
 validation helpers, but cannot serve as the approved proxy.
+
+Workspace seeding uses the sandbox's non-root group when this contract is enabled;
+the image's initial `/sandbox` contents must be readable by that identity.
 
 | Field | Requirement |
 | --- | --- |
@@ -2133,7 +2136,7 @@ include the rejected rule and field (such as `proxy.image`, `token.audience`, or
 
 The contract does not install a mesh or grant network access. Operators own
 injection policy, control-plane connectivity, and version-specific settings.
-See [Service meshes](/kubernetes/service-mesh) for the Istio CNI example and
+See [Istio](/kubernetes/istio) for the Istio CNI with sidecars example and
 compatibility limits.
 
 ### Sandbox identity through the SPIFFE Broker API

@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: receiver-strict
+  namespace: mesh-target
+spec:
+  selector:
+    matchLabels: {app: target}
+  mtls: {mode: STRICT}
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: receiver-from-openshell
+  namespace: mesh-target
+spec:
+  selector:
+    matchLabels: {app: target}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals: [cluster.local/ns/openshell/sa/openshell-sandbox]
+      to:
+        - operation:
+            ports: ['8080']

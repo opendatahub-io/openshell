@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: Apache-2.0
+# Layer over the existing release values; uses published core image defaults.
+server:
+  disableTls: false
+  auth:
+    allowUnauthenticatedUsers: false
+  tls:
+    enableMtls: true
+  extraVolumes:
+    - name: istio-ambient-ca
+      secret:
+        secretName: istio-ambient-tls
+        items:
+          - key: ca.crt
+            path: ca.crt
+  extraVolumeMounts:
+    - name: istio-ambient-ca
+      mountPath: /etc/istio-ambient-ca
+      readOnly: true
+gatewayConfig:
+  openshell.drivers.kubernetes:
+    allowed_pod_annotations:
+      - ambient.istio.io/dns-capture
+      - istio-ambient.example.com/managed
+  openshell.gateway.interceptors:
+    - name: istio-ambient
+      grpc_endpoint: https://istio-ambient.openshell.svc.cluster.local:18081
+      tls_ca_cert_path: /etc/istio-ambient-ca/ca.crt
+      audience: urn:openshell:extension:interceptor:istio-ambient
+      order: 0
+      timeout: 2s
+      failure_policy: fail_closed
+      binding_policy: exact
+      bindings:
+        - rpc: openshell.v1.OpenShell/CreateSandbox
+          phases: [modify_operation, validate]
+        - rpc: openshell.v1.OpenShell/StartSandbox
+          phases: [validate]
+        - rpc: openshell.v1.OpenShell/ResumeSandbox
+          phases: [validate]
+        - rpc: openshell.v1.SandboxUpdates/UpdateSandbox
+          phases: [validate]
+        - rpc: openshell.v1.OpenShell/StopSandbox
+          phases: [post_commit]
+          failure_policy: fail_open
+        - rpc: openshell.v1.OpenShell/SuspendSandbox
+          phases: [post_commit]
+          failure_policy: fail_open
+        - rpc: openshell.v1.OpenShell/DeleteSandbox
+          phases: [post_commit]
+          failure_policy: fail_open

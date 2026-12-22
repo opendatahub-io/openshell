@@ -10,8 +10,11 @@ impl KubernetesComputeConfig {
         let Some(contract) = &self.trusted_sidecar else {
             return Ok(());
         };
-        if self.supervisor_topology.is_some() {
-            return Err("trusted_sidecar currently requires dedicated supervisors".into());
+        if self
+            .supervisor_topology
+            .is_some_and(|topology| topology == crate::config::SupervisorTopology::Workspace)
+        {
+            return Err("trusted_sidecar does not support workspace supervisor topology".into());
         }
         if self.enable_user_namespaces || self.sandbox_runtime.app_listener.common.enabled {
             return Err(
@@ -938,7 +941,7 @@ mod tests {
         config.validate_trusted_sidecar().unwrap();
         config.trusted_sidecar = Some(contract());
         config.validate_trusted_sidecar().unwrap();
-        config.supervisor_topology = Some(crate::config::SupervisorTopology::Gateway);
+        config.supervisor_topology = Some(crate::config::SupervisorTopology::Workspace);
         assert!(config.validate_trusted_sidecar().is_err());
         config.supervisor_topology = None;
         config.sandbox_uid = Some(1337);
@@ -950,6 +953,23 @@ mod tests {
             .unwrap()
             .shared_volumes
             .push("proxy-token".into());
+        assert!(config.validate_trusted_sidecar().is_err());
+    }
+
+    #[test]
+    fn shared_sidecars_allow_gateway_and_node_topologies() {
+        let mut config = KubernetesComputeConfig {
+            trusted_sidecar: Some(contract()),
+            ..KubernetesComputeConfig::default()
+        };
+        for topology in [
+            crate::config::SupervisorTopology::Gateway,
+            crate::config::SupervisorTopology::Node,
+        ] {
+            config.supervisor_topology = Some(topology);
+            config.validate_trusted_sidecar().unwrap();
+        }
+        config.supervisor_topology = Some(crate::config::SupervisorTopology::Workspace);
         assert!(config.validate_trusted_sidecar().is_err());
     }
 

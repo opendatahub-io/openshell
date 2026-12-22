@@ -812,5 +812,10 @@ identity, projected token, and volume isolation before workload activation. The
 default continues to reject projected ServiceAccount tokens in workload Pods.
 Mesh-specific names and bootstrap settings are configuration.
 
+Shared supervisors keep their existing operator-managed Pod configuration and
+host authentication. Node topology retains Pod-bound identity and node-member
+binding. With this contract, workspace seeding uses the sandbox's non-root group
+rather than the group 0 compatibility setting.
+
 See the [configuration reference](../../docs/how-it-works/gateways/configuration.mdx#trusted-sidecar-admission)
 and [Istio example](../../examples/istio-sidecar/README.md) for fields and setup.

@@ -6,7 +6,6 @@ metadata:
   namespace: openshell
   labels:
     app: outside
-    sidecar.istio.io/inject: 'true'
 spec:
   automountServiceAccountToken: false
   securityContext:
@@ -37,9 +36,6 @@ metadata:
   namespace: openshell
   labels:
     app: istio-upstream
-    sidecar.istio.io/inject: 'true'
-  annotations:
-    sidecar.istio.io/inject: 'true'
 spec:
   automountServiceAccountToken: false
   securityContext:

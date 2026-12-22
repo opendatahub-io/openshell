@@ -336,7 +336,7 @@ service:
   loadBalancerClass: ""
   # -- Client CIDR ranges for the load balancer. Requires service.type=LoadBalancer. Enforcement depends on the controller and does not restrict allocated node ports.
   loadBalancerSourceRanges: []
-  # -- appProtocol on the gateway and per-replica Service gRPC ports. Gateway API implementations read it to pick the backend protocol. Envoy Gateway accepts `grpc`. Traefik needs `kubernetes.io/h2c` when the pod serves plaintext (server.disableTls=true) and `https` when the pod serves TLS. Set to "" to omit the field.
+  # -- appProtocol on the gateway, peer, and per-replica Service API ports. Gateway API implementations read it to pick the backend protocol. Envoy Gateway accepts `grpc`. Traefik needs `kubernetes.io/h2c` when the pod serves plaintext (server.disableTls=true) and `https` when the pod serves TLS. For native gateway TLS through Istio sidecars, use `tcp`. Set to "" to omit the field.
   appProtocol: grpc
   # -- Gateway health service port.
   healthPort: 8081

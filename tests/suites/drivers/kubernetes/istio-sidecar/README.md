@@ -21,10 +21,15 @@ Deployment examples and the setup guide are maintained separately under
 
 The prepared environment requires Istio 1.32.1 CNI sidecars, an enforcing CNI,
 Agent Sandbox, and a gateway with the administrator-owned `trusted_sidecar`
-contract. The test uses the namespace selected by `OPENSHELL_TEST_KUBE_NAMESPACE`, an injected HTTP
+contract. Keep the default persistent `/sandbox` workspace enabled: stop/start
+checks simulate a pre-integration group-0 seeder and verify that the same PVC
+and workspace contents survive adoption. The test uses the namespace selected
+by `OPENSHELL_TEST_KUBE_NAMESPACE`, an injected HTTP
 receiver named `upstream` on port 8080, and an injected client Pod named `outside`
 with Python and container name `agent`. The receiver must log request paths,
-return HTTP 200, and require mesh mTLS. The gateway stays outside the mesh.
+return HTTP 200, and require mesh mTLS. The gateway can also be enrolled using
+the [Istio sidecar example](../../../../../examples/istio-sidecar/README.md),
+with native gateway TLS and `service.appProtocol: tcp`.
 
 Supply the standard testkit gateway/profile, endpoint, CLI, kubeconfig, namespace,
 and disposable-gateway settings, plus these suite-specific values:
@@ -36,6 +41,16 @@ and disposable-gateway settings, plus these suite-specific values:
 | `OPENSHELL_TEST_ISTIOD_IP` | Istiod Service IPv4 address |
 | `OPENSHELL_TEST_FORBIDDEN_IP` | `outside` Pod IPv4 address, with a receiver on TCP 5500 |
 | `OPENSHELL_TEST_ISTIO_OUTPUT` | Private local directory for Pod descriptions and probe results |
+| `OPENSHELL_TEST_ISTIO_SHARED` | Set to `1` for shared supervisors in gateway or node topology; omit for dedicated supervisors |
+| `OPENSHELL_TEST_ISTIO_GATEWAY_MESH` | Set to `1` to require an injected gateway in dedicated mode; shared mode always checks gateway injection |
+
+Shared mode resolves the live owning supervisor through the shared-supervisor
+support crate. It also creates a second sandbox with a denial policy and checks
+that it retains its policy, Pod UID, and marker while the first sandbox restarts.
+This suite does not disrupt the supervisor pool. Run supervisor replacement or
+scale tests separately with exclusive access to the disposable gateway.
+For node topology, it also checks that each generation is pinned to the member
+on its workload's node, including after stop/start.
 
 Run from the repository root with the gateway reachable:
 

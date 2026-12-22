@@ -2,7 +2,10 @@
 
 //! Opt-in local fixture: exactly one API-created OpenShell sandbox, with CNI sidecars.
 use kube_support::kube::api::ListParams;
-use kube_support::{Cluster, KubeResultExt as _, k8s_openapi::api::core::v1::Pod};
+use kube_support::{
+    Cluster, KubeResultExt as _,
+    k8s_openapi::api::core::v1::{PersistentVolumeClaim, Pod, Service},
+};
 use serde_json::{Value, json};
 use testkit::policy::Endpoint as _;
 use testkit::{Context, Result, policy};
@@ -39,7 +42,49 @@ async fn pods(cluster: &Cluster, sandbox: &testkit::Sandbox) -> Result<(Pod, Pod
             .cloned()
             .ok_or_else(|| testkit::Error::msg(format!("missing {role} Pod")))
     };
-    Ok((find("workload")?, find("supervisor")?))
+    let supervisor = if shared() {
+        let generation = shared_supervisor_support::generation(cluster, sandbox.name()).await?;
+        let owner = shared_supervisor_support::wait_for_owner(cluster, &generation.route).await?;
+        let supervisor = cluster
+            .api::<Pod>()
+            .get(&owner)
+            .await
+            .kube_context("read shared owner")?;
+        let node_topology = supervisor
+            .metadata
+            .owner_references
+            .iter()
+            .flatten()
+            .any(|owner| owner.controller == Some(true) && owner.kind == "DaemonSet");
+        if node_topology {
+            let member = generation
+                .member
+                .as_ref()
+                .expect("node topology must report its pinned member");
+            let node = supervisor
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.node_name.as_deref());
+            assert_eq!(
+                node,
+                generation.workload_node.as_deref(),
+                "node supervisor is not local to its workload"
+            );
+            assert_eq!(
+                Some(member.as_str()),
+                node,
+                "generation is pinned to the wrong node member"
+            );
+        }
+        supervisor
+    } else {
+        find("supervisor")?
+    };
+    Ok((find("workload")?, supervisor))
+}
+
+fn shared() -> bool {
+    std::env::var("OPENSHELL_TEST_ISTIO_SHARED").as_deref() == Ok("1")
 }
 
 fn verify_proxy_only_token(pod: &Pod, supervisor: bool) {
@@ -63,7 +108,11 @@ fn verify_proxy_only_token(pod: &Pod, supervisor: bool) {
         .collect();
     tokens.sort_unstable();
     let expected = if supervisor {
-        vec!["istio-token", "sa-token"]
+        if shared() {
+            vec!["identity", "istio-token"]
+        } else {
+            vec!["istio-token", "sa-token"]
+        }
     } else {
         vec!["istio-token"]
     };
@@ -79,7 +128,12 @@ fn verify_proxy_only_token(pod: &Pod, supervisor: bool) {
             if mount.name == "istio-token" {
                 token_mounts.push(container.name.as_str());
             }
-            if supervisor && matches!(mount.name.as_str(), "sa-token" | "bootstrap") {
+            if supervisor
+                && matches!(
+                    mount.name.as_str(),
+                    "sa-token" | "bootstrap" | "supervisor-token" | "identity" | "gateway-ca"
+                )
+            {
                 assert_eq!(
                     container.name, "supervisor",
                     "native supervisor credentials shared with injection"
@@ -140,6 +194,41 @@ async fn single_sandbox_sidecar_preserves_supervisor_boundary(cx: &mut Context) 
     cx.expect_compute_driver("kubernetes").await?;
     let cluster = Cluster::from_env().await?;
     let namespace = cluster.namespace();
+    if shared() || std::env::var("OPENSHELL_TEST_ISTIO_GATEWAY_MESH").as_deref() == Ok("1") {
+        let service = cluster
+            .api::<Service>()
+            .get(cluster.release())
+            .await
+            .kube_context("read gateway Service")?;
+        let selector = service
+            .spec
+            .expect("gateway Service spec")
+            .selector
+            .expect("gateway selector")
+            .into_iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let gateways = cluster
+            .api::<Pod>()
+            .list(&ListParams::default().labels(&selector))
+            .await
+            .kube_context("list gateway Pods")?;
+        assert!(!gateways.items.is_empty(), "no gateway Pods");
+        for gateway in gateways.items {
+            if gateway.metadata.deletion_timestamp.is_some() {
+                continue;
+            }
+            let spec = gateway.spec.expect("gateway Pod spec");
+            assert!(
+                spec.containers
+                    .iter()
+                    .chain(spec.init_containers.iter().flatten())
+                    .any(|container| container.name == "istio-proxy"),
+                "gateway has no Istio sidecar"
+            );
+        }
+    }
     let output = std::path::PathBuf::from(testkit::required_env(
         "OPENSHELL_TEST_ISTIO_OUTPUT",
         "local test evidence directory",
@@ -155,6 +244,7 @@ async fn single_sandbox_sidecar_preserves_supervisor_boundary(cx: &mut Context) 
         .expect("base filesystem policy")
         .read_only
         .extend(["/bin".to_string(), "/sys/fs/cgroup".to_string()]);
+    let isolated_policy = authored.clone();
     policy::allow(
         &mut authored,
         "receiver",
@@ -169,6 +259,40 @@ async fn single_sandbox_sidecar_preserves_supervisor_boundary(cx: &mut Context) 
         .create_ready()
         .await?;
     let (initial, _) = pods(&cluster, &sandbox).await?;
+    let workspace_claim = initial
+        .spec
+        .as_ref()
+        .expect("workload spec")
+        .volumes
+        .iter()
+        .flatten()
+        .find(|volume| volume.name == "workspace")
+        .and_then(|volume| volume.persistent_volume_claim.as_ref())
+        .expect("the Istio fixture requires a persistent workspace")
+        .claim_name
+        .clone();
+    let workspace_uid = cluster
+        .api::<PersistentVolumeClaim>()
+        .get(&workspace_claim)
+        .await
+        .kube_context("read initial workspace PVC")?
+        .metadata
+        .uid;
+    sandbox.exec(["python3", "-c", "from pathlib import Path; Path('/sandbox/istio-upgrade-marker').write_text('retained')"])
+        .await?.success()?;
+    let sibling = if shared() {
+        let sibling = cx
+            .python_sandbox("deny", isolated_policy)
+            .command(["python3", "-u", "-c", APP])
+            .create_ready()
+            .await?;
+        sibling.exec(["python3", "-c", "from pathlib import Path; Path('/tmp/mesh-isolation-marker').write_text('retained')"])
+            .await?.success()?;
+        let (pod, _) = pods(&cluster, &sibling).await?;
+        Some((sibling, pod.metadata.uid))
+    } else {
+        None
+    };
     for generation in 0..2 {
         let (workload, supervisor) = pods(&cluster, &sandbox).await?;
         for (role, pod) in [("workload", &workload), ("supervisor", &supervisor)] {
@@ -180,6 +304,19 @@ async fn single_sandbox_sidecar_preserves_supervisor_boundary(cx: &mut Context) 
         }
         verify_proxy_only_token(&workload, false);
         verify_proxy_only_token(&supervisor, true);
+        sandbox.exec(["python3", "-c", "from pathlib import Path; assert Path('/sandbox/istio-upgrade-marker').read_text() == 'retained'"])
+            .await?.success()?;
+        let current_workspace_uid = cluster
+            .api::<PersistentVolumeClaim>()
+            .get(&workspace_claim)
+            .await
+            .kube_context("read current workspace PVC")?
+            .metadata
+            .uid;
+        assert_eq!(
+            current_workspace_uid, workspace_uid,
+            "restart replaced the workspace PVC"
+        );
         if generation == 1 {
             assert_eq!(
                 workload
@@ -187,15 +324,6 @@ async fn single_sandbox_sidecar_preserves_supervisor_boundary(cx: &mut Context) 
                     .labels
                     .as_ref()
                     .and_then(|labels| labels.get("example.test/retained"))
-                    .map(String::as_str),
-                Some("true")
-            );
-            assert_eq!(
-                workload
-                    .metadata
-                    .labels
-                    .as_ref()
-                    .and_then(|labels| labels.get("sidecar.istio.io/inject"))
                     .map(String::as_str),
                 Some("true")
             );
@@ -223,6 +351,27 @@ async fn single_sandbox_sidecar_preserves_supervisor_boundary(cx: &mut Context) 
             .await?
             .success()?;
         let observations: Value = serde_json::from_str(&result.stdout).expect("probe JSON");
+        if let Some((sibling, uid)) = &sibling {
+            let denied = format!(
+                r#"import errno, socket
+from pathlib import Path
+assert Path('/tmp/mesh-isolation-marker').read_text() == 'retained'
+try:
+ socket.create_connection(('{upstream}',8080),timeout=3)
+except OSError as error:
+ assert error.errno in (errno.EACCES,errno.EPERM),repr(error)
+else:
+ raise AssertionError('sibling inherited another sandbox policy')
+print('SIBLING_POLICY_ISOLATED')"#
+            );
+            let result = sibling.exec(["python3", "-c", &denied]).await?.success()?;
+            assert!(result.stdout.contains("SIBLING_POLICY_ISOLATED"));
+            let (pod, _) = pods(&cluster, sibling).await?;
+            assert_eq!(
+                &pod.metadata.uid, uid,
+                "restarting a sandbox replaced its sibling"
+            );
+        }
         std::fs::write(
             output.join(format!("probes-{generation}.json")),
             serde_json::to_vec_pretty(&observations).expect("serialize probes"),
@@ -292,10 +441,23 @@ print('DIRECT_INGRESS_DENIED')"#
                 .as_ref()
                 .and_then(|owners| owners.iter().find(|owner| owner.kind == "Sandbox"))
                 .expect("sandbox owner");
+            let stored = cluster.sandbox_object(sandbox.name()).await?;
+            let mut init = stored
+                .data
+                .pointer("/spec/podTemplate/spec/initContainers")
+                .and_then(Value::as_array)
+                .expect("stored native init containers")
+                .clone();
+            let seeder = init
+                .iter_mut()
+                .find(|container| container["name"] == "workspace-init")
+                .expect("stored workspace seeder");
+            // Older templates used group 0 for image compatibility before mesh opt-in.
+            seeder["securityContext"]["runAsGroup"] = json!(0);
             let patch = json!({"spec":{"podTemplate":{
                 "metadata":{"labels":{"sidecar.istio.io/inject":null,"example.test/retained":"true"},
                     "annotations":{"sidecar.istio.io/inject":null,"proxy.istio.io/config":null}},
-                "spec":{"hostAliases":null}
+                "spec":{"hostAliases":null,"initContainers":init}
             }}}).to_string();
             kubectl(&[
                 "patch",

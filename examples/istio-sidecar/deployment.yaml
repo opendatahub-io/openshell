@@ -3,6 +3,8 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: openshell
+  labels:
+    istio-injection: enabled
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -30,23 +32,8 @@ spec:
 apiVersion: security.istio.io/v1
 kind: PeerAuthentication
 metadata:
-  name: workload-strict
+  name: openshell-mesh-strict
   namespace: openshell
 spec:
-  selector:
-    matchLabels:
-      openshell.ai/boundary-role: workload
-  mtls:
-    mode: STRICT
----
-apiVersion: security.istio.io/v1
-kind: PeerAuthentication
-metadata:
-  name: supervisor-strict
-  namespace: openshell
-spec:
-  selector:
-    matchLabels:
-      openshell.ai/boundary-role: supervisor
   mtls:
     mode: STRICT

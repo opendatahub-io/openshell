@@ -1,4 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
+pkiInitJob:
+  podLabels:
+    sidecar.istio.io/inject: "false"
+  podAnnotations:
+    sidecar.istio.io/inject: "false"
+
+server:
+  disableTls: false
+
+# Preserve native gateway TLS on gateway, peer, and per-replica Services.
+service:
+  appProtocol: tcp
+
 gatewayConfig:
   openshell.drivers.kubernetes:
     image_pull_policy: if_not_present
@@ -27,10 +40,7 @@ gatewayConfig:
       - istio-podinfo
       - istiod-ca-cert
       - istio-ca-crl
-      pod_labels:
-        sidecar.istio.io/inject: 'true'
       pod_annotations:
-        sidecar.istio.io/inject: 'true'
         proxy.istio.io/config: '{"proxyMetadata":{"ISTIO_META_DNS_CAPTURE":"false"}}'
       host_aliases:
         istiod.istio-system.svc: REPLACE_WITH_ISTIOD_SERVICE_IP

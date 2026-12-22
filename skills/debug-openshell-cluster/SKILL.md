@@ -577,7 +577,8 @@ and `openshell.ai/gateway-id`; shared Pods use the chart's supervisor selectors.
 In managed/operator workspace namespaces, allow proxy ingress on the app port
 in those namespaces as well.
 
-For service meshes, consult the published Kubernetes service-mesh guide. Check
+For Istio, consult the published
+[Istio guide](https://docs.nvidia.com/openshell/latest/kubernetes/istio). Check
 that the control Service declares `tcp-boundary`; the runtime initiates TCP but
 remains the TLS server, so protocol sniffing can stall the peer's ClientHello.
 If an injected sidecar is rejected, start with the reported admission rule and
@@ -589,6 +590,13 @@ workload permission error on a local or remote destination port, check
 `trusted_sidecar.protected_ports`. Reservations apply to all destination
 addresses and change only with a new workload generation. Stop/start applies
 updated settings; broadening NetworkPolicy does not override the runtime guard.
+
+With an Istio-injected gateway, check native gateway TLS and the supervisor
+assignment stream independently of Pod readiness. Gateway and shared-supervisor
+Pods can be Ready while TLS connections fail and no supervisor host attaches.
+Keep native certificate verification enabled while diagnosing mesh transport.
+Set `service.appProtocol: tcp` for native gateway TLS through Istio and verify
+the peer Service and every per-replica Service use the same declaration.
 
 If a gateway, supervisor, or sandbox pod shows `ImagePullBackOff`, verify that
 the nodes can reach `quay.io/ai-openshell`, or the mirror set in

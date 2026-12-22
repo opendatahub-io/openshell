@@ -828,3 +828,22 @@ The example reserves management ports 15000/15020/15021/15090 through
 `trusted_sidecar.protected_ports` and requires a matching sandbox runtime.
 The suite checks mediated denials and independent listener positive controls;
 Kubernetes exec is used only for the latter, outside workload mediation.
+
+For shared-supervisor sidecar evaluation, use the `istio-shared-supervisor`
+Skaffold profile and [Istio sidecar example](../../../examples/istio-sidecar/README.md).
+The example namespace enables sidecar injection; common values exclude
+certificate hook Jobs. Set `service.appProtocol: tcp` so gateway,
+peer, and per-replica Services preserve native OpenShell TLS. Shared supervisors
+retain their existing host authentication and operator-managed Pod configuration.
+For node topology, change `supervisor_topology` to `node`; retain the existing
+Pod-bound identity and node binding.
+Ready Pods alone do not establish a working
+assignment stream or native TLS through the mesh. Set
+`OPENSHELL_TEST_ISTIO_SHARED=1` to run the sidecar suite against this fixture;
+supervisor replacement requires a separate, exclusive qualification run.
+
+The standalone [ambient interceptor/controller example](../../../examples/istio-ambient/README.md)
+includes a separate one-node ambient lab, deployment manifests, and a lifecycle
+smoke test. It supports dedicated supervisors; shared supervisors remain
+unqualified. Keep ambient and sidecar test clusters separate. The standard Helm
+chart does not install this example or its controller.

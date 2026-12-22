@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+# Native OpenShell TLS passes through the ingress. Its upstream hop to the
+# injected OpenShell gateway uses mesh mTLS as a separate transport layer.
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: openshell-api-test
+  namespace: openshell
+spec:
+  selector:
+    istio: istio-test-ingress
+  servers:
+    - port:
+        number: 443
+        name: tls-openshell
+        protocol: TLS
+      tls:
+        mode: PASSTHROUGH
+      hosts: ["*"]
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: openshell-api-test
+  namespace: openshell
+spec:
+  hosts: ["*"]
+  gateways: [openshell-api-test]
+  tls:
+    - match:
+        - port: 443
+          sniHosts: ["*"]
+      route:
+        - destination:
+            host: openshell.openshell.svc.cluster.local
+            port:
+              number: 8080

@@ -1671,6 +1671,7 @@ dependencies = [
  "kube-support",
  "openshell-testkit",
  "serde_json",
+ "shared-supervisor-support",
  "tokio",
 ]
 
