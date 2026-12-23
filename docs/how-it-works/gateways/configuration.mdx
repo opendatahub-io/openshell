@@ -1241,7 +1241,7 @@ endpoint = "https://collector.example:4317"
 
 The exporters are independent. When the gateway configures either exporter, its launch settings control the enablement and transport of both exporters. Set `bind_address` to serve `GET /metrics`, or set `port` to use the supervisor's runtime listener IP and fall back to loopback when there is no runtime listener address. The listener serves unauthenticated HTTP. Restrict access to your monitoring system. Supervisors binding the same IP in a shared network namespace need distinct ports. A bind address with port `0` lets the OS assign a port.
 
-The `otlp` table enables push export and takes its own `endpoint`, optional `protocol` (gRPC by default), `headers` or `headers_file`, and optional `ca_file`, `cert_file`, and `key_file`. The gateway reads collector files and sends their contents through the supervisor launch bundle. Install the settings on the gateway, then restart the gateway and relaunch existing dedicated supervisors to apply them. See [Supervisor Metrics](/observability/supervisor-metrics) for shared supervisor settings.
+The `otlp` table enables push export and takes its own `endpoint`, optional `protocol` (gRPC by default), `headers` or `headers_file`, and optional `ca_file`, `cert_file`, and `key_file`. The gateway reads collector files and sends their contents through the supervisor launch bundle. Install the settings on the gateway, then restart the gateway and relaunch existing dedicated supervisors to apply them. See [Metrics](/observability/metrics) for supervisor collection settings.
 
 ### OCSF Log Export
 
@@ -2019,7 +2019,7 @@ recreate a pool's template to restart the pool. Later gateways ignore the remove
 `enabled` and `revision` settings. If the gateway cannot read its runtime
 trust or namespace, it logs `warm provisioning paused` and stops preparing spares
 while recorded expiry and retirement work continues.
-[Gateway metrics](/observability/gateway-metrics#warm-pool-metrics) report
+[Warm pool metrics](/observability/metrics#warm-pool-metrics) report
 spare counts, paused pools, and warm and cold creates.
 
 Deleting a template drains its unclaimed capacity automatically, including after

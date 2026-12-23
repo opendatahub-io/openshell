@@ -341,7 +341,7 @@ Delivery is best-effort. A failed batch is retried with backoff for up to four a
 
 A collector can accept a batch while rejecting some of its records, an OTLP partial success. The exporter counts such a batch as exported and logs the number of rejected records as a warning. Gap records and `openshell_ocsf_otlp_dropped_total` cover only records the exporter dropped, so check the collector's own metrics for records it rejected.
 
-To monitor the exporter, refer to [OCSF Log Export Metrics](/observability/gateway-metrics#ocsf-log-export-metrics).
+To monitor the exporter, refer to [Gateway Metrics](/observability/metrics#gateway-metrics).
 
 ## Gateway Events
 

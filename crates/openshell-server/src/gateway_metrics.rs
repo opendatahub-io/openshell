@@ -3,8 +3,8 @@
 
 //! Gateway capacity and HA metrics.
 //!
-//! The metric names are an operator-facing contract, documented in
-//! docs/observability/gateway-metrics.mdx. Labels are bounded enums only: never a sandbox,
+//! The metric names are an operator-facing contract. See docs/observability/metrics.mdx
+//! for collection guidance. Labels are bounded enums only: never a sandbox,
 //! channel, endpoint, token, or replica id. The scrape target already identifies the replica.
 //!
 //! Metric handles bind to whichever recorder is current when a macro runs. `run_server`

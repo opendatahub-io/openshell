@@ -79,8 +79,8 @@ MIXIN=examples/composed.jsonnet OUT=build/composed mise run monitoring:generate
 
 | Signal | Required collection contract |
 | --- | --- |
-| Gateway metrics | Default job `openshell-gateway` with `cluster` and `instance` labels. Cluster discovery uses `openshell_server_readiness_database_healthy`. [Gateway metrics reference](../../docs/observability/gateway-metrics.mdx) |
-| Shared supervisor metrics | Default job `openshell-supervisor` with matching `cluster` values and a distinct `instance` for each shared supervisor process. The Supervisor target selector uses the registered-service gauge. [Supervisor metrics reference](../../docs/observability/supervisor-metrics.mdx) |
+| Gateway metrics | Default job `openshell-gateway` with `cluster` and `instance` labels. Cluster discovery uses `openshell_server_readiness_database_healthy`. [Gateway metrics](../../docs/observability/metrics.mdx#gateway-metrics) |
+| Supervisor metrics | Default job `openshell-supervisor` with matching `cluster` values and a distinct `instance` for each supervisor process. The Supervisor target selector uses the registered-service gauge. [Supervisor metrics](../../docs/observability/metrics.mdx#supervisor-metrics) |
 | Logs | Loki labels `k8s_cluster_name`, `k8s_namespace_name`, and `service_name`. Preserve `k8s_pod_name`, `log_iostream`, and `log_kind` as queryable metadata. Operational service names are `openshell-gateway`, `supervisor`, and `agent`. |
 | OCSF | Preserve the event JSON body and supply `log_kind="ocsf"`, `sandbox_name`, `sandbox_id`, `ocsf_class_uid`, and `ocsf_severity_id` as queryable metadata when available. Collect events from both the gateway and supervisors. |
 | Traces | Tempo spans with `resource.service.name="openshell-gateway"` and `resource.k8s.cluster.name`. Cluster values must match the metric cluster labels. Service and cluster attribute settings can be overridden. |

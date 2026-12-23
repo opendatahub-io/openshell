@@ -229,11 +229,9 @@ client requests remain routable through peer relay.
 
 ## Monitor Capacity
 
-Each gateway replica exposes Prometheus metrics on port `9090`
-(`service.metricsPort`). Scrape every gateway pod, not the Service, because
-these signals describe one replica. Refer to
-[Gateway Metrics](/observability/gateway-metrics) for the full catalog, scrape
-configuration, and access control.
+Capacity metrics describe one gateway replica. See
+[Scrape with Prometheus](/observability/metrics#scrape-with-prometheus) to
+collect metrics from each gateway pod.
 
 | Signal | Metrics | Use |
 |---|---|---|
@@ -466,14 +464,11 @@ keda:
 ```
 
 Prometheus must scrape each gateway with `namespace`, `openshell_release`, `job`,
-and `instance` labels. KEDA uses OpenShell's database-backed gateway discovery
-and supervisor pool membership; kube-state-metrics is not required. Set `openshell_release` to the Helm release name. Pool
-queries assume a single cluster unless you scope both data sources with
-`keda.prometheus.metricLabels`, for example `{cluster: production}`. Pool
-observations are replicated across gateways; the generated queries take their
-maximum rather than summing replicas. They use the enforced per-member limits
-and include prepared runtimes and charged reservations. Refer to
-[Gateway Metrics](/observability/gateway-metrics#multi-replica-capacity-metrics).
+and `instance` labels. Set `openshell_release` to the Helm release name. In
+multi-cluster Prometheus, scope gateway and pool queries with
+`keda.prometheus.metricLabels`, for example `{cluster: production}`. See
+[Capacity and Autoscaling](/observability/metrics#capacity-and-autoscaling) for
+the metric names and how to read them.
 For an authenticated Prometheus API, set
 `keda.prometheus.authenticationRef` to an existing KEDA TriggerAuthentication
 reference.
@@ -980,4 +975,4 @@ the new topology.
 - To configure user authentication and authorization, refer to
   [Access Control](/kubernetes/access-control).
 - To scrape and alert on gateway metrics, refer to
-  [Gateway Metrics](/observability/gateway-metrics).
+  [Metrics](/observability/metrics).
