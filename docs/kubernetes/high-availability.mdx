@@ -770,7 +770,12 @@ Tune the pool through the top-level `supervisor` values.
 Each supervisor authenticates with a gateway-minted supervisor token and a
 Pod-bound token for the chart's `<release>-supervisor` ServiceAccount. Allow
 only cluster administrators to create Pods that use that ServiceAccount or to
-`create` its `serviceaccounts/token` subresource.
+`create` its `serviceaccounts/token` subresource. When either token rotates,
+the supervisor presents the new tokens over its existing gateway connection,
+and the gateway verifies them again. The connection stays open while the tokens
+remain valid, and closes when verification fails or the supervisor Pod is gone.
+Until the gateway and supervisor both run a release with this behavior, the
+supervisor reconnects whenever a token expires.
 
 Supervisors from earlier releases send no Pod-bound token, so the gateway
 admits a supervisor without one until you set

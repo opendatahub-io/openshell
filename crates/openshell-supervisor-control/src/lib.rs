@@ -43,9 +43,10 @@ pub mod proto {
 
 pub use controller::{
     AppListenerEndpoint, AssignmentError, ConnectedMember, HOST_IDENTITY_TOKEN_HEADER, HostAccount,
-    HostIdentity, InstanceOwner, MemberReport, MemberView, ObservedInstance,
-    POOL_HEARTBEAT_INTERVAL, POOL_RECOVERY_TIMEOUT_RANGE, POOL_RECOVERY_TIMEOUT_SECS, PoolView,
-    SUPERVISOR_IDENTITY_TOKEN_AUDIENCE, SupervisorCredential, SupervisorHostController,
+    HostCredentialVerifier, HostIdentity, InstanceOwner, MemberReport, MemberView,
+    ObservedInstance, POOL_HEARTBEAT_INTERVAL, POOL_RECOVERY_TIMEOUT_RANGE,
+    POOL_RECOVERY_TIMEOUT_SECS, PoolView, SUPERVISOR_IDENTITY_TOKEN_AUDIENCE, SupervisorCredential,
+    SupervisorHostController, VerifiedHostIdentity,
 };
 pub use coordinator::{
     ActivationRequest, InstancePlacement, InstanceSupervision, LaunchError, PendingWarmClaim,

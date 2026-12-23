@@ -138,6 +138,7 @@ async fn gateway_requires_host_port_confirmation_without_a_compute_driver_extens
                         token_id: "test-token".into(),
                         expires_at: i64::MAX,
                         node: None,
+                        pod_uid: None,
                     },
                 }));
             Ok(request)

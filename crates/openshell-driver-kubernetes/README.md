@@ -499,7 +499,9 @@ fails closed.
 - **Isolation.** The supervisor token is a profile of its own, separate from
   every instance's credentials; the gateway refuses it on every other RPC and
   refuses every other identity on the assignment stream, and ends a stream
-  when the token or the Pod identity token that opened it expires. Sandboxes
+  when the token or the Pod identity token last verified on it expires. The
+  supervisor re-presents both on the stream after either rotates, and the
+  gateway re-verifies them, including the live Pod, before extending it. Sandboxes
   cannot reach the stream, and the routing preface only selects which
   generation-pinned TLS identity the supervisor demands.
 - **Workload identity.** The gateway owns SPIFFE Broker API identity acquisition and provider-token

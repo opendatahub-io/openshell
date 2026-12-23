@@ -57,6 +57,7 @@ message HostMessage {
     HostStatus status = 2;
     HostHeartbeat heartbeat = 3;
     RouteLookup route_lookup = 4;
+    HostCredentialRefresh credential_refresh = 5;
   }
 }
 
@@ -120,6 +121,20 @@ message HostAccepted {
   // The replica answers RouteLookup. A host sends no lookup on a stream
   // without it, since a replica that predates lookups ends the stream on one.
   bool route_lookups = 4;
+  // The replica accepts HostCredentialRefresh. Without it the stream ends
+  // when the credentials that opened it expire, and the host reconnects.
+  bool credential_refresh = 5;
+}
+
+// The host's current credentials, re-presented on its open stream after
+// either one rotates. The gateway verifies them as it verifies an attach and
+// moves the stream's expiry to theirs; credentials that fail verification or
+// prove another node end the stream.
+message HostCredentialRefresh {
+  // Gateway-minted supervisor token.
+  string supervisor_token = 1 [(openshell.options.v1.secret) = true];
+  // Pod-bound identity token; empty for a host that attached without one.
+  string identity_token = 2 [(openshell.options.v1.secret) = true];
 }
 
 // Another gateway replica should serve the host, which dials it at once. The

@@ -63,14 +63,14 @@ impl SupervisorTokenAuthenticator {
         self
     }
 
-    /// The node the supervisor's Pod runs on and when its identity token
-    /// expires, or `None` for a supervisor that sent no identity token where
-    /// none is required. Resolved only after the supervisor token verified,
-    /// so callers without it can't trigger a `TokenReview`.
+    /// The supervisor's Pod and when its identity token expires, or `None`
+    /// for a supervisor that sent no identity token where none is required.
+    /// Resolved only after the supervisor token verified, so callers without
+    /// it can't trigger a `TokenReview`.
     async fn resolve_identity(
         &self,
-        headers: &http::HeaderMap,
-    ) -> Result<Option<(String, Option<i64>)>, AuthRejection> {
+        token: Option<&str>,
+    ) -> Result<Option<ProvenPod>, AuthRejection> {
         let refuse = |reason, message: &str| {
             AuthRejection::new(
                 AuthMechanism::SupervisorToken,
@@ -78,10 +78,7 @@ impl SupervisorTokenAuthenticator {
                 tonic::Status::unauthenticated(message),
             )
         };
-        let token = headers
-            .get(HOST_IDENTITY_TOKEN_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .filter(|value| !value.is_empty());
+        let token = token.filter(|value| !value.is_empty());
         let Some(resolver) = &self.supervisor_identity else {
             if token.is_some() {
                 return Err(refuse(
@@ -125,9 +122,47 @@ impl SupervisorTokenAuthenticator {
                 "supervisor identity token names an unscheduled pod",
             )
         })?;
-        // The resolver verified this token, so its `exp` is the API server's.
-        Ok(Some((node, openshell_core::jwt::parse_exp_secs(token))))
+        Ok(Some(ProvenPod {
+            node,
+            uid: identity.pod_uid,
+            // The resolver verified this token, so its `exp` is the API server's.
+            expires_at: openshell_core::jwt::parse_exp_secs(token),
+        }))
     }
+
+    /// Verify a supervisor token and the identity token beside it, if any,
+    /// as presented on attach or re-presented on the open stream.
+    pub async fn verify(
+        &self,
+        token: &str,
+        identity_token: Option<&str>,
+    ) -> Result<HostIdentity, AuthRejection> {
+        let authenticated = self.authority.verify_supervisor_token(token)?;
+        let identity = self.resolve_identity(identity_token).await?;
+        // The stream ends when either token expires, so it never outlives
+        // the Pod that proved the node.
+        let expires_at = identity
+            .as_ref()
+            .and_then(|pod| pod.expires_at)
+            .map_or(authenticated.expires_at, |identity_expires_at| {
+                authenticated.expires_at.min(identity_expires_at)
+            });
+        let (node, pod_uid) = identity.map(|pod| (pod.node, pod.uid)).unzip();
+        Ok(HostIdentity {
+            subject: authenticated.subject,
+            token_id: authenticated.token_id.to_string(),
+            expires_at,
+            node,
+            pod_uid,
+        })
+    }
+}
+
+/// The Pod a supervisor's identity token proves.
+struct ProvenPod {
+    node: String,
+    uid: String,
+    expires_at: Option<i64>,
 }
 
 impl std::fmt::Debug for SupervisorTokenAuthenticator {
@@ -154,25 +189,12 @@ impl Authenticator for SupervisorTokenAuthenticator {
         if header.typ.as_deref() != Some(SUPERVISOR_JWT_TYPE) {
             return Ok(Authentication::NotApplicable);
         }
-        let authenticated = self.authority.verify_supervisor_token(token)?;
-        let identity = self.resolve_identity(headers).await?;
-        // The stream ends when either token expires, so it never outlives
-        // the Pod that proved the node.
-        let expires_at = identity
-            .as_ref()
-            .and_then(|(_, identity_expires_at)| *identity_expires_at)
-            .map_or(authenticated.expires_at, |identity_expires_at| {
-                authenticated.expires_at.min(identity_expires_at)
-            });
+        let identity_token = headers
+            .get(HOST_IDENTITY_TOKEN_HEADER)
+            .and_then(|value| value.to_str().ok());
+        let identity = self.verify(token, identity_token).await?;
         Ok(Authentication::Accepted(Principal::Supervisor(
-            SupervisorPrincipal {
-                identity: HostIdentity {
-                    subject: authenticated.subject,
-                    token_id: authenticated.token_id.to_string(),
-                    expires_at,
-                    node: identity.map(|(node, _)| node),
-                },
-            },
+            SupervisorPrincipal { identity },
         )))
     }
 }
@@ -383,6 +405,45 @@ mod tests {
         assert!(
             authenticator
                 .authenticate(&with_identity(forged.token.expose_secret()), ATTACH)
+                .await
+                .is_err()
+        );
+        assert_eq!(resolver.seen_tokens.lock().unwrap().len(), 1);
+    }
+
+    /// Credentials re-presented on an open stream pass the checks of an
+    /// attach: a valid pair proves the node, and a missing identity token or
+    /// a forged supervisor token is refused.
+    #[tokio::test]
+    async fn refreshed_credentials_are_verified_like_an_attach() {
+        let gateway = authority("test-gateway");
+        let minted = gateway
+            .mint_supervisor_token(Duration::from_mins(15))
+            .unwrap();
+        let resolver = resolving(Some("node-a"));
+        let authenticator = SupervisorTokenAuthenticator::new(gateway.clone())
+            .with_identity_resolver(resolver.clone(), true);
+
+        let identity = authenticator
+            .verify(minted.token.expose_secret(), Some("pod-token"))
+            .await
+            .unwrap();
+        assert_eq!(identity.node.as_deref(), Some("node-a"));
+        assert_eq!(identity.pod_uid.as_deref(), Some("uid"));
+        assert_eq!(identity.token_id, minted.token_id.to_string());
+        assert_eq!(*resolver.seen_tokens.lock().unwrap(), ["pod-token"]);
+
+        let missing = authenticator
+            .verify(minted.token.expose_secret(), Some(""))
+            .await
+            .expect_err("a refresh without the identity token must be refused");
+        assert_eq!(missing.reason, AuthFailureReason::MissingCredential);
+        let forged = authority("test-gateway")
+            .mint_supervisor_token(Duration::from_mins(15))
+            .unwrap();
+        assert!(
+            authenticator
+                .verify(forged.token.expose_secret(), Some("pod-token"))
                 .await
                 .is_err()
         );
