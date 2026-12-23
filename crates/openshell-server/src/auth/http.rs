@@ -99,8 +99,11 @@ pub fn router(state: Arc<ServerState>) -> Router {
             get(service_browser_login).post(service_browser_login),
         );
     }
+    let no_store = tower::util::MapResponseLayer::new(|response| {
+        ([(header::CACHE_CONTROL, "no-store")], response)
+    });
     router
-        .route("/auth/connect", get(auth_connect))
+        .route("/auth/connect", get(auth_connect).layer(no_store))
         .route("/auth/oidc-config", get(oidc_config_handler))
         .route("/.well-known/jwks.json", get(gateway_jwks_handler))
         .route(
@@ -659,9 +662,52 @@ fn render_waiting_page(callback_port: u16, callback_host: &str, code: &str) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::body::to_bytes;
+    use axum::body::{Body, to_bytes};
+    use axum::http::Request;
     use openshell_bootstrap::jwt::generate_jwt_key;
     use std::time::Duration;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn auth_connect_responses_disable_storage() {
+        let app = router(crate::grpc::test_support::test_server_state().await);
+        let valid = "/auth/connect?callback_port=12345&code=ABC-1234";
+        let cookie = Some("CF_Authorization=example-token");
+        for (uri, cookie, status, page) in [
+            (valid, cookie, StatusCode::OK, "example-token"),
+            (valid, None, StatusCode::OK, "Authenticating..."),
+            (
+                "/auth/connect?callback_port=12345&code=invalid",
+                cookie,
+                StatusCode::OK,
+                "Invalid confirmation code",
+            ),
+            (
+                "/auth/connect",
+                None,
+                StatusCode::BAD_REQUEST,
+                "callback_port",
+            ),
+        ] {
+            let mut request = Request::get(uri);
+            if let Some(cookie) = cookie {
+                request = request.header(header::COOKIE, cookie);
+            }
+            let response = app
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status);
+            let (parts, body) = response.into_parts();
+            if uri == valid {
+                assert!(parts.headers.contains_key(header::CONTENT_SECURITY_POLICY));
+            }
+            let body = to_bytes(body, 64 * 1024).await.unwrap();
+            assert!(std::str::from_utf8(&body).unwrap().contains(page));
+            assert_eq!(parts.headers[header::CACHE_CONTROL], "no-store");
+        }
+    }
 
     #[test]
     fn extract_cookie_finds_value() {

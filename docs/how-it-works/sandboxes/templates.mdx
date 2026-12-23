@@ -49,9 +49,9 @@ openshell sandbox template create agents \
   --max-burst 2
 ```
 
-Pooling requires an operator to set
-[`openshell.drivers.kubernetes.warm_pool.enabled`](/how-it-works/gateways/configuration)
-on the gateway. Both startup options must be present, with a
+Pooling requires a Kubernetes gateway with TLS and JWT signing; see
+[warm capacity](/how-it-works/gateways/configuration#experimental-warm-capacity).
+Both startup options must be present, with a
 positive burst count. This template requests two unassigned runtimes using its
 image, environment, resources, and driver settings. The gateway's per-template
 capacity limit may cap that count. `--ready-within` expresses a desired startup
@@ -115,6 +115,18 @@ openshell sandbox create --template gpu-kata --provider github -- claude
 ```
 
 The `--template` flag cannot be combined with inline workload flags such as `--from`, `--cpu`, `--memory`, `--gpu`, `--env`, or `--driver-config-json`. Put those values on the template instead. Create-time policy and provider attachments remain part of the sandbox request, so each sandbox can keep its own access boundary.
+
+## Make a Template Available to Agents
+
+An agent in a sandbox can create [child sandboxes](/how-it-works/sandboxes/child-sandboxes) from a template only when the template carries the label `openshell.ai/agent-usable=true` and has no driver configuration:
+
+```shell
+openshell sandbox template create codex-agent \
+  --image registry.example.com/codex:latest \
+  --label openshell.ai/agent-usable=true
+```
+
+The agent's [MCP tool](/how-it-works/sandboxes/mcp-tools) list names up to 50 of these templates, with their images, so you do not need to tell the agent which ones exist. It never shows their environment values. A child created from a template still uses its parent's policy, so the parent's policy must allow the programs and hosts the template's image needs.
 
 ## Manage Templates
 

@@ -466,7 +466,8 @@ mod tests {
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
         assert_eq!(
             error.message(),
-            "RuntimeClass 'kata': external resource not admitted by required labels"
+            "RuntimeClass 'kata': external resource not admitted by required labels; set \
+             openshell.ai/sandbox-attachable=true"
         );
     }
 

@@ -389,6 +389,12 @@ provisioning_repair_window_seconds = 300
 mutation_admission_limit_per_caller = 1000
 mutation_replay_window_seconds = 86400
 
+# Experimental. Allow child sandboxes under a parent sandbox and serve /mcp.
+experimental_enable_child_sandboxes = false
+# Experimental. Most children one parent may have at once; 0 allows none.
+# At most 1000.
+experimental_max_concurrent_children = 100
+
 # Reject invalid policy generations securely by default. Set
 # "retain_last_valid" only when availability takes priority.
 policy_validation_failure_mode = "fail_closed"
@@ -397,6 +403,12 @@ policy_validation_failure_mode = "fail_closed"
 # "push" sends configuration over the supervisor session to supervisors that
 # apply it; supervisors that do not support streamed configuration keep polling.
 config_delivery_mode = "poll"
+
+# Seconds gateway and shared supervisor membership must remain unchanged
+# before the autoscaling scale-in guard clears. Default 30; zero skips the
+# timed wait. Ownership and remaining-capacity checks still apply.
+# Restart all gateway replicas to apply the same value throughout the cluster.
+membership_settle_secs = 30
 
 # Subject Alternative Names baked into the gateway server certificate.
 # Wildcard DNS SANs (e.g. "*.dev.openshell.localhost") also enable sandbox
@@ -425,7 +437,8 @@ disable_tls = false
 guest_tls_ca            = "/etc/openshell/certs/ca.pem"
 
 # Optional gRPC rate limit. Both values must be positive to enable the limit.
-# Reflection queries use a separate counter with the same count and window.
+# Reflection queries use a separate counter with the same count and window,
+# and so do requests to /mcp when child sandboxes are on.
 # Set either value to 0, or omit both, to disable rate limiting.
 grpc_rate_limit_requests       = 120
 grpc_rate_limit_window_seconds = 60
@@ -903,6 +916,44 @@ password, node identity, or Azure CLI credentials. Check the gateway identity,
 federated subject, projected volume, and Entra connectivity when refresh fails;
 never print token files or token responses while diagnosing authentication.
 
+## Child Sandboxes
+
+`[openshell.gateway] experimental_enable_child_sandboxes` defaults to `false`.
+When it is `true`, a sandbox can be created as a child of another sandbox, and
+the gateway serves the MCP tools at `/mcp`.
+
+Turning it off blocks new children and the MCP tools. Agents in sandboxes and
+`openshell mcp serve` can no longer reach any tool, and sandboxes stop serving
+`openshell.local/mcp`. Children that already exist keep running, with these
+differences:
+
+- A plain `openshell sandbox list` still shows them, with the `PARENT` column.
+  The gateway refuses `openshell sandbox list --parent` while the setting is off.
+- You can still use and delete them from the CLI.
+- Their policy no longer follows their parent's. The gateway stops copying the
+  parent's policy changes, and a child's own policy cannot be changed.
+- A child still uses a provider only while its parent has it attached. The
+  gateway no longer removes a detached provider from the child's record, so
+  attaching it to the parent again gives it back to the child.
+- You can delete a parent while it still has children.
+
+Delete children before you turn the setting off.
+
+`experimental_max_concurrent_children` limits how many children one parent may have at
+once. Every existing child counts, whatever its state, until it is deleted.
+The default is 100, `0` allows none, and the gateway refuses to start with a
+value above 1000.
+
+```toml
+[openshell.gateway]
+experimental_enable_child_sandboxes = true
+experimental_max_concurrent_children = 100
+```
+
+The gateway reads both settings at startup. Refer to
+[Child Sandboxes](/how-it-works/sandboxes/child-sandboxes) for how children
+work and to [MCP Tools](/how-it-works/sandboxes/mcp-tools) for the tools.
+
 ## Database Pool
 
 `[openshell.gateway] database_max_connections` sets the connection ceiling for the gateway's database pool. One pool is shared by every database-backed RPC, so this value is also the gateway's ceiling on concurrent database work. When the pool is saturated, callers queue on connection acquisition and sqlx logs that the time to acquire a connection exceeded its slow threshold. The background readiness monitor draws from the same pool, so sustained saturation can push its database ping past the check timeout and flip `/readyz` to not-ready while the gateway is otherwise serving. On Postgres, a caller that gets no connection within 5 seconds fails instead of waiting for the database to answer, usually with a retryable `UNAVAILABLE` error whose reason is `DATABASE_UNAVAILABLE`.
@@ -1020,7 +1071,7 @@ capture_sandbox_labels = ["team", "run"]
 | Field | Default | Behavior |
 |---|---|---|
 | `capture_setting_values` | `false` | Record the value an `UpdateConfig` call sets for a registered setting. |
-| `capture_exec_command` | `false` | Record the first 32 arguments of each exec command. Arguments can contain secrets the caller passes, such as an `Authorization` header. |
+| `capture_exec_command` | `false` | Record the first 32 arguments of each exec command. Arguments can contain secrets the caller passes, such as an `Authorization` header. Also controls the `argv` field of [MCP tool call records](/observability/ocsf-events#mcp-tool-call-records). |
 | `capture_sandbox_labels` | `[]` | Record the sandbox labels with these keys as `tags` of the sandbox in gateway records and of `device.container` in supervisor records, so consumers can attribute records after the sandbox is deleted. Names at most 16 valid label keys. Running supervisors keep the keys they started with. Give every gateway replica the same keys. |
 
 Unknown fields are rejected. Restart the gateway after changing this configuration.
@@ -1175,6 +1226,22 @@ generated process identity. Supervisors and workloads do not export metrics
 through this setting.
 
 For Helm, set `gatewayConfig."openshell.gateway.otlp.metrics".enabled: true`.
+
+### Dedicated Supervisor Metrics
+
+Set `[openshell.supervisor.metrics]` in `gateway.toml` to configure the metrics exporters for dedicated supervisors at launch. Enable gateway launch signing and use matching gateway, driver, and supervisor builds that support this launch setting.
+
+```toml
+[openshell.supervisor.metrics]
+bind_address = "0.0.0.0:9191"
+
+[openshell.supervisor.metrics.otlp]
+endpoint = "https://collector.example:4317"
+```
+
+The exporters are independent. When the gateway configures either exporter, its launch settings control the enablement and transport of both exporters. Set `bind_address` to serve `GET /metrics`, or set `port` to use the supervisor's runtime listener IP and fall back to loopback when there is no runtime listener address. The listener serves unauthenticated HTTP. Restrict access to your monitoring system. Supervisors binding the same IP in a shared network namespace need distinct ports. A bind address with port `0` lets the OS assign a port.
+
+The `otlp` table enables push export and takes its own `endpoint`, optional `protocol` (gRPC by default), `headers` or `headers_file`, and optional `ca_file`, `cert_file`, and `key_file`. The gateway reads collector files and sends their contents through the supervisor launch bundle. Install the settings on the gateway, then restart the gateway and relaunch existing dedicated supervisors to apply them. See [Metrics](/observability/metrics) for supervisor collection settings.
 
 ### OCSF Log Export
 
@@ -1821,13 +1888,17 @@ workspace_default_storage_size = "10Gi"
 # allowed_pod_labels           = ["app", "team.example.org/*"]
 # Kubelet clamps projected tokens below 600 seconds. The driver caps values at 86400.
 sa_token_ttl_secs              = 3600
-# Optional SPIFFE Workload API socket mounted into sandbox pods for dynamic
+# Dedicated supervisors default to workload_api. For gateway acquisition,
+# set provider_spiffe_identity_source = "gateway", configure the gateway
+# SPIFFE broker and omit the supervisor socket below.
+# Optional SPIFFE Workload API socket mounted into dedicated supervisors for dynamic
 # provider token grants. Use an absolute path under a dedicated directory;
 # shared roots such as /run, /var, /tmp, and /etc are rejected.
 # Supervisor-to-gateway auth still uses gateway JWTs.
 provider_spiffe_workload_api_socket_path = "/spiffe-workload-api/spire-agent.sock"
 # Explicit sandbox UID/GID for the supervisor container securityContext and
-# PVC init container. When unset, the driver auto-detects from OpenShift SCC
+# workspace ownership. The workspace-init container uses the sandbox UID
+# with group 0 to read the image. When unset, the driver detects IDs from SCC
 # namespace annotations (openshift.io/sa.scc.uid-range) if present, falling
 # back to 1000 on non-OpenShift clusters. Any non-root Linux UID/GID is valid.
 # Helm sets these with server.sandboxUid and server.sandboxGid.
@@ -1865,6 +1936,7 @@ gateway_pod_selector = { "app.kubernetes.io/name" = "openshell", "app.kubernetes
 
 [openshell.drivers.kubernetes.sandbox_runtime]
 # TLS-protected boundary listener reached only by the paired control pod.
+# Dedicated supervisors reserve 5501 for readiness.
 boundary_port = 5500
 ```
 
@@ -1889,11 +1961,10 @@ enforcement.
 
 #### Experimental warm capacity
 
-Warm pooling is disabled by default. Set `warm_pool.enabled = true` on every
-gateway replica to use it for Kubernetes in `managed`, `shared` or `operator`
-workspace mode, with dedicated or shared supervisors. It requires gateway TLS and
-JWT signing. Dedicated warm supervisors reserve port 5501 for readiness. Choose a
-different `sandbox_runtime.boundary_port`. No capacity is created until a sandbox template sets both
+Warm pooling is available for Kubernetes in `managed`, `shared` or `operator`
+workspace mode, with dedicated or shared supervisors, when the gateway has TLS and
+JWT signing. No capacity is created until a
+workspace admin creates a sandbox template that sets both
 `desired_service_level.startup.ready_within` and a positive `max_burst`.
 See [Sandbox Templates](/how-it-works/sandboxes/templates) for the CLI configuration.
 A create from that template claims a ready spare with matching Pod configuration
@@ -1904,14 +1975,11 @@ request. Creates without a
 template do not consume template pools. `ready_within` is a requested service level,
 not a guaranteed startup deadline.
 
-The following driver settings enable pooling and control operator limits, not
-pool definitions. The example increments the default revision from 1 to 2 for
-first enablement; the size and timing values show their defaults:
+The following driver settings control operator limits, not pool definitions. The
+example shows the defaults:
 
 ```toml
 [openshell.drivers.kubernetes.warm_pool]
-enabled = true
-revision = 2
 max_size = 16
 max_age_secs = 3600
 preparation_timeout_secs = 300
@@ -1920,37 +1988,39 @@ refill_per_pass = 4
 
 The target count is the template's `max_burst`, capped by `max_size`. Pending and
 deleting spares count against this per-template maximum (1–256).
-Each replica reconciles every pool about every 5 seconds. `refill_per_pass`
+Only the gateway replica that holds the reconciler lease maintains pools, about
+every 5 seconds; every replica can claim spares. `refill_per_pass`
 (1–64) limits how many spares one pass creates, resumes or retires per
-template, and how many of those Kubernetes requests run at once. It paces work
-on each replica and does not need a `revision` increase.
+template, and how many of those Kubernetes requests run at once.
 Each gateway replica accepts up to 4096 pending dedicated supervisor registrations
 across templates and workspaces. Supervisors retry with backoff when that limit is
 reached.
 `max_age_secs` accepts 60–86400 seconds; `preparation_timeout_secs` accepts
-30–3600 seconds and must not exceed the maximum age. Increase `revision` when
-enabling or disabling pooling, changing these limits, or changing the effective runtime configuration, including runtime
-images and gateway verification keys. Gateway upgrades can change the default
-OpenShell runtime images, so include a revision increase in those deployments.
-Use a higher revision for rollbacks too; older replicas cannot overwrite a newer
-plan.
+30–3600 seconds and must not exceed the maximum age. New limits apply on the next
+pass without replacing compatible spares.
 
-A revision increase retains compatible spares and applies the new capacity and
-expiry limits. It replaces unclaimed spares only when their effective workload,
-supervisor, bootstrap, or trust configuration changes. Unused defaults and
+The gateway replaces unclaimed spares automatically when their effective workload,
+supervisor, bootstrap, or trust configuration changes, such as after a gateway
+upgrade that changes the default runtime images or a gateway verification key
+rotation. It retires the old spares and refills at the `refill_per_pass` rate;
+creates use cold creation until replacements are ready. Unused defaults and
 unrelated driver settings do not affect compatibility. For example, changing the
 default workload image does not invalidate a template with an explicit image.
-On OpenShift, increase the revision when a namespace annotation changes the
-UID or GID used by its warm workloads.
+On OpenShift, a namespace annotation that changes the UID or GID used by its warm
+workloads also replaces them.
 Image references are compared without querying registries. Changing the contents
 behind an unchanged tag does not trigger replacement.
 
-If effective configuration changes without a revision increase, the gateway logs
-`warm provisioning suspended`. That replica stops preparing and selecting
-incompatible spares, while recorded expiry and retirement work continues. Deploy
-a higher revision with consistent settings across replicas to resume provisioning.
-[Gateway metrics](/observability/gateway-metrics#warm-pool-metrics) report
-spare counts, suspended pools, and warm and cold creates.
+During a rolling upgrade, the reconciler lease can move between gateway versions,
+so spares may be replaced more than once. Gateways from v0.1.12 and v0.1.13
+ignore pools maintained by later gateways: they only finish retirements, and
+their creates use cold creation. After rolling back to those versions, delete and
+recreate a pool's template to restart the pool. Later gateways ignore the removed
+`enabled` and `revision` settings. If the gateway cannot read its runtime
+trust or namespace, it logs `warm provisioning paused` and stops preparing spares
+while recorded expiry and retirement work continues.
+[Warm pool metrics](/observability/metrics#warm-pool-metrics) report
+spare counts, paused pools, and warm and cold creates.
 
 Deleting a template drains its unclaimed capacity automatically, including after
 a gateway restart. Recreating the same template name creates a distinct pool.
@@ -1960,12 +2030,9 @@ before the gateway recorded physical namespaces, drain before moving.
 In operator mode, removing a workspace from the namespace allowlist cancels
 pending warm claims and drains its spares. Keep the gateway's access to the
 namespace until cleanup finishes.
-Set `warm_pool.enabled = false` with a higher `revision` on all gateway replicas to stop claims and drain
-all pools, even if runtime configuration no longer matches. Disabling is recorded
-in the pool journal so another replica cannot refill it. Set `enabled = true` with
-a higher `revision` to re-enable pooling. Claimed sandboxes continue through their
-normal lifecycle. Disabled gateways still check durable launch ownership so retries
-can recover a warm claim reserved by another replica.
+Claimed sandboxes continue through their normal lifecycle when their pool drains.
+Draining pools still check durable launch ownership so retries can recover a warm
+claim reserved by another replica.
 
 Warm pooling supports managed, operator and shared workspaces without additional
 workspace Secret-read permissions. The gateway persists preparation and claim
@@ -2012,13 +2079,97 @@ The gateway verifies supervisor JWT-SVIDs with JWT bundles fetched from the
 SPIFFE Workload API, so this validation path does not require gateway access to
 the SPIRE OIDC discovery endpoint or its TLS CA.
 
+### Trusted sidecar admission
+
+Omit `openshell.drivers.kubernetes.trusted_sidecar` to keep the default rejection
+of projected ServiceAccount tokens in workload Pods. Setting this table opts into
+one administrator-approved injected container. Sandbox requests cannot override
+it. The option supports dedicated supervisors and shared supervisors in gateway
+or node topology. User namespaces and the optional app listener must be disabled.
+Templates get no warm spares while it is set.
+
+The driver applies the configured metadata and hostname aliases to workload
+templates and supervisor Pods. Before releasing the workload scheduling
+gate, it validates the workload sidecar and token against the contract. The
+approved proxy must run in `spec.containers` or as a restartable init sidecar
+with `restartPolicy: Always`. Ordinary init containers may provide credential-free
+validation helpers, but cannot serve as the approved proxy.
+
+Workspace seeding uses the sandbox's non-root group when this contract is enabled;
+the image's initial `/sandbox` contents must be readable by that identity.
+
+| Field | Requirement |
+| --- | --- |
+| `name`, `image` | Exact injected container name and image reference; prefer an image digest |
+| `uid`, `gid` | Non-root numeric proxy identity, distinct from the workload |
+| `token_volume` | The only projected ServiceAccount token volume; private to the approved sidecar |
+| `token_audience`, `token_path`, `token_mount_path` | Exact projected audience, token filename, and absolute mount location |
+| `max_token_expiration_seconds` | Maximum requested projection lifetime, between 600 and 43200 seconds; admitted `expirationSeconds` must also be at least 600 seconds |
+| `protected_ports` | Optional list of at most 64 unique workload-denied destination ports; excludes 0 and DNS port 53; defaults to empty |
+| `allowed_volumes` | Exact volume names the sidecar may mount, including the token volume |
+| `shared_volumes` | Optional subset containing only public metadata or CA volumes; the token volume cannot be shared |
+| `pod_labels`, `pod_annotations` | Optional administrator-owned injection metadata; reserved OpenShell and Agent Sandbox identity keys cannot be replaced |
+| `host_aliases` | Optional map from DNS hostname to control-plane IPv4 address |
+
+The driver copies `protected_ports` into protected runtime bootstrap. The sandbox
+broker rejects workload connections to those ports before local connection
+handling or supervisor relaying, including loopback aliases, IPv4-mapped IPv6,
+and Pod addresses. The reservation applies to every destination: it also blocks
+otherwise allowed remote services on those port numbers. Workload policy cannot
+override it. The native control port remains protected independently, and the
+workload DNS relay remains available. Changes take effect for new workload
+generations; stop/start existing sandboxes to apply them. Use a matching sandbox
+runtime build: older runtimes reject nonempty port reservations rather than
+silently ignoring them.
+
+All allowed sidecar volumes are private unless included in `shared_volumes`.
+Private mounts in another container, extra token projections, shared process
+namespaces, and ephemeral containers fail workload admission. Injected containers
+also cannot mount driver-owned workload storage or reference the workload's
+bootstrap Secret, including through a second volume or an environment reference.
+Alternative volume names cannot alias a native PVC or reuse a protected CSI driver.
+This contract approves one credential-bearing proxy; it is not a container-image
+allowlist for all other injected helpers. Helpers remain subject to the identity,
+capability, and private-volume restrictions. Kubernetes
+projected volumes are inherently read-only. Credential-free validation helpers
+may share the approved proxy image and identity, while workload identity checks
+and private-mount restrictions remain in force. All injected containers,
+including validation helpers, must run without privilege escalation or added
+Linux capabilities and must drop all capabilities. The driver also validates
+the dedicated supervisor's native credential volumes and mounts after injection,
+before staging bootstrap credentials. The native supervisor's commands,
+environment, and lifecycle hooks remain driver-owned. Mesh HTTP/TCP health-probe
+rewriting is allowed; injected exec probes are rejected. Admission failures
+include the rejected rule and field (such as `proxy.image`, `token.audience`, or
+`supervisor.native_field: volumeMounts`) without reporting credential values.
+
+The contract does not install a mesh or grant network access. Operators own
+injection policy, control-plane connectivity, and version-specific settings.
+See [Istio](/kubernetes/istio) for the Istio CNI with sidecars example and
+compatibility limits.
+
 ### Sandbox identity through the SPIFFE Broker API
 
-For shared-supervisor Kubernetes sandboxes, the gateway can obtain sandbox
-JWT-SVIDs through SPIRE's experimental Broker API. This uses the gateway's own
-X.509-SVID over mTLS.
+On Kubernetes, set `provider_spiffe_identity_source` in
+`[openshell.drivers.kubernetes]` to choose who obtains provider access tokens.
+
+| Source | When used | Requirements |
+|---|---|---|
+| `workload_api` | Default for dedicated supervisors | The supervisor needs a Workload API socket and access to OAuth token endpoints. Explicit selection requires `provider_spiffe_workload_api_socket_path`. Omitting both settings leaves SPIFFE grants disabled. |
+| `gateway` | Default for shared supervisors (both `gateway` and `node`), optional for dedicated supervisors | Configure `[openshell.gateway.spiffe_broker]` and omit the supervisor socket. Shared supervisors only support this source. |
+
+In gateway mode, the gateway authenticates to SPIRE's experimental Broker API
+with its X.509-SVID over mTLS. It obtains sandbox JWT-SVIDs and performs all
+OAuth exchanges for `client_credentials` and `token_exchange`. Supervisors
+receive only final access tokens. Broker failures never trigger a local exchange.
+
+To opt in with dedicated supervisors, enable gateway TLS, use an HTTPS
+`grpc_endpoint` and add the following settings.
 
 ```toml
+[openshell.drivers.kubernetes]
+provider_spiffe_identity_source = "gateway"
+
 [openshell.gateway.spiffe_broker]
 spiffe_id_prefix = "spiffe://example.org/openshell"
 node_local_port = 8443
@@ -2047,7 +2198,23 @@ The gateway fetches fresh X.509 credentials and trust bundles for each token
 acquisition, so Workload API rotation does not require a gateway restart.
 The same `workload_api_socket_path` supplies the gateway's JWT-SVID for
 `token_exchange`; no separate socket environment variable is needed. Omit
-the driver's `provider_spiffe_workload_api_socket_path` for shared supervisors.
+the driver's `provider_spiffe_workload_api_socket_path` in gateway mode.
+
+The expected SPIFFE ID is
+`<spiffe_id_prefix>/gateway/<gateway_id>/sandbox/<sandbox_id>`. Use the gateway
+JWT configuration's `gateway_id` and the OpenShell sandbox ID, even while the
+sandbox is stopped. Stops, starts and supervisor replacements preserve the ID.
+Recreating a sandbox with the same name gives it a new ID. Stopped sandboxes
+and stale sessions cannot acquire tokens.
+
+To migrate dedicated supervisors, stage the broker and register the sandbox
+identities first. Configuring the broker alone preserves the dedicated default.
+Set the source to `gateway`, remove the supervisor socket setting (including
+Helm's legacy `server.providerTokenGrants.spiffe.enabled` switch), and roll out
+the gateway. Stop and start each sandbox to change its source. Keep the old
+SPIRE registrations and token endpoint access until those supervisors have
+retired. To roll back, restore the socket and `workload_api`, restart the
+sandboxes, then remove the broker when no running generation needs it.
 
 The operator must enable SPIRE's Broker endpoint, authorize the gateway SPIFFE
 ID for `KubernetesObjectReference` over TCP, and configure the Kubernetes
@@ -2111,7 +2278,7 @@ etw_audit = true
 
 `etw_audit` defaults to `false`. Enabling it requires an administrator account
 or membership in Windows Performance Log Users. See
-[Windows MXC Gateways](/observability/ocsf-events#windows-mxc-gateways) for durable audit output.
+[Windows MXC Gateways](/observability/ocsf-events#windows-mxc-gateways) for where that recipe is maintained.
 
 Follow the [Windows configuration guide](https://github.com/ai-openshell/openshell/blob/windows/docs/how-it-works/gateways/configuration.mdx#mxc)
 for host prerequisites, TLS setup, sandbox creation, and runtime limitations.
@@ -2519,7 +2686,8 @@ gateway's staging directory and rootfs tar sources fail with a
 ### Extension Driver
 
 Extension drivers run outside the gateway and expose the
-`compute_driver.proto` gRPC service on a Unix socket. Use a non-reserved driver
+`compute_driver.proto` gRPC service on a Unix socket, or on Windows a local named
+pipe. Use a non-reserved driver
 name; built-in names such as `vm`, `docker`, `podman`, and `kubernetes` cannot
 be selected through unmanaged socket endpoints. The selected driver name is the
 key used for driver-owned sandbox config such as `template.driver_config.<name>`.
@@ -2535,6 +2703,17 @@ compute_driver = "kyma"
 
 [openshell.drivers.kyma]
 socket_path = "/run/openshell/kyma-compute-driver.sock"
+```
+
+On Windows, set `socket_path` to a local pipe written as `\\.\pipe\NAME`, in a TOML
+literal (single-quoted) string so the backslashes are not read as escapes. The
+gateway connects only to a pipe owned by the account it runs as, so run the driver
+as that same account. The full requirements are in
+[Extensibility: drivers](/extensibility/drivers).
+
+```toml
+[openshell.drivers.kyma]
+socket_path = '\\.\pipe\kyma-compute-driver'
 ```
 
 ## Preflight package configuration {#gateway-config-preflight}

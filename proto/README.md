@@ -21,6 +21,8 @@ changing existing APIs; generated SDK naming follows from these definitions.
   `driver_name`, `runtime_class_name`, `rule_name`, and `middleware_name`.
 - Public callers reference entities by canonical name. Keep immutable IDs at
   authentication, persistence, compute-driver, and other internal boundaries.
+  The one exception is the experimental `SandboxParent.id`, returned next to
+  the parent's name, because a name can be reused after a delete.
 
 For example:
 
@@ -59,7 +61,9 @@ identifies the service being exposed.
 - Requests whose primary resource is a workspace use `name`, not
   `workspace_scope`.
 - Document every request that permits an omitted selector. Current exceptions
-  are platform provider-profile scope and authenticated sandbox bootstrap.
+  are platform provider-profile scope, authenticated sandbox bootstrap, and
+  the experimental requests a sandbox makes for its own children through the
+  gateway's `/mcp` endpoint, which act in the sandbox's own workspace.
 
 ## Field and message design
 

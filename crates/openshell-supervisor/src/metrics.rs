@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Process metrics for shared supervisors.
+//! Process metrics for supervisors.
 
 use std::net::SocketAddr;
 
@@ -148,12 +148,12 @@ pub struct Exporters {
     otlp: Option<SdkMeterProvider>,
 }
 
-/// Direct OTLP export configuration for a shared supervisor.
+/// Direct OTLP export configuration for a supervisor.
 pub struct OtlpMetricsConfig<'a> {
     pub endpoint: &'a str,
     pub transport: CollectorTransport,
     pub gateway_name: Option<&'a str>,
-    pub instance_id: &'a str,
+    pub instance_id: String,
 }
 
 impl Exporters {
@@ -272,7 +272,7 @@ fn meter_provider(
     let mut attributes = openshell_otel::gateway_resource_attributes(config.gateway_name, None);
     attributes.push(KeyValue::new(
         "service.instance.id",
-        config.instance_id.to_owned(),
+        config.instance_id.clone(),
     ));
     OtlpTarget::new(&OtlpExportConfig {
         endpoint: config.endpoint,
@@ -355,7 +355,7 @@ mod tests {
                             tls: tls.clone().into(),
                         },
                         gateway_name: None,
-                        instance_id: "test-member",
+                        instance_id: "test-member".to_owned(),
                     })
                     .unwrap();
                     provider
@@ -405,7 +405,7 @@ mod tests {
                             ..CollectorTransport::default()
                         },
                         gateway_name: Some("metrics-test-gateway"),
-                        instance_id: "metrics-test-member",
+                        instance_id: "metrics-test-member".to_owned(),
                     });
                     let exporters = Exporters::start_with_listener(listener, config.as_ref()).unwrap();
 

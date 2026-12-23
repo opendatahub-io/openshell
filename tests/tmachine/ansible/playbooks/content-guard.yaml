@@ -1,6 +1,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+# Variables, for supervisors that reach the node by another address
+# (k3s-content-guard.yaml):
+#
+# - content_guard_bind_address: where the guard listens; 127.0.0.1 by default.
+# - content_guard_endpoint: where supervisors dial it.
 ---
 - name: Run the example content-guard middleware
   hosts: all
@@ -8,10 +13,23 @@
   vars:
     content_guard_name: content-guard-example
     content_guard_port: 50881
+    content_guard_bind_address: 127.0.0.1
+    content_guard_endpoint: "http://127.0.0.1:{{ content_guard_port }}"
   pre_tasks:
     - name: Wait for SSH
       ansible.builtin.wait_for_connection:
   tasks:
+    # A fact, so a later play can register the guard elsewhere
+    # (k3s-content-guard.yaml).
+    - name: Describe the content guard registration
+      ansible.builtin.set_fact:
+        content_guard_registration:
+          name: "{{ content_guard_name }}"
+          grpc_endpoint: "{{ content_guard_endpoint }}"
+          allow_insecure_transport: true
+          max_payload_bytes: 262144
+          timeout: 2s
+
     - name: Install the content guard binary
       become: true
       ansible.builtin.copy:
@@ -29,7 +47,7 @@
           Description=OpenShell test content-guard middleware
           [Service]
           DynamicUser=yes
-          ExecStart=/usr/local/bin/supervisor-middleware-content-guard --bind 127.0.0.1:{{ content_guard_port }}
+          ExecStart=/usr/local/bin/supervisor-middleware-content-guard --bind {{ content_guard_bind_address }}:{{ content_guard_port }}
           [Install]
           WantedBy=multi-user.target
 
@@ -46,17 +64,6 @@
         host: 127.0.0.1
         port: "{{ content_guard_port }}"
         timeout: 30
-
-    - name: Publish middleware registration for the gateway installer
-      ansible.builtin.include_role:
-        name: gateway_overrides
-      vars:
-        gateway_overrides_name: content-guard
-        gateway_overrides_content: |
-          [openshell.supervisor]
-          middleware = [
-            { name = "{{ content_guard_name }}", grpc_endpoint = "http://127.0.0.1:{{ content_guard_port }}", allow_insecure_transport = true, max_payload_bytes = 262144, timeout = "2s" },
-          ]
 
     - name: Publish the content guard registration for the suite
       ansible.builtin.include_tasks: test-env.yaml

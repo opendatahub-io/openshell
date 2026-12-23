@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: Apache-2.0
+# Native OpenShell client TLS inside the mesh, so the probe traverses the
+# gateway sidecar rather than relying only on a host kubectl port-forward.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: istio-api-client
+  namespace: openshell
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: client
+      image: python:3.12-alpine
+      command: [python3, -c, "import time; time.sleep(3600)"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      volumeMounts:
+        - name: client-tls
+          mountPath: /mtls
+          readOnly: true
+  volumes:
+    - name: client-tls
+      secret:
+        secretName: openshell-client-tls
+        defaultMode: 0440

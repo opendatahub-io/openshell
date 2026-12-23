@@ -864,6 +864,9 @@ fn refresh_strategy_label(strategy: i32) -> &'static str {
         openshell_core::proto::ProviderCredentialRefreshStrategy::Oauth2ClientCredentials => {
             "oauth2_client_credentials"
         }
+        openshell_core::proto::ProviderCredentialRefreshStrategy::Oauth2JwtBearer => {
+            "oauth2_jwt_bearer"
+        }
         openshell_core::proto::ProviderCredentialRefreshStrategy::GoogleServiceAccountJwt => {
             "google_service_account_jwt"
         }

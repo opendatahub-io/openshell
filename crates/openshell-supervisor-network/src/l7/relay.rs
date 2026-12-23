@@ -1939,6 +1939,21 @@ where
             return Ok(());
         }
 
+        if config.protocol == L7Protocol::Rest
+            && reject_ambiguous_rest_query(
+                &req.raw_header,
+                &request_info,
+                &engine,
+                ctx,
+                client,
+                &correlation,
+                observer.as_ref(),
+            )
+            .await
+            .map_err(&capture_error)?
+        {
+            return Ok(());
+        }
         let hard_deny_reason = l7_request_hard_deny_reason(config.protocol, &request_info);
         let force_deny = hard_deny_reason.is_some();
         let decision = if let Some(reason) = hard_deny_reason {
@@ -2825,6 +2840,21 @@ where
         }
 
         // Evaluate L7 policy via Rego (using redacted target)
+        if config.protocol == L7Protocol::Rest
+            && reject_ambiguous_rest_query(
+                &req.raw_header,
+                &request_info,
+                engine,
+                ctx,
+                client,
+                &correlation,
+                None,
+            )
+            .await
+            .map_err(&capture_error)?
+        {
+            return Ok(());
+        }
         let decision = correlation
             .run_stage_sync(
                 RequestStage::PolicyEvaluate,
@@ -4177,6 +4207,81 @@ pub(crate) fn l7_request_hard_deny_reason(
                     .or_else(|| jsonrpc_response_frame_hard_deny_reason(protocol, info))
             })
         })
+}
+
+/// Check the validated wire target before forwarding a query-sensitive REST request.
+pub(crate) fn rest_query_rejection(
+    raw_header: &[u8],
+    request: &L7RequestInfo,
+    engine: &TunnelPolicyEngine,
+    ctx: &L7EvalContext,
+    correlation: &RequestCorrelation,
+) -> Result<Option<&'static str>> {
+    // A percent-encoded semicolon is data in a key or value.
+    let raw_query = raw_header
+        .split(|byte| *byte == b' ')
+        .nth(1)
+        .and_then(|target| target.splitn(2, |byte| *byte == b'?').nth(1));
+    if !raw_query.is_some_and(|query| query.contains(&b';')) {
+        return Ok(None);
+    }
+    let applies = correlation.run_stage_sync(
+        RequestStage::PolicyEvaluate,
+        HttpOutcome::PlatformError,
+        "policy_evaluation_failed",
+        || engine.rest_query_rules_apply(&ctx.policy_context(), request),
+    )?;
+    Ok(applies.then_some(
+        "Separate REST query parameters with '&' and encode a literal semicolon as '%3B'",
+    ))
+}
+
+async fn reject_ambiguous_rest_query<C: AsyncWrite + Unpin>(
+    raw_header: &[u8],
+    request: &L7RequestInfo,
+    engine: &TunnelPolicyEngine,
+    ctx: &L7EvalContext,
+    client: &mut C,
+    correlation: &RequestCorrelation,
+    observer: Option<&EndpointObserver>,
+) -> Result<bool> {
+    let Some(detail) = rest_query_rejection(raw_header, request, engine, ctx, correlation)? else {
+        return Ok(false);
+    };
+    let decision = L7Decision::deny(detail, Vec::new());
+    correlation.reject_inspection(403, HttpOutcome::Denied, None);
+    emit_l7_request_log(
+        ctx,
+        &request.action,
+        &request.target,
+        "deny",
+        crate::l7::request_rule(&decision, "l7")
+            .with_policy_generation(engine.captured_generation()),
+        &decision,
+        None,
+    );
+    send_invalid_rest_query(ctx, client, correlation, observer, detail).await?;
+    Ok(true)
+}
+
+pub(crate) async fn send_invalid_rest_query<C: AsyncWrite + Unpin>(
+    ctx: &L7EvalContext,
+    client: &mut C,
+    correlation: &RequestCorrelation,
+    observer: Option<&EndpointObserver>,
+    detail: &str,
+) -> Result<()> {
+    if let Some(observer) = observer {
+        observer.observe(EndpointResult::PolicyDenied);
+    }
+    crate::l7::rest::send_json_response_with_request_id(
+        &ctx.policy_name,
+        serde_json::json!({"error": "invalid_rest_query", "detail": detail}),
+        client,
+        "403 Forbidden",
+        correlation.request_id(),
+    )
+    .await
 }
 
 /// Check if a miette error represents a benign connection close.
@@ -14509,6 +14614,103 @@ network_policies:
 
     const NO_CONTENT_RESPONSE: &str =
         "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+    #[tokio::test]
+    async fn stale_rest_query_check_does_not_report_invalid_input() {
+        let data = "network_policies: {}\n";
+        let engine = OpaEngine::from_strings(TEST_POLICY, data).unwrap();
+        let tunnel = engine
+            .clone_engine_for_tunnel(engine.current_generation())
+            .unwrap();
+        engine.reload(TEST_POLICY, data).unwrap();
+        let ctx = L7EvalContext::default();
+        let raw = b"GET /items?label=pen;blue HTTP/1.1\r\nHost: example.test\r\n\r\n";
+        let request = L7RequestInfo {
+            action: "GET".into(),
+            target: "/items".into(),
+            query_params: crate::l7::rest::parse_query_params("label=pen;blue").unwrap(),
+            graphql: None,
+            jsonrpc: None,
+        };
+        let correlation = RequestCorrelation::new_http("GET", raw, &ctx);
+        let mut response = Vec::new();
+        let result = reject_ambiguous_rest_query(
+            raw,
+            &request,
+            &tunnel,
+            &ctx,
+            &mut response,
+            &correlation,
+            None,
+        )
+        .await;
+        assert!(response.is_empty(), "reload must not send a query denial");
+        assert!(
+            result
+                .unwrap_err()
+                .is::<crate::policy_types::StalePolicyGeneration>()
+        );
+    }
+
+    #[tokio::test]
+    async fn rest_query_separators_follow_the_request_rule() {
+        let policy = r#"
+network_policies:
+  mcp_api:
+    endpoints:
+      - host: mcp.example.test
+        port: 8000
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: { method: GET, path: /items, query: { label: { any: [paper, "pen;blue"] } } }
+          - allow: { method: GET, path: /notes }
+          - allow: { method: POST, path: /items }
+    binaries: [{ path: /usr/bin/python3 }]
+"#;
+        for (route_selected, enforcement) in [
+            (false, "enforce"),
+            (true, "enforce"),
+            (false, "audit"),
+            (true, "audit"),
+        ] {
+            let policy = policy.replace(
+                "enforcement: enforce",
+                &format!("enforcement: {enforcement}"),
+            );
+            for (method, target, allowed) in [
+                ("GET", "/items?label=paper&sort=date", true),
+                ("GET", "/items?label=pen%3Bblue", true),
+                ("GET", "/notes?label=pen;blue", true),
+                ("POST", "/items?label=pen;blue", true),
+                ("GET", "/items?label=pen;blue", false),
+            ] {
+                let (response, forwarded) = run_http_method_relay_case(
+                    mcp_relay_context_from_data(&policy),
+                    route_selected,
+                    method,
+                    target,
+                    "",
+                    "",
+                    NO_CONTENT_RESPONSE,
+                )
+                .await;
+                if allowed {
+                    assert!(response.starts_with("HTTP/1.1 204"), "{target}: {response}");
+                    assert!(
+                        forwarded.starts_with(format!("{method} {target} HTTP/1.1\r\n").as_bytes())
+                    );
+                } else {
+                    assert!(response.starts_with("HTTP/1.1 403"), "{target}: {response}");
+                    let (_, body) = response.split_once("\r\n\r\n").unwrap();
+                    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+                    assert_eq!(body["error"], "invalid_rest_query");
+                    assert!(body.get("rule_missing").is_none());
+                    assert!(forwarded.is_empty(), "{target} reached upstream");
+                }
+            }
+        }
+    }
 
     async fn run_mcp_relay_case(
         context: (L7EndpointConfig, TunnelPolicyEngine, L7EvalContext),

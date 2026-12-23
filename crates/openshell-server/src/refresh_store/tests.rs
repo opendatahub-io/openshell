@@ -66,6 +66,8 @@ fn full_state() -> StoredProviderCredentialRefreshState {
         last_refresh_at_ms: 1_700_000_010_123,
         status: "reauthorization_required".into(),
         last_error: "refresh authorization rejected".into(),
+        audience: String::new(),
+        scope_placement: 0,
         token_url: "https://example.invalid/token".into(),
         scopes: vec!["scope-b".into(), "scope-a".into()],
         refresh_before: Some(prost_types::Duration {
@@ -167,6 +169,8 @@ async fn reads_prior_refresh_rows_without_granting_mint_proof() {
         .unwrap();
     assert_eq!(grant.authorization_epoch, previous.authorization_epoch);
     assert_eq!(grant.strategy, previous.strategy);
+    assert!(grant.audience.is_empty());
+    assert_eq!(grant.scope_placement, 0);
     assert_eq!(grant.refresh_before, previous.refresh_before);
     assert_eq!(
         grant.secret_material_handles,

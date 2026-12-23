@@ -252,6 +252,22 @@ impl RegoTunnelEvaluator {
         middleware_configs_from_rego(&configs, &input.host)?.select(&input.host)
     }
 
+    pub(crate) fn rest_query_rules_apply(
+        &self,
+        ctx: &openshell_policy_runtime_interface::L7PolicyContext,
+        request: &crate::l7::L7RequestInfo,
+    ) -> Result<bool> {
+        let input = regorus_input(
+            openshell_policy_runtime_interface::l7::l7_request_policy_input(ctx, request),
+        )?;
+        let mut engine = self.lock()?;
+        engine.set_input(input);
+        let applies = engine
+            .eval_rule("data.openshell.sandbox.rest_query_rules_apply".into())
+            .map_err(|error| miette::miette!("{error}"))?;
+        Ok(applies != regorus::Value::from(false))
+    }
+
     /// Evaluates one L7 request and the policies that decided it.
     ///
     /// # Errors
@@ -287,6 +303,33 @@ impl RegoTunnelEvaluator {
         };
         let policies = eval_policy_names(&mut engine, "request_denying_policies");
         Ok(crate::l7::L7Decision::deny(reason, policies))
+    }
+
+    pub(crate) fn websocket_upgrade_only_policies(
+        &self,
+        ctx: &openshell_policy_runtime_interface::L7PolicyContext,
+        upgrade: &crate::l7::L7RequestInfo,
+    ) -> Result<Vec<String>> {
+        let input = regorus_input(
+            openshell_policy_runtime_interface::l7::l7_request_policy_input(ctx, upgrade),
+        )?;
+        let mut engine = self.lock()?;
+        engine.set_input(input);
+        // A custom rules file may omit this preset-specific rule.
+        let result = engine
+            .eval_query(
+                "data.openshell.sandbox.websocket_upgrade_only_policies".into(),
+                false,
+            )
+            .map_err(|e| miette::miette!("{e}"))?;
+        result
+            .result
+            .first()
+            .and_then(|row| row.expressions.first())
+            .map_or_else(
+                || Ok(Vec::new()),
+                |result| from_rego(&result.value, "WebSocket upgrade policies"),
+            )
     }
 
     /// Returns the token-grant owners whose own endpoint admits one request.

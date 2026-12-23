@@ -9,9 +9,9 @@
 //! host's `/proc`, so they need Linux. Attach behavior every driver must
 //! provide is in the conformance `attach` suite.
 //!
-//! CI runs them on Docker only. Through a Kubernetes port-forward, the
-//! reconnect can attach read-only while the old SSH session still owns input
-//! (#4445).
+//! CI runs them on k3s, where the test host reaches the gateway at its
+//! Service address. Through a Kubernetes port-forward instead, the reconnect
+//! can attach read-only while the old SSH session still owns input (#4445).
 
 use std::time::Duration;
 

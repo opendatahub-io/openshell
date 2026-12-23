@@ -3,12 +3,12 @@
 //! A GitHub App installation token reaches `gh` and Git in a sandbox.
 //!
 //! The test fakes GitHub on the test host: an installation-token endpoint the
-//! gateway calls on `127.0.0.1`, and an HTTPS REST API and smart-HTTP Git
-//! remote that the sandbox reaches through `host.openshell.internal`. The
-//! HTTPS server's certificate comes from the environment's additional CA,
-//! which the supervisor trusts for sandbox egress, so the environment must
-//! publish one (`OPENSHELL_TEST_ADDITIONAL_CA_CERT`) and the gateway must run
-//! on the machine that runs the tests. The test host needs `git`, whose
+//! gateway calls ([`provider_refresh::GatewayServer`]), and an HTTPS REST API
+//! and smart-HTTP Git remote that the sandbox reaches through
+//! `host.openshell.internal`. The HTTPS server's certificate comes from the
+//! environment's additional CA, which the supervisor trusts for sandbox
+//! egress, so the environment must publish one
+//! (`OPENSHELL_TEST_ADDITIONAL_CA_CERT`). The test host needs `git`, whose
 //! `http-backend` serves the repository.
 //!
 //! Ported from `e2e/rust/tests/provider_github_app.rs`.
@@ -20,7 +20,7 @@ use std::process::{Command, Stdio};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use host_server_support::{HttpRecorder, Request, Response, TEST_HOST, TestCa};
-use provider_refresh::{Case, Tokens, check_rotations_and_revocation};
+use provider_refresh::{Case, GatewayServer, Tokens, check_rotations_and_revocation};
 use serde_json::json;
 use tempfile::TempDir;
 use testkit::sdk::raw::proto;
@@ -86,8 +86,8 @@ async fn github_app_tokens_reach_gh_and_git_across_rotations_and_reconfigure_rev
         strategy: proto::ProviderCredentialRefreshStrategy::GithubAppInstallation,
         cli_strategy: "github-app-installation",
         token_url: format!(
-            "http://127.0.0.1:{}/app/installations/{{installation_id}}/access_tokens",
-            issuer.port
+            "{}/app/installations/{{installation_id}}/access_tokens",
+            issuer.gateway_origin
         ),
         material: &[
             ("client_id", "e2e-client"),
@@ -101,16 +101,17 @@ async fn github_app_tokens_reach_gh_and_git_across_rotations_and_reconfigure_rev
         binaries: BINARIES,
         probe: probe(github.port),
     };
-    check_rotations_and_revocation(cx, &case, &tokens, &[&issuer, &github]).await
+    check_rotations_and_revocation(cx, &case, &tokens, &[&issuer.server, &github]).await
 }
 
-/// GitHub's installation-token endpoint, over plain HTTP. `POST
-/// /app/installations/123/access_tokens` with an App JWT and the configured
-/// repository and permission scope mints an installation token.
-async fn issuer(tokens: &Tokens) -> Result<HttpRecorder> {
+/// GitHub's installation-token endpoint, where the gateway can call it
+/// ([`GatewayServer`]). `POST /app/installations/123/access_tokens` with an
+/// App JWT and the configured repository and permission scope mints an
+/// installation token.
+async fn issuer(tokens: &Tokens) -> Result<GatewayServer> {
     let tokens = tokens.clone();
     let path = format!("/app/installations/{INSTALLATION_ID}/access_tokens");
-    HttpRecorder::serve(move |request: &Request| {
+    GatewayServer::serve(move |request: &Request| {
         if (request.method(), request.path()) != ("POST", path.as_str()) {
             return Response::new(404);
         }

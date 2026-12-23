@@ -4019,12 +4019,25 @@ fn detect_payload_mode(headers: &str) -> Result<SigV4PayloadMode> {
     )
 }
 
-/// Parse Content-Length or Transfer-Encoding from HTTP headers.
+/// Parse Content-Length or Transfer-Encoding from HTTP request headers.
 ///
 /// Per RFC 7230 Section 3.3.3, rejects requests containing both
 /// `Content-Length` and `Transfer-Encoding` headers to prevent request
 /// smuggling via CL/TE ambiguity.
 pub(crate) fn parse_body_length(headers: &str) -> Result<BodyLength> {
+    parse_body_length_with(headers, |value| {
+        let value = value.trim_matches([' ', '\t']);
+        if !value.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        value.parse().ok()
+    })
+}
+
+fn parse_body_length_with(
+    headers: &str,
+    parse_content_length: impl Fn(&str) -> Option<u64>,
+) -> Result<BodyLength> {
     let mut transfer_codings = Vec::new();
     let mut cl_value: Option<u64> = None;
 
@@ -4042,10 +4055,8 @@ pub(crate) fn parse_body_length(headers: &str) -> Result<BodyLength> {
             }
         }
         if name.eq_ignore_ascii_case("content-length") {
-            let len: u64 = value
-                .trim()
-                .parse()
-                .map_err(|_| miette!("Request contains invalid Content-Length value"))?;
+            let len = parse_content_length(value)
+                .ok_or_else(|| miette!("Request contains invalid Content-Length value"))?;
             if let Some(prev) = cl_value
                 && prev != len
             {
@@ -5812,10 +5823,17 @@ mod tests {
 
     #[test]
     fn parse_content_length() {
-        let headers = "POST /api HTTP/1.1\r\nHost: example.com\r\nContent-Length: 42\r\n\r\n";
-        match parse_body_length(headers).unwrap() {
-            BodyLength::ContentLength(42) => {}
-            other => panic!("Expected ContentLength(42), got {other:?}"),
+        for (value, expected) in [
+            ("0", 0),
+            ("\t0042 \t", 42),
+            ("18446744073709551615", u64::MAX),
+        ] {
+            let headers =
+                format!("POST /api HTTP/1.1\r\nHost: x\r\nContent-Length: {value}\r\n\r\n");
+            assert!(matches!(
+                parse_body_length(&headers).unwrap(),
+                BodyLength::ContentLength(len) if len == expected
+            ));
         }
     }
 
@@ -6238,25 +6256,29 @@ mod tests {
         }
     }
 
-    /// SEC: Reject non-numeric Content-Length values.
     #[test]
-    fn reject_non_numeric_content_length() {
-        let headers = "POST /api HTTP/1.1\r\nHost: x\r\nContent-Length: abc\r\n\r\n";
-        assert!(
-            parse_body_length(headers).is_err(),
-            "Must reject non-numeric Content-Length"
-        );
+    fn reject_invalid_request_content_length() {
+        for value in [
+            "+5",
+            "-5",
+            "abc",
+            "",
+            "1 2",
+            "\u{a0}5",
+            "\u{0665}",
+            "18446744073709551616",
+        ] {
+            let headers =
+                format!("POST /api HTTP/1.1\r\nHost: x\r\nContent-Length: {value}\r\n\r\n");
+            assert!(parse_body_length(&headers).is_err(), "accepted {value:?}");
+        }
     }
 
-    /// SEC: Reject when second Content-Length is non-numeric (bypass test).
     #[test]
     fn reject_valid_then_invalid_content_length() {
         let headers =
-            "POST /api HTTP/1.1\r\nHost: x\r\nContent-Length: 42\r\nContent-Length: abc\r\n\r\n";
-        assert!(
-            parse_body_length(headers).is_err(),
-            "Must reject when any Content-Length is non-numeric"
-        );
+            "POST /api HTTP/1.1\r\nHost: x\r\nContent-Length: 42\r\nContent-Length: +42\r\n\r\n";
+        assert!(parse_body_length(headers).is_err());
     }
 
     /// SEC: Unsupported transfer codings must not be silently treated as no body.
@@ -10188,6 +10210,24 @@ mod tests {
         client_read.read_to_end(&mut received).await.unwrap();
         let received_str = String::from_utf8_lossy(&received);
         assert!(received_str.contains("hello"));
+    }
+
+    #[tokio::test]
+    async fn relay_response_accepts_content_length_with_leading_plus() {
+        let response = b"HTTP/1.1 200 OK\r\nContent-Length: +5\r\n\r\nhello";
+        let mut delivered = Vec::new();
+        let outcome = relay_response(
+            "GET",
+            &mut response.as_slice(),
+            &mut delivered,
+            RelayResponseOptions::default(),
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert!(matches!(outcome, RelayOutcome::Reusable));
+        assert_eq!(delivered, response);
     }
 
     #[tokio::test]

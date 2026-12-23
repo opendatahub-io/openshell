@@ -4518,6 +4518,7 @@ name = "openshell-cli"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "base64 0.22.1",
  "bytes",
  "clap",
@@ -4778,30 +4779,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "openshell-driver-mxc"
-version = "0.0.0"
-dependencies = [
- "base64 0.22.1",
- "futures",
- "noyalib",
- "openshell-core",
- "openshell-crypto",
- "openshell-ocsf",
- "openshell-policy",
- "openshell-supervisor-network",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-stream",
- "tonic",
- "tracing",
- "uuid",
- "windows",
-]
-
-[[package]]
 name = "openshell-driver-sdk"
 version = "0.0.0"
 dependencies = [
@@ -4879,7 +4856,6 @@ dependencies = [
  "openshell-crypto",
  "openshell-driver-kubernetes",
  "openshell-driver-launch",
- "openshell-driver-mxc",
  "openshell-driver-sdk",
  "openshell-otel",
  "openshell-otel-test-support",
@@ -5276,6 +5252,8 @@ dependencies = [
  "async-stream",
  "async-trait",
  "futures",
+ "http 1.4.0",
+ "http-body-util",
  "hyper",
  "hyper-util",
  "miette",
@@ -5323,6 +5301,7 @@ dependencies = [
  "hyper-util",
  "ipnet",
  "jiff 1.0.2",
+ "jsonschema",
  "jsonwebtoken",
  "k8s-openapi",
  "kube",
@@ -5564,6 +5543,9 @@ dependencies = [
  "hex",
  "hickory-proto",
  "http 1.4.0",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "ipnet",
  "libc",
  "metrics",
@@ -5611,6 +5593,7 @@ dependencies = [
  "tokio-stream",
  "tokio-tungstenite 0.26.2",
  "tonic",
+ "tower",
  "tower-mcp-types",
  "tracing",
  "tracing-opentelemetry",

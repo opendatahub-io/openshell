@@ -2210,6 +2210,39 @@ fn with_query(query: &[(&str, &[&str])]) -> L7RequestInfo {
 }
 
 #[test]
+fn rest_query_rules_include_deciding_policies_and_token_grants() {
+    let reads_query = |source: &str, endpoint| {
+        let mut policy = provider_policy(source, vec![endpoint]);
+        policy
+            .provider_credential_rules
+            .get_mut("_provider_work")
+            .expect("provider rule")
+            .binaries
+            .push(openshell_core::proto::NetworkBinary {
+                path: "/usr/bin/curl".to_string(),
+            });
+        let engine = CedarOnlyEngine::from_proto(&policy).expect("policy loads");
+        engine
+            .l7_handle(engine.current_generation())
+            .reads_http_query()
+            .expect("tunnel reads pinned policy")
+    };
+    let mut endpoint = owned_endpoint("owner", "/a/**", "GET");
+    assert!(!reads_query(POLICY, endpoint.clone()));
+    assert!(reads_query(QUERY_POLICY, endpoint.clone()));
+
+    let rule = endpoint.rules[0].allow.as_mut().expect("allow rule");
+    rule.query.insert(
+        "tag".to_string(),
+        openshell_core::proto::L7QueryMatcher {
+            glob: "sample".to_string(),
+            ..Default::default()
+        },
+    );
+    assert!(reads_query(POLICY, endpoint));
+}
+
+#[test]
 fn query_params_reach_cedar_decoded() {
     let engine = CedarOnlyEngine::from_policy_str(QUERY_POLICY).expect("policy parses");
     let tunnel = engine.l7_handle(engine.current_generation());

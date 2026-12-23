@@ -24,25 +24,25 @@ imported:
 openshell profile import --url https://raw.githubusercontent.com/ai-openshell/openshell/main/providers/aws.yaml --global
 ```
 
-Create a provider with AWS credentials:
+Export `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in your shell, then create the provider.
 
 ```shell
 openshell provider create \
   --name aws-prod \
   --type aws \
-  --credential AWS_ACCESS_KEY_ID=AKIA... \
-  --credential AWS_SECRET_ACCESS_KEY=wJalr...
+  --credential AWS_ACCESS_KEY_ID \
+  --credential AWS_SECRET_ACCESS_KEY
 ```
 
-For STS temporary credentials, include the session token:
+For STS temporary credentials, also export `AWS_SESSION_TOKEN` and include its name.
 
 ```shell
 openshell provider create \
   --name aws-sts \
   --type aws \
-  --credential AWS_ACCESS_KEY_ID=ASIA... \
-  --credential AWS_SECRET_ACCESS_KEY=secret... \
-  --credential AWS_SESSION_TOKEN=FwoGZX...
+  --credential AWS_ACCESS_KEY_ID \
+  --credential AWS_SECRET_ACCESS_KEY \
+  --credential AWS_SESSION_TOKEN
 ```
 
 ### Gateway-Managed STS Credentials

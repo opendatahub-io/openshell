@@ -85,6 +85,15 @@ pub trait PreparedPolicy: Send {
 
 pub trait RequestPolicy: Send + Sync {
     fn query_middleware_chain(&self, input: &NetworkInput) -> Result<Vec<ChainEntry>>;
+    /// Whether the request or its credential admission can depend on query parameters.
+    /// Backends that cannot rule this out require an unambiguous REST query.
+    fn rest_query_rules_apply(
+        &self,
+        _ctx: &L7PolicyContext,
+        _request: &L7RequestInfo,
+    ) -> Result<bool> {
+        Ok(true)
+    }
     fn evaluate_request(
         &self,
         ctx: &L7PolicyContext,
@@ -95,6 +104,15 @@ pub trait RequestPolicy: Send + Sync {
         ctx: &L7PolicyContext,
         request: &L7RequestInfo,
     ) -> Result<HashSet<String>>;
+    /// Policies granting this upgrade only through the WebSocket read-only
+    /// preset. Backends without access presets impose no such restriction.
+    fn websocket_upgrade_only_policies(
+        &self,
+        _ctx: &L7PolicyContext,
+        _upgrade: &L7RequestInfo,
+    ) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
 }
 
 /// Runtime behavior of one policy language. Backends own their reload and snapshot semantics.
@@ -309,6 +327,14 @@ impl TunnelPolicyEngine {
     pub fn query_middleware_chain(&self, input: &NetworkInput) -> Result<Vec<ChainEntry>> {
         self.evaluator.query_middleware_chain(input)
     }
+    pub fn rest_query_rules_apply(
+        &self,
+        ctx: &L7PolicyContext,
+        request: &L7RequestInfo,
+    ) -> Result<bool> {
+        self.generation_guard.ensure_current()?;
+        self.evaluator.rest_query_rules_apply(ctx, request)
+    }
     pub fn evaluate_request(
         &self,
         ctx: &L7PolicyContext,
@@ -324,5 +350,13 @@ impl TunnelPolicyEngine {
     ) -> Result<HashSet<String>> {
         self.generation_guard.ensure_current()?;
         self.evaluator.admitted_token_grant_owners(ctx, request)
+    }
+    pub fn websocket_upgrade_only_policies(
+        &self,
+        ctx: &L7PolicyContext,
+        upgrade: &L7RequestInfo,
+    ) -> Result<Vec<String>> {
+        self.generation_guard.ensure_current()?;
+        self.evaluator.websocket_upgrade_only_policies(ctx, upgrade)
     }
 }

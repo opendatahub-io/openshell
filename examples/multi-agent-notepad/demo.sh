@@ -149,10 +149,10 @@ create_providers() {
         --credential CODEX_AUTH_REFRESH_TOKEN \
         --credential CODEX_AUTH_ACCOUNT_ID >/dev/null
 
-    "$OPENSHELL_BIN" provider create \
+    GITHUB_TOKEN="$DEMO_GITHUB_TOKEN" "$OPENSHELL_BIN" provider create \
         --name "$DEMO_GITHUB_PROVIDER_NAME" \
         --type github \
-        --credential "GITHUB_TOKEN=$DEMO_GITHUB_TOKEN" >/dev/null
+        --credential GITHUB_TOKEN >/dev/null
 }
 
 run_sandbox() {

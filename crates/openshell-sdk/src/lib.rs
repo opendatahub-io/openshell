@@ -14,7 +14,7 @@
 //!
 //! Owns the gRPC transport stack — channel construction, TLS material
 //! handling, request interceptors, OIDC token refresh, and the Cloudflare
-//! Access tunnel proxy. Consumed by `openshell-cli`, `openshell-tui`, and
+//! Access tunnel. Consumed by `openshell-cli`, `openshell-tui`, and
 //! the napi-rs wrapper that ships as `@openshell/sdk`.
 //!
 //! # Quick start
@@ -45,7 +45,7 @@ pub mod transport;
 pub mod types;
 
 pub use auth::EdgeAuthInterceptor;
-pub use client::{OpenShellClient, WorkspaceScopedClient};
+pub use client::{McpReply, OpenShellClient, WorkspaceScopedClient};
 pub use config::{AuthConfig, ClientConfig, ClientIdentity};
 pub use error::SdkError;
 pub use pagination::{Page, Pager};

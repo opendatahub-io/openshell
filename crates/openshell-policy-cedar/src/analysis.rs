@@ -701,6 +701,10 @@ impl Default for QueryKeys {
 }
 
 impl QueryKeys {
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(self, Self::Named(keys) if keys.is_empty())
+    }
+
     /// Returns whether a policy can read `key`.
     pub fn includes(&self, key: &str) -> bool {
         match self {

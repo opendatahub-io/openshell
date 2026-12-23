@@ -24,22 +24,43 @@ pub struct Setup {
 }
 
 impl Setup {
-    /// Wait until the shared supervisor pool, two members or more, is
+    /// Whether this fixture uses one supervisor Pod per sandbox.
+    pub fn dedicated() -> bool {
+        std::env::var("OPENSHELL_TEST_SPIRE_DEDICATED").is_ok_and(|v| v == "true")
+    }
+
+    /// Wait until the shared supervisor pool, when present, is
     /// attached, then start the token service and target and install the
     /// provider.
     pub async fn start(cx: &Context) -> Result<Self> {
+        Self::with_grant(cx, true).await
+    }
+
+    pub async fn client_credentials(cx: &Context) -> Result<Self> {
+        Self::with_grant(cx, false).await
+    }
+
+    async fn with_grant(cx: &Context, exchange: bool) -> Result<Self> {
         let cluster = Cluster::from_env().await?;
         let spire = Spire::from_env()?;
-        let members = supervisor_pods(&cluster).await?;
-        wait_until_attached(&cluster, &members).await?;
+        if !Self::dedicated() {
+            let members = supervisor_pods(&cluster).await?;
+            wait_until_attached(&cluster, &members).await?;
+        }
         let stored_token = format!("stored-{}", cx.run_id());
-        let tokens = TokenService::start(stored_token.clone()).await?;
+        let tokens = TokenService::start(exchange.then(|| stored_token.clone())).await?;
         let target = Target::start().await?;
         let token_endpoint = expose_token_service(cx, &cluster, tokens.port()).await?;
         let provider = cx.name("spiffe");
-        let profile = profile(&provider, &token_endpoint, target.port());
-        cx.install_provider(&provider, &profile, &[(SUBJECT_TOKEN, &stored_token)])
-            .await?;
+        let profile = profile(&provider, &token_endpoint, target.port(), exchange);
+        if exchange {
+            cx.install_provider(&provider, &profile, &[(SUBJECT_TOKEN, &stored_token)])
+                .await?;
+        } else {
+            cx.install_provider(&provider, &profile, &[])
+                .runtime_credentials()
+                .await?;
+        }
         let gateway_id = gateway_id(&cluster).await?;
         Ok(Self {
             cluster,
@@ -66,7 +87,7 @@ impl Setup {
     }
 
     /// A sandbox from [`Setup::sandbox`] whose registered identity the
-    /// target sees. Before the registration, the shared supervisor has no
+    /// target sees. Before the registration, the supervisor has no
     /// identity to act as, and never falls back to its own.
     pub async fn registered_sandbox(&self, cx: &Context, suffix: &str) -> Result<Sandbox> {
         let sandbox = self.sandbox(cx, suffix).await?;

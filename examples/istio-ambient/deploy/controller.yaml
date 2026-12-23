@@ -1,0 +1,221 @@
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: istio-ambient
+  namespace: openshell
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: istio-ambient
+  namespace: openshell
+rules:
+  - apiGroups: ['']
+    resources: [pods]
+    verbs: [get, list]
+  - apiGroups: [agents.x-k8s.io]
+    resources: [sandboxes]
+    verbs: [get, list]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list, create, patch, delete]
+  - apiGroups: [security.istio.io]
+    resources: [authorizationpolicies, peerauthentications]
+    verbs: [get, list, create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: istio-ambient
+  namespace: openshell
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: istio-ambient
+subjects:
+  - kind: ServiceAccount
+    name: istio-ambient
+    namespace: openshell
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: openshell-istio-ambient-namespace
+rules:
+  - apiGroups: ['']
+    resources: [namespaces]
+    resourceNames: [openshell]
+    verbs: [get]
+  - apiGroups: [admissionregistration.k8s.io]
+    resources: [validatingadmissionpolicies, validatingadmissionpolicybindings]
+    resourceNames: [openshell-istio-ambient-resources]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: openshell-istio-ambient-namespace
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: openshell-istio-ambient-namespace
+subjects:
+  - kind: ServiceAccount
+    name: istio-ambient
+    namespace: openshell
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: openshell-istio-ambient-ztunnel
+  namespace: istio-system
+rules:
+  - apiGroups: ['']
+    resources: [pods]
+    verbs: [get, list]
+  - apiGroups: ['']
+    resources: [pods/portforward]
+    verbs: [get, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: openshell-istio-ambient-ztunnel
+  namespace: istio-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: openshell-istio-ambient-ztunnel
+subjects:
+  - kind: ServiceAccount
+    name: istio-ambient
+    namespace: openshell
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: istio-ambient
+  namespace: openshell
+spec:
+  selector:
+    app: istio-ambient
+  ports:
+    - name: tls-grpc
+      port: 18081
+      targetPort: 18081
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: istio-ambient
+  namespace: openshell
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: istio-ambient
+  template:
+    metadata:
+      labels:
+        app: istio-ambient
+    spec:
+      serviceAccountName: istio-ambient
+      terminationGracePeriodSeconds: 10
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: controller
+          image: openshell/istio-ambient:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - --gateway-public-key=/etc/gateway-public/public.pem
+            - --tls-cert=/etc/ambient-tls/tls.crt
+            - --tls-key=/etc/ambient-tls/tls.key
+          ports:
+            - containerPort: 18081
+          readinessProbe:
+            tcpSocket:
+              port: 18081
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: gateway-public
+              mountPath: /etc/gateway-public
+              readOnly: true
+            - name: ambient-tls
+              mountPath: /etc/ambient-tls
+              readOnly: true
+      volumes:
+        - name: gateway-public
+          secret:
+            secretName: openshell-jwt-keys
+            items:
+              - key: public.pem
+                path: public.pem
+        - name: ambient-tls
+          secret:
+            secretName: istio-ambient-tls
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: istio-ambient-ingress
+  namespace: openshell
+spec:
+  podSelector:
+    matchLabels:
+      app: istio-ambient
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: openshell
+              app.kubernetes.io/instance: openshell
+      ports:
+        - {protocol: TCP, port: 15008}
+---
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: istio-ambient-service
+  namespace: openshell
+spec:
+  selector:
+    matchLabels:
+      app: istio-ambient
+  mtls: {mode: STRICT}
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: istio-ambient-service
+  namespace: openshell
+spec:
+  selector:
+    matchLabels:
+      app: istio-ambient
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals: [cluster.local/ns/openshell/sa/openshell]
+      to:
+        - operation:
+            ports: ['18081']

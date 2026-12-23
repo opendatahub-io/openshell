@@ -637,9 +637,9 @@ async fn workspace_admin_cannot_manage_another_workspace_providers(cx: &mut Cont
     let provider = kc.name("xprov");
     ws_b.track_provider(&provider);
 
-    let credential = format!("OPENAI_API_KEY={CREDENTIAL_VALUE}");
     let denied = ws_admin
         .cli_in(ws_b.name())
+        .with_env("OPENAI_API_KEY", CREDENTIAL_VALUE)
         .run([
             "provider",
             "create",
@@ -648,7 +648,7 @@ async fn workspace_admin_cannot_manage_another_workspace_providers(cx: &mut Cont
             "--type",
             "openai",
             "--credential",
-            &credential,
+            "OPENAI_API_KEY",
         ])
         .await?
         .failure()?;
@@ -750,7 +750,7 @@ async fn setup(cx: &mut Context) -> Result<KeycloakContext<'_>> {
     testkit::ensure!(
         me.identity_provider == "mtls" && me.roles.iter().any(|role| role == "operator"),
         "testkit's client certificate signs in as {:?} ({}, roles {:?}), not as an operator; \
-         the <base>-oidc environment makes it an operator's (roles/oidc_gateway)",
+         the <base>-oidc environment makes it an operator's (tests/tmachine/features/oidc/default.nix)",
         me.subject,
         me.identity_provider,
         me.roles

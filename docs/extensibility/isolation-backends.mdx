@@ -34,6 +34,22 @@ The supervisor's concrete RPC client, `OpenShellRuntimeBackend`, lives in
 The admission sequence is Attach, Confirm, then StartAgent. No workload code
 runs before StartAgent.
 
+### Opening a boundary from an out-of-tree backend
+
+A backend that serves the Sandbox Protocol under its own name can reuse the
+open-boundary check in `openshell-sandbox-backend` by calling
+`validate_open_for_backend` from its `OpenBoundary` handler.
+
+- Authenticate the bearer first, using `SandboxProtocolAuthenticator`, and pass
+  the resulting principal to the check.
+- Pass the backend name from the server's own configuration. Do not pass
+  `request.backend_name`: the request comes from the caller, so the name check
+  would always succeed.
+- The check expects `driver_descriptor` to hold an OpenShell
+  `SandboxRuntimeDescriptor`. A registered driver can send its own descriptor
+  format, which the check rejects as invalid. A backend that accepts such a
+  descriptor must parse and verify it before it opens the boundary.
+
 External compute drivers advertise `openshell.compute.isolation-backend` to
 accept an operator-selected `IsolationBackendRegistration`, including its Unix,
 TCP, or vsock endpoint. The driver provisions the resource and delivers the

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use openshell_sdk::{ClientConfig, ClientIdentity, transport::build_channel};
+use openshell_sdk::{AuthConfig, ClientConfig, ClientIdentity, transport::build_channel};
 use rcgen::{BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa};
 
 #[tokio::test]
@@ -17,6 +17,63 @@ async fn refused_ports_remain_connect_errors_for_both_schemes() {
         assert_eq!(error.code(), "connect", "{error}");
         assert!(!error.to_string().contains("TLS credentials"));
     }
+}
+
+#[tokio::test]
+async fn malformed_edge_credentials_are_auth_errors() {
+    let mut config = ClientConfig::new("https://127.0.0.1:0");
+    config.auth = Some(AuthConfig::EdgeJwt("fixture\n".into()));
+    let error = openshell_sdk::OpenShellClient::connect(config)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code(), "auth");
+}
+
+#[tokio::test]
+async fn edge_channel_reports_a_failed_websocket_connection_during_connect() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = ClientConfig::new(format!("https://{}", listener.local_addr().unwrap()));
+    config.auth = Some(AuthConfig::EdgeJwt("fixture".into()));
+    let edge = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        drop(stream);
+    });
+    let error = build_channel(&config).await.unwrap_err();
+    assert_eq!(error.code(), "connect");
+    assert!(!error.is_definitive_transport_error(), "{error}");
+    assert!(
+        error.to_string().contains("WebSocket connect failed"),
+        "{error}"
+    );
+    edge.await.unwrap();
+}
+
+#[tokio::test]
+async fn untrusted_edge_certificate_is_a_definitive_tls_error() {
+    let identity =
+        openshell_crypto::pki::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    let server = openshell_crypto::tls::server_builder()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![identity.cert.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(identity.key_pair.serialize_der().unwrap())
+                .into(),
+        )
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = ClientConfig::new(format!("https://{}", listener.local_addr().unwrap()));
+    config.auth = Some(AuthConfig::EdgeJwt("fixture".into()));
+    let edge = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        assert!(acceptor.accept(stream).await.is_err());
+    });
+    let error = build_channel(&config).await.unwrap_err();
+    assert_eq!(error.code(), "tls", "{error}");
+    assert!(error.is_definitive_transport_error(), "{error}");
+    assert!(error.to_string().contains("UnknownIssuer"), "{error}");
+    edge.await.unwrap();
 }
 
 #[tokio::test]

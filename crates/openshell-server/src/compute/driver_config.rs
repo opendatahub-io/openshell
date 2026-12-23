@@ -278,7 +278,7 @@ mod tests {
 
     #[test]
     fn common_admission_defaults_and_replacement_apply_to_every_driver() {
-        for name in ["kubernetes", "docker", "podman", "vm", "mxc", "external"] {
+        for name in ["kubernetes", "docker", "podman", "vm", "external"] {
             let defaults = admission_config_from_context(test_context(None), name).unwrap();
             assert!(!defaults.allow_driver_config);
             assert!(defaults.resource_admission.enabled);

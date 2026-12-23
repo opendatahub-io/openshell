@@ -48,6 +48,15 @@ impl CedarL7TunnelEngine {
         Self::decide(&guard, ctx, request, StagedAudit::Log)
     }
 
+    pub(crate) fn reads_http_query(&self) -> Result<bool> {
+        let guard = self.read_pinned()?;
+        Ok(guard.cedar.reads_http_query()
+            || guard
+                .token_grants
+                .as_ref()
+                .is_some_and(openshell_policy_cedar::TokenGrantRules::reads_http_query))
+    }
+
     /// Returns the token-grant owners admitted for one request.
     ///
     /// Admits owner O when Cedar allows the request and a provider endpoint

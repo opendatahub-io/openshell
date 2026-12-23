@@ -112,18 +112,13 @@ KUBECONFIG="$DEMO_KUBECONFIG" kubectl -n openshell get secret openshell-client-t
   -o jsonpath='{.data.tls\.key}' | base64 -d > "${XDG_CONFIG_HOME:-$HOME/.config}/openshell/gateways/${OPENSHELL_GATEWAY}/mtls/tls.key"
 ```
 
-Port-forward the token exchange issuer in another terminal and fetch a demo
-subject token:
+Port-forward the token exchange issuer in another terminal.
 
 ```bash
 KUBECONFIG="$DEMO_KUBECONFIG" kubectl port-forward -n default svc/token-exchange-issuer 18080:80
-SUBJECT_TOKEN="$(
-  curl -fsS http://127.0.0.1:18080/demo-subject-token |
-    python3 -c 'import json, sys; print(json.load(sys.stdin)["access_token"])'
-)"
 ```
 
-Then run:
+In your original shell, fetch the demo token and register the provider.
 
 ```bash
 export GATEWAY=https://127.0.0.1:8097
@@ -131,10 +126,17 @@ export GATEWAY=https://127.0.0.1:8097
 openshell --gateway "$OPENSHELL_GATEWAY" --gateway-endpoint "$GATEWAY" profile import \
   -f "$OPENSHELL_REPO/examples/spiffe-token-exchange-demo/provider-profile.yaml"
 
-openshell --gateway "$OPENSHELL_GATEWAY" --gateway-endpoint "$GATEWAY" provider create \
-  --name spiffe-token-exchange-demo \
-  --type spiffe-token-exchange-demo \
-  --credential "subject_token=${SUBJECT_TOKEN}"
+(
+  subject_token="$(
+    curl -fsS http://127.0.0.1:18080/demo-subject-token |
+      python3 -c 'import json, sys; print(json.load(sys.stdin)["access_token"])'
+  )" || exit 1
+  export subject_token
+  openshell --gateway "$OPENSHELL_GATEWAY" --gateway-endpoint "$GATEWAY" provider create \
+    --name spiffe-token-exchange-demo \
+    --type spiffe-token-exchange-demo \
+    --credential subject_token
+)
 
 openshell --gateway "$OPENSHELL_GATEWAY" --gateway-endpoint "$GATEWAY" sandbox create \
   --name spiffe-token-exchange-demo \

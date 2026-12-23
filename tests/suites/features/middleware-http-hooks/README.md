@@ -1,7 +1,8 @@
 # Registered middleware HTTP hooks
 
-The environment starts and registers the content guard.
-Build the inputs, then [stage a gateway with Docker support](../../../tmachine/README.md#docker-and-podman-environments):
+CI runs the suite on k3s with the `k3s-middleware-http-hooks` installer, which
+starts the content-guard example on the node and registers it for supervisors.
+Build the inputs:
 
 ```shell
 nix run .#build-artifacts
@@ -11,7 +12,7 @@ Run the suite:
 
 ```shell
 nix run .#openshell-test-runner -- run \
-  --environment ubuntu-docker-rootful-middleware-http-hooks --installer binaries \
+  --environment ubuntu-k3s --installer k3s-middleware-http-hooks \
   --family features --package middleware-http-hooks
 ```
 

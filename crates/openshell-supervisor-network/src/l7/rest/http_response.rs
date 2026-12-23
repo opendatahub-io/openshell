@@ -163,7 +163,7 @@ where
     let http_10_closes_by_default =
         response_is_http_10(&header_str) && !parse_connection_keep_alive(&header_str);
     let event_stream = response_is_event_stream(&header_str);
-    let body_length = parse_body_length(&header_str)?;
+    let body_length = parse_body_length_with(&header_str, |value| value.trim().parse().ok())?;
 
     debug!(
         status_code,

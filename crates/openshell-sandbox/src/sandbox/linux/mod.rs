@@ -193,6 +193,14 @@ pub(crate) mod test_support {
         }
     }
 
+    /// Allow test commands to load host tools and libraries across image layouts.
+    pub fn command_policy() -> SandboxPolicy {
+        let mut policy = best_effort_policy(vec!["/".into()]);
+        policy.filesystem.read_write.push("/dev/null".into());
+        policy.filesystem.include_workdir = true;
+        policy
+    }
+
     /// Compile a filter that makes `landlock_restrict_self` fail with EPERM,
     /// so `enforce` takes its degradation path on a Landlock-capable host.
     pub fn build_restrict_self_blocking_filter() -> seccompiler::BpfProgram {
@@ -277,18 +285,6 @@ pub fn log_sandbox_readiness(policy: &SandboxPolicy, workdir: Option<&str>) {
     }
 
     let total_paths = read_only.len() + read_write.len();
-
-    if total_paths == 0 {
-        openshell_ocsf::ocsf_emit!(
-            openshell_ocsf::ConfigStateChangeBuilder::new(openshell_ocsf::ctx::ctx())
-                .severity(openshell_ocsf::SeverityId::Informational)
-                .status(openshell_ocsf::StatusId::Success)
-                .state(openshell_ocsf::StateId::Other, "skipped")
-                .message("Landlock filesystem sandbox skipped: no paths configured".to_string())
-                .build()
-        );
-        return;
-    }
 
     let availability = landlock::probe_availability();
     if let landlock::LandlockAvailability::Available { abi } = &availability {

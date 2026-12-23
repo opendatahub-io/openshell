@@ -17,10 +17,9 @@
 //! | `keep-id` | `userns = "keep-id"` |
 //! | `private` | `userns = "private"`, `uidmap` and `gidmap` `["0:0:1", "1:1:65535"]` |
 //!
-//! Under `openshell-test-runner`, the tmachine
-//! `fedora-podman-*-userns-*` environments set the mode and publish it
-//! (`tests/tmachine/ansible/playbooks/drivers/podman/userns.yaml`). A
-//! missing or unknown value fails the test; it never skips it.
+//! Desktop's `fedora-podman-*-userns-*` environments set and publish the
+//! mode in `nix/features/podman-userns.nix`. A missing or unknown value
+//! fails the test; it never skips it.
 //!
 //! [`reference_uid_map`] runs a container with the same mode through Podman
 //! directly, with the engine from the `container-engine-support` crate, so tests

@@ -56,6 +56,8 @@ _.python.venv = { path = ".venv", create = true }
 _.file = [".env"]
 
 KUBECONFIG = "{{config_root}}/kubeconfig"
+# k3d needs fully qualified names to find local images in Podman's store.
+SKAFFOLD_DEFAULT_REPO = "{{ get_env(name='SKAFFOLD_DEFAULT_REPO', default='localhost/openshell') }}"
 UV_CACHE_DIR = "{{config_root}}/.cache/uv"
 
 # Enable sccache for faster Rust builds. Preserve an SCCACHE_DIR selected by the

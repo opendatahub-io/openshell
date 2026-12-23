@@ -170,6 +170,7 @@ impl KubernetesComputeDriver {
         let mut data = sandbox_to_k8s_spec(
             spec,
             &SandboxPodParams {
+                trusted_sidecar: None,
                 default_image: &self.config.default_image,
                 image_pull_policy: self.config.image_pull_policy,
                 image_pull_secrets: &self.generation_image_pull_secret_names(names),
@@ -705,6 +706,7 @@ impl KubernetesComputeDriver {
                         host_gateway_ip: self.config.host_gateway_ip.parse().ok(),
                         workload_identity: workload_identity.clone(),
                         child_env: record.child_env.clone().into_iter().collect(),
+                        protected_ports: Vec::new(),
                     }
                     .provision_prepared()
                 },
@@ -963,6 +965,7 @@ fn validate_pod(
         record.uid,
         record.gid,
         &record.names().sandbox_secret,
+        None,
     )
 }
 

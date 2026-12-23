@@ -167,6 +167,13 @@ impl RequestPolicy for CedarRequestPolicy {
     ) -> Result<L7Decision> {
         self.l7.evaluate_request(ctx, request)
     }
+    fn rest_query_rules_apply(
+        &self,
+        _ctx: &L7PolicyContext,
+        _request: &L7RequestInfo,
+    ) -> Result<bool> {
+        self.l7.reads_http_query()
+    }
     fn admitted_token_grant_owners(
         &self,
         ctx: &L7PolicyContext,

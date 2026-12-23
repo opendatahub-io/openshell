@@ -191,12 +191,16 @@ control listener: it dials the gateway and receives its assignments from it.
   Secret). The token authorizes nothing but this stream; sandbox, extension,
   user, operator, and peer credentials are refused on it. The host re-reads
   the file on every connection attempt and treats a missing, malformed, or
-  expired token as a reason to retry later, and the gateway ends a stream
-  when the token that opened it expires, so the host reconnects with the
-  renewed one. The host never acts with any other identity and has no
+  expired token as a reason to retry later. The gateway ends a stream when
+  the credentials last verified on it expire. When the gateway accepts with
+  `credential_refresh`, the host checks its token files every 15 s and
+  re-presents them on the open stream after either rotates; the gateway
+  verifies them as on attach and extends the stream, or ends it when they
+  fail. Otherwise the host reconnects with the renewed token. The host never
+  acts with any other identity and has no
   Kubernetes API access. With `--identity-token-file`, the host also sends
   its Pod's projected `ServiceAccount` token, which the gateway verifies and
-  which ends the stream when it expires. `--node-supervisor` requires it: the
+  which bounds the stream's lifetime the same way. `--node-supervisor` requires it: the
   host serves only its node's sandboxes, as the member named after the node.
   The stream starts with a hello carrying a per-process
   instance id and a connection epoch; the gateway supersedes an older stream

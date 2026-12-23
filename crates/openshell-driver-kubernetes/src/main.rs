@@ -283,6 +283,7 @@ async fn main() -> Result<()> {
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let driver = KubernetesComputeDriver::new(
         KubernetesComputeConfig {
+            trusted_sidecar: None,
             warm_pool: openshell_driver_kubernetes::config::WarmPoolSettings::default(),
             supervisor_topology: None,
             shared_supervisor: None,
@@ -367,6 +368,7 @@ async fn main() -> Result<()> {
             allowed_pod_annotations: args.allowed_pod_annotations,
             allowed_pod_labels: args.allowed_pod_labels,
             sa_token_ttl_secs: args.sa_token_ttl_secs,
+            provider_spiffe_identity_source: None,
             provider_spiffe_workload_api_socket_path: args
                 .provider_spiffe_workload_api_socket_path
                 .unwrap_or_default(),

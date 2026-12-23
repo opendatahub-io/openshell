@@ -299,6 +299,11 @@ pub struct Started {
     name: String,
     child: Option<std::process::Child>,
     socket: PathBuf,
+    /// The connection `start` waited on, which `finish` hands to the gRPC
+    /// channel. It stays open until then: a driver checks the peer of each
+    /// connection it accepts, and on macOS it cannot read the process ID of
+    /// a peer that has disconnected.
+    connection: Option<std::os::unix::net::UnixStream>,
     /// `finish` handed the process and its launch directory to a managed
     /// process.
     handed_off: bool,
@@ -398,8 +403,8 @@ fn spawn_from_long_lived_thread(
 }
 
 /// Start `<driver> serve` with `request.table` on stdin and wait until it
-/// accepts a connection or exits. Blocking: callers in async code use
-/// `spawn_blocking`.
+/// accepts a connection or exits. The connection stays open for `finish`.
+/// Blocking: callers in async code use `spawn_blocking`.
 ///
 /// Detection and launch share this. The driver checks its table and backend
 /// before it binds, so a driver that accepts a connection is available, and
@@ -435,6 +440,7 @@ pub fn start(request: &LaunchRequest<'_>) -> Result<StartOutcome> {
         child: Some(child),
         // From here the handle owns the directory.
         socket: launch_dir.keep(),
+        connection: None,
         handed_off: false,
     };
 
@@ -455,7 +461,8 @@ pub fn start(request: &LaunchRequest<'_>) -> Result<StartOutcome> {
             }
             return exit_outcome(name, status.code(), status, capture.take());
         }
-        if std::os::unix::net::UnixStream::connect(&started.socket).is_ok() {
+        if let Ok(connection) = std::os::unix::net::UnixStream::connect(&started.socket) {
+            started.connection = Some(connection);
             return Ok(StartOutcome::Started(started));
         }
         if Instant::now() >= deadline {
@@ -496,7 +503,8 @@ pub async fn finish(
     configure: ConfigureCall,
     on_unexpected_exit: Arc<dyn Fn(String) + Send + Sync>,
 ) -> Result<Launched> {
-    let channel = tokio::time::timeout(HANDSHAKE_TIMEOUT, connect(&started.socket))
+    let connection = started.connection.take();
+    let channel = tokio::time::timeout(HANDSHAKE_TIMEOUT, connect(&started.socket, connection))
         .await
         .map_err(|_| {
             Error::execution(format!(
@@ -677,12 +685,27 @@ pub fn exit_gateway_on_driver_exit() -> Arc<dyn Fn(String) + Send + Sync> {
     })
 }
 
-async fn connect(socket: &Path) -> std::result::Result<Channel, tonic::transport::Error> {
+/// A gRPC channel to the driver on `socket`. The first connection uses
+/// `opened` when set; a reconnect dials the socket.
+async fn connect(
+    socket: &Path,
+    mut opened: Option<std::os::unix::net::UnixStream>,
+) -> std::result::Result<Channel, tonic::transport::Error> {
     let socket = socket.to_path_buf();
     Endpoint::from_static("http://[::]:50051")
         .connect_with_connector(service_fn(move |_: tonic::transport::Uri| {
             let socket = socket.clone();
-            async move { UnixStream::connect(socket).await.map(TokioIo::new) }
+            let opened = opened.take();
+            async move {
+                let stream = match opened {
+                    Some(stream) => {
+                        stream.set_nonblocking(true)?;
+                        UnixStream::from_std(stream)?
+                    }
+                    None => UnixStream::connect(socket).await?,
+                };
+                Ok::<_, std::io::Error>(TokioIo::new(stream))
+            }
         }))
         .await
 }

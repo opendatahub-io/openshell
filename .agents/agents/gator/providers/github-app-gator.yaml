@@ -52,8 +52,6 @@ endpoints:
                 - "*repo:{{OPTION_REPO}}*"
       - allow: { method: GET, path: "/repos/{{OPTION_REPO}}" }
       - allow: { method: GET, path: "/repos/{{OPTION_REPO}}/**" }
-      # The stale-payload check reads Gator's manifest from openshell.
-      - allow: { method: GET, path: "/repos/ai-openshell/openshell/contents/.agents/agents/gator/agent.yaml" }
       - allow: { method: POST, path: "/repos/{{OPTION_REPO}}/issues/*/comments" }
       - allow: { method: PATCH, path: "/repos/{{OPTION_REPO}}/issues/comments/*" }
       - allow: { method: POST, path: "/repos/{{OPTION_REPO}}/issues/*/labels" }

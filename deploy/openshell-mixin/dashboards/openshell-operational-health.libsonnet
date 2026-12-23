@@ -1409,6 +1409,6 @@ local supervisor = import 'supervisor-metrics.libsonnet';
                   ],
                 },
               }),
-           ] else []) + supervisor.panels(q, if c.tracesEnabled then 73 else 62) + database.panels(q, if c.tracesEnabled then 104 else 93), setPanelIDs=false),
+           ] else []) + supervisor.panels(q, if c.tracesEnabled then 73 else 62) + database.panels(q, if c.tracesEnabled then 104 else 93) + supervisor.capacityPanels(q, if c.tracesEnabled then 130 else 119), setPanelIDs=false),
   },
 }

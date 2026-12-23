@@ -1,0 +1,106 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+title: "Metrics"
+sidebar-title: "Metrics"
+description: "Collect OpenShell gateway and supervisor metrics with Prometheus or OpenTelemetry."
+keywords: "Observability, Metrics, Prometheus, OpenTelemetry, OTLP"
+position: 3
+---
+
+Use gateway metrics to monitor API traffic, readiness, and capacity. Use supervisor metrics to track egress latency and service discovery. Each process can serve Prometheus metrics, push metrics to an OTLP collector, or do both.
+
+## Scrape with Prometheus
+
+Scrape `GET /metrics` on each gateway and supervisor process.
+
+For the gateway, set `metrics_bind_address` under `[openshell.gateway]`. Helm enables the listener on `service.metricsPort` (default `9090`). Set `metrics.enabled: false` to disable it.
+
+Enable the supervisor listener where you configure the process.
+
+- For gateway-managed dedicated supervisors, use `bind_address` or `port` in [Dedicated Supervisor Metrics](/how-it-works/gateways/configuration#dedicated-supervisor-metrics).
+- For shared supervisors deployed by Helm, set `supervisor.metrics.enabled: true`. Set `supervisor.metrics.port` to change the default port (`9090`).
+- For direct launches, set `--metrics-bind-address` or `OPENSHELL_METRICS_BIND_ADDRESS`. To use the runtime listener IP, set `--metrics-port` or `OPENSHELL_METRICS_PORT`. Without a runtime listener address, this port binds to loopback.
+
+<Warning>
+Scrape endpoints use unauthenticated HTTP by default. Restrict access to your monitoring system. Helm exposes the gateway metrics port on the gateway Service. The gateway supports [TLS and mTLS for scraping](/how-it-works/gateways/configuration#metrics-listener-tls).
+</Warning>
+
+On Kubernetes, discover pods and scrape them directly so counters stay tied to one process. Use the named `metrics` port when the chart declares it. For dedicated supervisors, select pods labeled `openshell.ai/boundary-role=supervisor` in the sandbox namespaces and use the configured numeric port. Keep pod and installation labels on each target and allow scraper ingress through NetworkPolicy.
+
+For the scrape labels KEDA requires, see [KEDA autoscaling](/kubernetes/high-availability#autoscale-on-cpu-memory-and-capacity-with-keda).
+
+## Export with OpenTelemetry
+
+Enable OTLP export independently of the Prometheus listener.
+
+- **Gateway.** Set `enabled = true` in `[openshell.gateway.otlp.metrics]`. See [OTLP Metrics](/how-it-works/gateways/configuration#otlp-metrics) for collector settings.
+- **Dedicated supervisor.** Set the collector endpoint in `[openshell.supervisor.metrics.otlp]` on the gateway. See [Dedicated Supervisor Metrics](/how-it-works/gateways/configuration#dedicated-supervisor-metrics) for launch requirements, authentication, and TLS.
+- **Shared supervisor in Helm.** Set `OPENSHELL_OTLP_METRICS_ENDPOINT` in `supervisor.extraEnv`.
+
+When launching a supervisor directly, set `OPENSHELL_OTLP_METRICS_ENDPOINT` or `--otlp-metrics-endpoint`. The default protocol is `grpc`. Set `OPENSHELL_OTLP_METRICS_PROTOCOL` to `http/protobuf` for OTLP over HTTP. For collector authentication, set `OPENSHELL_OTLP_METRICS_HEADERS` to comma-separated `key=value` pairs. Helm environment entries can read them from a Secret with `valueFrom`. For a private CA or mTLS, make the PEM files available to the process and set `OPENSHELL_OTLP_METRICS_CA_FILE` or both `OPENSHELL_OTLP_METRICS_CERT_FILE` and `OPENSHELL_OTLP_METRICS_KEY_FILE`, respectively.
+
+Supervisors export as `service.name=openshell-supervisor`. Use `service.instance.id` to distinguish processes. You can override it with `OPENSHELL_OTLP_METRICS_INSTANCE_ID`.
+
+## Gateway Metrics
+
+Use the `/metrics` output to find available Prometheus series and labels.
+
+| Signal | Metrics |
+|---|---|
+| API requests | `openshell_server_grpc_requests_total` and `openshell_server_http_requests_total`, with corresponding request duration metrics. gRPC duration measures time to response headers. |
+| Database readiness | `openshell_server_readiness_database_healthy` reports the latest background probe result as `1` or `0`. |
+| Configuration delivery | `openshell_supervisor_config_*` and `openshell_supervisor_policy_apply_results_total` report builds, deliveries, and policy apply results from the gateway. |
+| Gateway interceptors | `openshell_gateway_interceptor_*` covers evaluations, latency, and failures. |
+| OCSF logs | `openshell_ocsf_log_*` monitors JSONL writes, and `openshell_ocsf_otlp_*` monitors collector export. |
+
+Use `histogram_quantile` on histogram buckets for percentiles across replicas. Prometheus summary quantiles, such as those from gateway API request durations, apply to individual replicas.
+
+### Capacity and Autoscaling
+
+Monitor supervisor session placement, relay saturation, peer routing, and mutation lock contention per gateway replica. See [Monitor Capacity](/kubernetes/high-availability#monitor-capacity) for metrics and alerts.
+
+KEDA queries these gateway metrics for scale-down safety and optional shared capacity scaling.
+
+| Signal | Gateway metrics |
+|---|---|
+| Gateway scale-down safety | `openshell_server_gateway_members`, `openshell_server_gateway_membership_stable`, and `openshell_server_gateway_membership_snapshot_timestamp_seconds` report membership, stability, and freshness for every topology. |
+| Gateway capacity | `openshell_server_supervisor_pool_members` and `openshell_server_supervisor_pool_max_members_per_gateway` measure shared supervisor demand against each gateway's capacity. |
+| Shared supervisor capacity | `openshell_server_supervisor_pool_allocated_slots` and `openshell_server_supervisor_pool_max_instances_per_member` measure slot demand against each supervisor's capacity. Allocated slots include prepared runtimes and reservations. |
+| Shared pool scale-down safety | `openshell_server_supervisor_pool_downscale_safe` and `openshell_server_supervisor_pool_snapshot_timestamp_seconds` report whether the pool has settled and when its snapshot was taken. |
+
+Pool observations are replicated across gateways. Use the maximum of fresh observations for capacity queries. See [KEDA autoscaling](/kubernetes/high-availability#autoscale-on-cpu-memory-and-capacity-with-keda) for scrape labels, topology support, and trigger settings.
+
+### Database Metrics
+
+Use database operation counts and latency to compare persistence work across PostgreSQL and SQLite. PostgreSQL also reports connection checkout counts and latency for the `data` and `mutation_lock` pools.
+
+| Metrics | Measures |
+|---|---|
+| `openshell_server_database_info` | The configured database backend. |
+| `openshell_server_database_operations_total`, `openshell_server_database_operation_duration_seconds` | Logical persistence calls and their end-to-end duration, including pool checkout, by backend, operation, object type, and outcome. |
+| `openshell_server_database_pool_acquires_total`, `openshell_server_database_pool_acquire_duration_seconds` | PostgreSQL connection checkout attempts and duration by pool and outcome. |
+
+Operation labels use fixed names and object types. Each backend call counts once, including each page of a paginated read. A `cancelled` outcome means the caller stopped waiting and leaves the transaction outcome unknown.
+
+### Warm Pool Metrics
+
+For [template warm capacity](/how-it-works/sandboxes/templates#request-warm-capacity), use `openshell_warm_pool_claims_total` to compare warm and cold claims and `openshell_warm_pool_claim_duration_seconds` to measure claim latency. The gateway holding the reconciler lease reports `openshell_warm_pool_spares` by state and `openshell_warm_pool_paused_pools`. Sum claim rates and spare counts across gateway pods. Check `openshell_warm_pool_observation_incomplete` before interpreting spare counts.
+
+## Supervisor Metrics
+
+Each supervisor reports metrics across the sandboxes it serves.
+
+| Metric | Measures |
+|---|---|
+| `openshell_supervisor_policy_evaluation_duration_seconds` | Time to evaluate connection, request, or message policy. |
+| `openshell_supervisor_request_inspection_duration_seconds` | Time to inspect HTTP requests and WebSocket text messages, including middleware and credential preparation. |
+| `openshell_supervisor_upstream_connect_duration_seconds` | Time to establish a new direct or proxied upstream connection. |
+| `openshell_supervisor_app_listener_services_registered` | Locally installed services. |
+| `openshell_supervisor_app_listener_services_advertised` | Locally installed services whose current report the gateway acknowledged. |
+| `openshell_supervisor_service_discovery_reports_total` | Service discovery report attempts by operation, outcome, and reason. |
+
+Compare registered and advertised services per supervisor to spot configurations waiting for acknowledgement. Use `reason="ack_timeout"` to track missed acknowledgements. The gateway's `openshell_server_service_discovery_report_failures_total` tracks gateway rejections and processing timeouts. The same report attempt can contribute to both counters.
+
+## Next Steps
+
+See the [OpenShell Grafana dashboards](https://github.com/ai-openshell/openshell/tree/main/deploy/openshell-mixin) for collection requirements and queries.

@@ -149,6 +149,13 @@ impl RequestPolicy for RegoTunnelEvaluator {
     fn query_middleware_chain(&self, input: &NetworkInput) -> Result<Vec<ChainEntry>> {
         self.query_middleware_chain(input)
     }
+    fn rest_query_rules_apply(
+        &self,
+        ctx: &L7PolicyContext,
+        request: &L7RequestInfo,
+    ) -> Result<bool> {
+        self.rest_query_rules_apply(ctx, request)
+    }
     fn evaluate_request(
         &self,
         ctx: &L7PolicyContext,
@@ -162,5 +169,12 @@ impl RequestPolicy for RegoTunnelEvaluator {
         request: &L7RequestInfo,
     ) -> Result<std::collections::HashSet<String>> {
         self.admitted_token_grant_owners(ctx, request)
+    }
+    fn websocket_upgrade_only_policies(
+        &self,
+        ctx: &L7PolicyContext,
+        upgrade: &L7RequestInfo,
+    ) -> Result<Vec<String>> {
+        self.websocket_upgrade_only_policies(ctx, upgrade)
     }
 }

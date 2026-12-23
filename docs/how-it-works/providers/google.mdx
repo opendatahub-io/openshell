@@ -48,12 +48,12 @@ Use credentials from `gcloud auth application-default login`. The gateway
 exchanges the refresh token for short-lived access tokens automatically.
 
 ```shell
-openshell provider create \
+GCP_ADC_ACCESS_TOKEN=placeholder openshell provider create \
   --name my-gcp \
   --type google-cloud \
   --config project_id=my-project \
   --config region=us-central1 \
-  --credential GCP_ADC_ACCESS_TOKEN=placeholder
+  --credential GCP_ADC_ACCESS_TOKEN
 ```
 
 Configure credential refresh with the ADC JSON fields:
@@ -86,12 +86,12 @@ exchanges them for access tokens using the `google-service-account-jwt`
 strategy.
 
 ```shell
-openshell provider create \
+GCP_SA_ACCESS_TOKEN=placeholder openshell provider create \
   --name my-gcp \
   --type google-cloud \
   --config project_id=my-project \
   --config region=us-central1 \
-  --credential GCP_SA_ACCESS_TOKEN=placeholder
+  --credential GCP_SA_ACCESS_TOKEN
 ```
 
 ```shell
@@ -255,12 +255,16 @@ openshell profile import --url https://raw.githubusercontent.com/ai-openshell/op
 Create the provider with the JSON key as gateway-only bootstrap material:
 
 ```shell
-openshell provider create \
-  --name vertex-prod \
-  --type google-vertex-ai \
-  --credential GOOGLE_SERVICE_ACCOUNT_KEY="$(cat /path/to/key.json)" \
-  --config VERTEX_AI_PROJECT_ID=my-gcp-project \
-  --config VERTEX_AI_REGION=us-central1
+(
+  GOOGLE_SERVICE_ACCOUNT_KEY="$(cat /path/to/key.json)" || exit 1
+  export GOOGLE_SERVICE_ACCOUNT_KEY
+  openshell provider create \
+    --name vertex-prod \
+    --type google-vertex-ai \
+    --credential GOOGLE_SERVICE_ACCOUNT_KEY \
+    --config VERTEX_AI_PROJECT_ID=my-gcp-project \
+    --config VERTEX_AI_REGION=us-central1
+)
 ```
 
 Configure gateway-managed refresh:

@@ -174,12 +174,12 @@ fn ready_spares(metrics: &str) -> f64 {
         .sum()
 }
 
-/// Wait until every gateway replica's pool pass counts a ready spare: its
-/// supervisor has reconnected, so a one-shot create claims it instead of
-/// falling back to a cold start.
+/// Wait until the reconciler lease holder's pool pass counts a ready spare:
+/// its supervisor has reconnected, so a one-shot create claims it instead of
+/// falling back to a cold start. Other replicas report zero spares.
 async fn wait_until_claimable(cluster: &Cluster) -> Result {
     poll_until(
-        "every gateway replica to count a ready spare",
+        "the reconciler lease holder to count a ready spare",
         Duration::from_mins(2),
         Duration::from_secs(1),
         async || {
@@ -189,13 +189,11 @@ async fn wait_until_claimable(cluster: &Cluster) -> Result {
                 .into_iter()
                 .map(|(pod, metrics)| (pod, ready_spares(&metrics)))
                 .collect::<Vec<_>>();
-            Ok(
-                if !ready.is_empty() && ready.iter().all(|(_, count)| *count >= 1.0) {
-                    Poll::Ready(())
-                } else {
-                    Poll::Pending(format!("ready spares per gateway Pod: {ready:?}"))
-                },
-            )
+            Ok(if ready.iter().any(|(_, count)| *count >= 1.0) {
+                Poll::Ready(())
+            } else {
+                Poll::Pending(format!("ready spares per gateway Pod: {ready:?}"))
+            })
         },
     )
     .await

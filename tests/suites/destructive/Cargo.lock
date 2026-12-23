@@ -1957,6 +1957,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "kubernetes-autoscaling"
+version = "0.0.0"
+dependencies = [
+ "futures",
+ "http",
+ "kube-support",
+ "openshell-testkit",
+ "serde_json",
+ "shared-supervisor-support",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "kubernetes-ha"
 version = "0.0.0"
 dependencies = [
@@ -2537,6 +2551,8 @@ dependencies = [
  "async-stream",
  "async-trait",
  "futures",
+ "http",
+ "http-body-util",
  "hyper",
  "hyper-util",
  "miette",

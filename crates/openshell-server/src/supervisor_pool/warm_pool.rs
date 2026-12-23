@@ -4,9 +4,11 @@
 use super::{
     ASSIGNMENT_OBJECT_TYPE, AssignmentPayload, AssignmentRecord, AtomicWrite, BTreeMap, BTreeSet,
     CLEANUP_PER_PASS, PersistenceError, RecordPhase, SandboxInstanceAssignment, SupervisorPool,
-    TRANSITION_ATTEMPTS, WriteCondition, assignment_object_id,
+    TRANSITION_ATTEMPTS, assignment_object_id,
 };
-use openshell_supervisor_control::warm_pool::{WarmPoolSnapshot, WarmPoolState, WarmPoolUpdate};
+use openshell_supervisor_control::warm_pool::{
+    Leadership, WarmPoolSnapshot, WarmPoolState, WarmPoolUpdate,
+};
 
 use crate::persistence::ObjectListQuery;
 use openshell_core::ObjectWorkspace;
@@ -25,16 +27,7 @@ pub(super) fn identity(workspace: &str, pool: &str) -> Result<String, String> {
 }
 
 fn validate(state: &WarmPoolState) -> Result<(), String> {
-    if state.revision == 0
-        || state.policy.as_ref().is_some_and(|policy| {
-            policy.max_size == 0
-                || policy.max_size > 256
-                || policy.target_size > policy.max_size
-                || !(60..=86400).contains(&policy.max_age_secs)
-                || !(30..=3600).contains(&policy.preparation_timeout_secs)
-                || policy.preparation_timeout_secs > policy.max_age_secs
-        })
-        || state.fingerprint.len() != 64
+    if state.fingerprint.len() != 64
         || state.entries.len() > 256
         || !state
             .fingerprint
@@ -250,7 +243,6 @@ impl SupervisorPool {
     pub(super) async fn warm_pool_targets(
         &self,
         sandbox_id: Option<&str>,
-        recorded_only: bool,
     ) -> Result<Vec<WarmPoolTarget>, String> {
         if let Some(sandbox_id) = sandbox_id {
             let sandbox = self
@@ -290,14 +282,11 @@ impl SupervisorPool {
                 .transpose()
                 .map(|target| target.flatten().into_iter().collect());
         }
-        let templates = if recorded_only {
-            Vec::new()
-        } else {
-            self.store
-                .collect_messages::<SandboxWorkloadTemplate>(ObjectListQuery::AllWorkspaces)
-                .await
-                .map_err(|e| e.to_string())?
-        };
+        let templates = self
+            .store
+            .collect_messages::<SandboxWorkloadTemplate>(ObjectListQuery::AllWorkspaces)
+            .await
+            .map_err(|e| e.to_string())?;
         let mut targets = templates
             .iter()
             .map(template_target)
@@ -399,10 +388,18 @@ impl SupervisorPool {
         .transpose()
     }
 
+    /// Commits only while `leadership` still holds: a lease record that moved
+    /// since rejects the write in the same transaction.
     pub(super) async fn update_warm_pool(
         &self,
         mut update: WarmPoolUpdate,
+        leadership: Leadership,
     ) -> Result<bool, String> {
+        let mut writes = match leadership {
+            Leadership::Standby => return Ok(false),
+            Leadership::Sole => Vec::new(),
+            Leadership::Lease(version) => vec![crate::compute::lease::held_at(version)],
+        };
         let id = identity(&update.workspace, &update.pool_id)?;
         validate(&update.state)?;
         if let Some(id) = update.pool_id.strip_prefix("tpl-") {
@@ -420,7 +417,7 @@ impl SupervisorPool {
                 .as_ref()
                 .is_some_and(|t| t.workspace == update.workspace)
                 && !self.workspace_terminating(&update.workspace).await?;
-            if active == (update.state.revision == u64::MAX) {
+            if active == update.state.draining {
                 return Err("template changed during pool reconciliation".into());
             }
         }
@@ -460,32 +457,24 @@ impl SupervisorPool {
                 .expected_version
                 .ok_or("missing journal for drain completion")?;
             if !update.pool_id.starts_with("tpl-")
-                || update.state.revision != u64::MAX
+                || !update.state.draining
                 || !update.state.entries.is_empty()
-                || update
-                    .state
-                    .policy
-                    .as_ref()
-                    .is_none_or(|policy| policy.target_size != 0)
             {
                 return Err("cannot remove a live warm-pool journal".into());
             }
-            return match self.store.delete_if(OBJECT_TYPE, &id, version).await {
-                Ok(deleted) => Ok(deleted),
-                Err(PersistenceError::Conflict { .. }) => Ok(false),
-                Err(error) => Err(error.to_string()),
-            };
+            writes.push(AtomicWrite::Delete {
+                object_type: OBJECT_TYPE.into(),
+                id,
+                expected_version: version,
+            });
+            return self.commit_journal(&writes).await;
         }
-        if current.is_none() && update.state.revision == u64::MAX {
+        if current.is_none() && update.state.draining {
             // A delayed target lookup cannot recreate a completed drain.
             return Ok(false);
         }
         if let Some(current) = current
-            && (current.state.revision > update.state.revision
-                || (current.state.revision == update.state.revision
-                    && current.state.fingerprint != update.state.fingerprint)
-                || (current.state.revision == update.state.revision
-                    && current.state.policy != update.state.policy)
+            && ((current.state.draining && !update.state.draining)
                 || current.state.entries.iter().any(|old| {
                     update.state.entries.iter().any(|new| {
                         new.session_id == old.session_id
@@ -495,31 +484,32 @@ impl SupervisorPool {
                     })
                 }))
         {
-            return Err(
-                "warm-pool update would revive an old configuration or retired identity".into(),
-            );
+            return Err("warm-pool update would revive a drained pool or retired identity".into());
         }
-        let condition = update.expected_version.map_or(
-            WriteCondition::MustCreate,
-            WriteCondition::MatchResourceVersion,
-        );
         let payload = serde_json::to_vec(&update.state).map_err(|e| e.to_string())?;
         if payload.len() > MAX_JOURNAL_BYTES {
             return Err("warm-pool journal exceeds its size limit".into());
         }
-        match self
-            .store
-            .put_if(
-                OBJECT_TYPE,
-                &id,
-                &update.pool_id,
-                &update.workspace,
-                &payload,
-                None,
-                condition,
-            )
-            .await
-        {
+        writes.push(match update.expected_version {
+            None => AtomicWrite::Create {
+                object_type: OBJECT_TYPE.into(),
+                id,
+                name: update.pool_id,
+                workspace: update.workspace,
+                payload,
+            },
+            Some(expected_version) => AtomicWrite::Update {
+                object_type: OBJECT_TYPE.into(),
+                id,
+                payload,
+                expected_version,
+            },
+        });
+        self.commit_journal(&writes).await
+    }
+
+    async fn commit_journal(&self, writes: &[AtomicWrite]) -> Result<bool, String> {
+        match self.store.write_atomically(writes).await {
             Ok(_) => Ok(true),
             Err(PersistenceError::Conflict { .. } | PersistenceError::UniqueViolation { .. }) => {
                 Ok(false)
@@ -594,9 +584,8 @@ mod tests {
             pool_id: "agents".into(),
             expected_version: None,
             state: WarmPoolState {
-                revision: 1,
                 fingerprint: "a".repeat(64),
-                policy: None,
+                draining: false,
                 entries: vec![WarmPoolEntry {
                     namespace: None,
                     session_id: openshell_core::SandboxSessionId::new(),
@@ -690,15 +679,74 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn disabled_discovery_skips_unjournaled_templates_and_termination_drains() {
+    async fn journal_writes_commit_only_while_the_lease_is_held() {
+        use crate::compute::lease::{LEASE_TTL, ReconcilerLease};
+        let fixture = Fixture::new().await;
+        let pool = fixture.replica("a");
+        let held = ReconcilerLease::new(pool.store.clone(), "a".into(), LEASE_TTL)
+            .try_acquire()
+            .await
+            .unwrap()
+            .resource_version();
+        let mut journal = update();
+        assert!(
+            !pool
+                .update_warm_pool(journal.clone(), Leadership::Standby)
+                .await
+                .unwrap()
+        );
+        assert!(
+            pool.update_warm_pool(journal.clone(), Leadership::Lease(held))
+                .await
+                .unwrap()
+        );
+        let current =
+            ReconcilerLease::new(pool.store.clone(), "b".into(), std::time::Duration::ZERO)
+                .acquire_or_steal()
+                .await
+                .unwrap()
+                .resource_version();
+        let snapshot = pool
+            .warm_pool_state("team", "agents")
+            .await
+            .unwrap()
+            .unwrap();
+        journal.expected_version = Some(snapshot.resource_version);
+        journal.state.entries[0].retiring = true;
+        assert!(
+            !pool
+                .update_warm_pool(journal.clone(), Leadership::Lease(held))
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            pool.warm_pool_state("team", "agents")
+                .await
+                .unwrap()
+                .unwrap()
+                .resource_version,
+            snapshot.resource_version
+        );
+        assert!(
+            pool.update_warm_pool(journal, Leadership::Lease(current))
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn workspace_termination_drains() {
         use openshell_core::proto::{Workspace, datamodel::v1::ObjectMeta};
         let fixture = Fixture::new().await;
         let pool = fixture.replica("a");
         pool.store.put_message(&template()).await.unwrap();
-        assert!(pool.warm_pool_targets(None, true).await.unwrap().is_empty());
         let mut journal = update();
         journal.pool_id = "tpl-original-template".into();
-        assert!(pool.update_warm_pool(journal.clone()).await.unwrap());
+        assert!(
+            pool.update_warm_pool(journal.clone(), Leadership::Sole)
+                .await
+                .unwrap()
+        );
         journal.expected_version = Some(
             pool.warm_pool_state("team", &journal.pool_id)
                 .await
@@ -716,14 +764,22 @@ mod tests {
             ..Default::default()
         };
         pool.store.put_message(&workspace).await.unwrap();
-        let targets = pool.warm_pool_targets(None, false).await.unwrap();
+        let targets = pool.warm_pool_targets(None).await.unwrap();
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].target, 0);
         assert!(targets[0].spec.is_none());
-        assert!(pool.update_warm_pool(journal.clone()).await.is_err());
-        journal.state.revision = u64::MAX;
+        assert!(
+            pool.update_warm_pool(journal.clone(), Leadership::Sole)
+                .await
+                .is_err()
+        );
+        journal.state.draining = true;
         journal.state.entries[0].retiring = true;
-        assert!(pool.update_warm_pool(journal).await.unwrap());
+        assert!(
+            pool.update_warm_pool(journal, Leadership::Sole)
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]
@@ -733,11 +789,15 @@ mod tests {
         let pool = fixture.replica("a");
         let mut template = template();
         pool.store.put_message(&template).await.unwrap();
-        let targets = pool.warm_pool_targets(None, false).await.unwrap();
+        let targets = pool.warm_pool_targets(None).await.unwrap();
         assert_eq!(targets.len(), 1);
         let mut journal = update();
         journal.pool_id = targets[0].pool_id.clone();
-        assert!(pool.update_warm_pool(journal.clone()).await.unwrap());
+        assert!(
+            pool.update_warm_pool(journal.clone(), Leadership::Sole)
+                .await
+                .unwrap()
+        );
         let mut sandbox = Sandbox {
             metadata: Some(openshell_core::proto::datamodel::v1::ObjectMeta {
                 id: "sandbox".into(),
@@ -749,7 +809,7 @@ mod tests {
         };
         pool.store.put_message(&sandbox).await.unwrap();
         assert!(
-            pool.warm_pool_targets(Some("sandbox"), false)
+            pool.warm_pool_targets(Some("sandbox"))
                 .await
                 .unwrap()
                 .is_empty()
@@ -760,10 +820,7 @@ mod tests {
         );
         pool.store.put_message(&sandbox).await.unwrap();
         assert_eq!(
-            pool.warm_pool_targets(Some("sandbox"), false)
-                .await
-                .unwrap()
-                .len(),
+            pool.warm_pool_targets(Some("sandbox")).await.unwrap().len(),
             1
         );
         let mut other = sandbox.clone();
@@ -771,7 +828,7 @@ mod tests {
         other.metadata.as_mut().unwrap().id = "other-sandbox".into();
         pool.store.put_message(&other).await.unwrap();
         assert!(
-            pool.warm_pool_targets(Some("other-sandbox"), false)
+            pool.warm_pool_targets(Some("other-sandbox"))
                 .await
                 .unwrap()
                 .is_empty()
@@ -780,11 +837,15 @@ mod tests {
             .delete(SandboxWorkloadTemplate::object_type(), "original-template")
             .await
             .unwrap();
-        assert!(pool.update_warm_pool(journal).await.is_err());
+        assert!(
+            pool.update_warm_pool(journal, Leadership::Sole)
+                .await
+                .is_err()
+        );
         template.metadata.as_mut().unwrap().id = "replacement-template".into();
         pool.store.put_message(&template).await.unwrap();
         let restarted = fixture.replica("restarted");
-        let targets = restarted.warm_pool_targets(None, false).await.unwrap();
+        let targets = restarted.warm_pool_targets(None).await.unwrap();
         assert_eq!(targets.len(), 2);
         assert!(
             targets
@@ -798,7 +859,7 @@ mod tests {
         );
         assert!(
             restarted
-                .warm_pool_targets(Some("sandbox"), false)
+                .warm_pool_targets(Some("sandbox"))
                 .await
                 .unwrap()
                 .is_empty()
@@ -815,17 +876,21 @@ mod tests {
             state: snapshot.state,
             ..update()
         };
-        drain.state.revision = u64::MAX;
-        drain.state.policy = Some(openshell_supervisor_control::warm_pool::WarmPoolPolicy {
-            target_size: 0,
-            max_size: 1,
-            max_age_secs: 600,
-            preparation_timeout_secs: 30,
-        });
+        drain.state.draining = true;
         drain.finish_drain = true;
-        assert!(restarted.update_warm_pool(drain.clone()).await.is_err());
+        assert!(
+            restarted
+                .update_warm_pool(drain.clone(), Leadership::Sole)
+                .await
+                .is_err()
+        );
         drain.state.entries.clear();
-        assert!(restarted.update_warm_pool(drain.clone()).await.unwrap());
+        assert!(
+            restarted
+                .update_warm_pool(drain.clone(), Leadership::Sole)
+                .await
+                .unwrap()
+        );
         assert!(
             restarted
                 .warm_pool_state("team", original)
@@ -835,32 +900,44 @@ mod tests {
         );
         drain.finish_drain = false;
         drain.expected_version = None;
-        assert!(!restarted.update_warm_pool(drain).await.unwrap());
-        let targets = restarted.warm_pool_targets(None, false).await.unwrap();
+        assert!(
+            !restarted
+                .update_warm_pool(drain, Leadership::Sole)
+                .await
+                .unwrap()
+        );
+        let targets = restarted.warm_pool_targets(None).await.unwrap();
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].pool_id, "tpl-replacement-template");
     }
 
     #[tokio::test]
-    async fn replicas_share_creation_intents_and_fence_stale_configuration() {
+    async fn replicas_share_creation_intents_and_never_revive_retirements() {
         let fixture = Fixture::new().await;
         let a = fixture.replica("a");
         let b = fixture.replica("b");
         let first = update();
         let (left, right) = tokio::join!(
-            a.update_warm_pool(first.clone()),
-            b.update_warm_pool(update())
+            a.update_warm_pool(first.clone(), Leadership::Sole),
+            b.update_warm_pool(update(), Leadership::Sole)
         );
         assert_ne!(left.unwrap(), right.unwrap());
         let stored = b.warm_pool_state("team", "agents").await.unwrap().unwrap();
         let mut next = first.clone();
         next.expected_version = Some(stored.resource_version);
         next.state = stored.state;
-        next.state.revision = 2;
         next.state.fingerprint = "b".repeat(64);
         next.state.entries[0].retiring = true;
-        assert!(a.update_warm_pool(next.clone()).await.unwrap());
-        assert!(!b.update_warm_pool(next.clone()).await.unwrap());
+        assert!(
+            a.update_warm_pool(next.clone(), Leadership::Sole)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !b.update_warm_pool(next.clone(), Leadership::Sole)
+                .await
+                .unwrap()
+        );
         let restarted = fixture.replica("restarted");
         let stored = restarted
             .warm_pool_state("team", "agents")
@@ -869,10 +946,12 @@ mod tests {
             .unwrap();
         next.expected_version = Some(stored.resource_version);
         next.state.entries[0].retiring = false;
-        assert!(restarted.update_warm_pool(next.clone()).await.is_err());
-        next.state.entries[0].retiring = true;
-        next.state.revision = 1;
-        assert!(restarted.update_warm_pool(next).await.is_err());
+        assert!(
+            restarted
+                .update_warm_pool(next, Leadership::Sole)
+                .await
+                .is_err()
+        );
         assert!(
             restarted
                 .warm_pool_state("another", "agents")
@@ -883,49 +962,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn inventory_policy_requires_revision_including_disable() {
-        use openshell_supervisor_control::warm_pool::WarmPoolPolicy;
-
+    async fn legacy_journals_load_and_draining_is_never_cleared() {
         let fixture = Fixture::new().await;
         let pool = fixture.replica("a");
-        let mut next = update();
-        next.state.policy = Some(WarmPoolPolicy {
-            target_size: 2,
-            max_size: 3,
-            max_age_secs: 600,
-            preparation_timeout_secs: 120,
+        let mut legacy = serde_json::to_value(&update().state).unwrap();
+        legacy["revision"] = 7.into();
+        legacy["policy"] = serde_json::json!({
+            "target_size": 2,
+            "max_size": 3,
+            "max_age_secs": 600,
+            "preparation_timeout_secs": 120,
         });
-        assert!(pool.update_warm_pool(next.clone()).await.unwrap());
+        pool.store
+            .put(
+                OBJECT_TYPE,
+                &identity("team", "agents").unwrap(),
+                "agents",
+                "team",
+                &serde_json::to_vec(&legacy).unwrap(),
+                None,
+            )
+            .await
+            .unwrap();
+        let stored = pool
+            .warm_pool_state("team", "agents")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!stored.state.draining);
+        let mut next = update();
+        next.expected_version = Some(stored.resource_version);
+        next.state = stored.state;
+        next.state.draining = true;
+        next.state.entries[0].retiring = true;
+        assert!(
+            pool.update_warm_pool(next.clone(), Leadership::Sole)
+                .await
+                .unwrap()
+        );
         let stored = pool
             .warm_pool_state("team", "agents")
             .await
             .unwrap()
             .unwrap();
         next.expected_version = Some(stored.resource_version);
-        next.state.policy.as_mut().unwrap().max_size = 4;
-        assert!(pool.update_warm_pool(next.clone()).await.is_err());
-        next.state.revision += 1;
-        assert!(pool.update_warm_pool(next.clone()).await.unwrap());
-
-        let stored = pool
-            .warm_pool_state("team", "agents")
-            .await
-            .unwrap()
-            .unwrap();
-        next.expected_version = Some(stored.resource_version);
-        next.state.policy.as_mut().unwrap().target_size = 0;
-        assert!(pool.update_warm_pool(next.clone()).await.is_err());
-        next.state.revision += 1;
-        assert!(pool.update_warm_pool(next.clone()).await.unwrap());
-        let stored = pool
-            .warm_pool_state("team", "agents")
-            .await
-            .unwrap()
-            .unwrap();
-        next.expected_version = Some(stored.resource_version);
-        next.state.policy.as_mut().unwrap().target_size = 2;
-        assert!(pool.update_warm_pool(next.clone()).await.is_err());
-        next.state.revision += 1;
-        assert!(pool.update_warm_pool(next).await.unwrap());
+        next.state.draining = false;
+        assert!(pool.update_warm_pool(next, Leadership::Sole).await.is_err());
     }
 }

@@ -137,7 +137,7 @@ async fn grpc_span_reaches_collector_with_attribution(cx: &mut Context) -> testk
         base64::engine::general_purpose::STANDARD.encode(frame)
     );
     let (run, sandbox) = cx
-        .cli_sandbox("otlpgrpc")
+        .cli_sandbox("ogrpc")
         .image(testkit::python_image())
         .args(["--env", &env, "--no-auto-providers"])
         .command(["bash", "-c", GRPC_EXPORT_SCRIPT])

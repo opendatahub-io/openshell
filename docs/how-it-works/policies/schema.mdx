@@ -74,7 +74,8 @@ filesystem_policy:
 | `compatibility` | string | `best_effort` | `best_effort` or `hard_requirement` |
 
 Both values skip individual paths that are missing or that the workload cannot
-open. If none of the listed paths can be applied, launch fails in either mode.
+open. Launch on Linux requires at least one usable path after OpenShell adds
+any runtime paths and applies `include_workdir`.
 They differ when Landlock fails to build or enforce the policy's rules:
 
 | Value | Behavior |
@@ -302,7 +303,8 @@ The matcher fields depend on the endpoint's `protocol`.
 
 In an allow rule, every value of a repeated query parameter must match. In a
 deny rule, every configured parameter must be present, and one matching value
-per parameter is enough.
+per parameter is enough. When a REST query rule applies, separate parameters
+with `&` and encode a semicolon in a name or value as `%3B`.
 
 ```yaml showLineNumbers={false}
 rules:

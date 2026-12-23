@@ -10,12 +10,16 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use clap::{Parser, ValueEnum};
-use miette::{IntoDiagnostic, Result};
+use miette::{IntoDiagnostic, Result, WrapErr as _};
 use openshell_core::jwt::{
     OtlpExportCredentials, OtlpTlsMaterial, SecretOtlpHeaders, SupervisorAuthBundle,
+    SupervisorMetrics,
 };
 use openshell_core::sandbox_env::OtlpProtocol;
 use openshell_isolation_interface::contract::BackendDescriptor;
+use openshell_otel::{CollectorTransport, OtlpTls, parse_otlp_headers};
+use openshell_supervisor::metrics::{Exporters, OtlpMetricsConfig};
+use openshell_supervisor_network::run::ProviderIdentitySource;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::{Layer as _, layer::SubscriberExt as _, util::SubscriberInitExt as _};
@@ -93,6 +97,10 @@ struct Args {
     /// Supervisor deployment mode.
     #[arg(long, value_enum, default_value_t)]
     mode: SupervisorMode,
+
+    /// Request final SPIFFE provider tokens from the gateway for this generation.
+    #[arg(long)]
+    gateway_provider_tokens: bool,
 
     /// Startup probe port opened after the warm runtime authenticates.
     #[arg(long, requires = "warm_prepared_file")]
@@ -230,58 +238,8 @@ struct Args {
     #[arg(long, env = openshell_core::sandbox_env::OTLP_OCSF_PROTOCOL, default_value_t)]
     otlp_ocsf_protocol: OtlpProtocol,
 
-    /// Shared supervisor Prometheus port on the --runtime-listen address. Set to 0 to disable.
-    #[arg(long, default_value_t = 0, env = "OPENSHELL_METRICS_PORT")]
-    metrics_port: u16,
-
-    /// Explicit address for the shared supervisor's Prometheus /metrics listener.
-    #[arg(long, env = "OPENSHELL_METRICS_BIND_ADDRESS")]
-    metrics_bind_address: Option<std::net::SocketAddr>,
-
-    /// OTLP collector endpoint for shared supervisor metrics.
-    #[arg(long, env = "OPENSHELL_OTLP_METRICS_ENDPOINT")]
-    otlp_metrics_endpoint: Option<String>,
-
-    /// OTLP transport for shared supervisor metrics: `grpc` or `http/protobuf`.
-    #[arg(long, env = "OPENSHELL_OTLP_METRICS_PROTOCOL", default_value_t)]
-    otlp_metrics_protocol: OtlpProtocol,
-
-    /// Collector headers in OTLP key=value format.
-    #[arg(
-        long,
-        env = "OPENSHELL_OTLP_METRICS_HEADERS",
-        hide_env_values = true,
-        value_parser = |value: &str| Ok::<_, std::convert::Infallible>(SecretOtlpHeaders::new(value.to_owned()))
-    )]
-    otlp_metrics_headers: Option<SecretOtlpHeaders>,
-
-    /// PEM CA certificates to trust for the OTLP metrics collector.
-    #[arg(long, env = "OPENSHELL_OTLP_METRICS_CA_FILE")]
-    otlp_metrics_ca_file: Option<PathBuf>,
-
-    /// PEM client certificate for the OTLP metrics collector.
-    #[arg(
-        long,
-        env = "OPENSHELL_OTLP_METRICS_CERT_FILE",
-        requires = "otlp_metrics_key_file"
-    )]
-    otlp_metrics_cert_file: Option<PathBuf>,
-
-    /// PEM client key for the OTLP metrics certificate.
-    #[arg(
-        long,
-        env = "OPENSHELL_OTLP_METRICS_KEY_FILE",
-        requires = "otlp_metrics_cert_file"
-    )]
-    otlp_metrics_key_file: Option<PathBuf>,
-
-    /// Stable service.instance.id for shared supervisor OTLP metrics.
-    #[arg(
-        long,
-        env = "OPENSHELL_OTLP_METRICS_INSTANCE_ID",
-        value_parser = clap::builder::NonEmptyStringValueParser::new()
-    )]
-    otlp_metrics_instance_id: Option<String>,
+    #[command(flatten)]
+    metrics: MetricsArgs,
 
     /// OTLP collector endpoint that workload traces are relayed to. Absent
     /// keeps the relay inactive.
@@ -386,18 +344,132 @@ struct Args {
     attach_request_timeout_seconds: u64,
 }
 
-#[cfg(any(unix, test))]
-impl Args {
-    fn shared_metrics_bind_address(
+#[derive(clap::Args, Debug)]
+struct MetricsArgs {
+    /// Prometheus port on the --runtime-listen IP, or loopback by default. Set to 0 to disable.
+    #[arg(long, default_value_t = 0, env = "OPENSHELL_METRICS_PORT")]
+    metrics_port: u16,
+
+    /// Explicit address for the supervisor's Prometheus /metrics listener.
+    #[arg(long, env = "OPENSHELL_METRICS_BIND_ADDRESS")]
+    metrics_bind_address: Option<std::net::SocketAddr>,
+
+    /// OTLP collector endpoint for supervisor metrics.
+    #[arg(long, env = "OPENSHELL_OTLP_METRICS_ENDPOINT")]
+    otlp_metrics_endpoint: Option<String>,
+
+    /// OTLP transport for supervisor metrics: `grpc` or `http/protobuf`.
+    #[arg(long, env = "OPENSHELL_OTLP_METRICS_PROTOCOL", default_value_t)]
+    otlp_metrics_protocol: OtlpProtocol,
+
+    /// Collector headers in OTLP key=value format.
+    #[arg(
+        long,
+        env = "OPENSHELL_OTLP_METRICS_HEADERS",
+        hide_env_values = true,
+        value_parser = |value: &str| Ok::<_, std::convert::Infallible>(SecretOtlpHeaders::new(value.to_owned()))
+    )]
+    otlp_metrics_headers: Option<SecretOtlpHeaders>,
+
+    /// PEM CA certificates to trust for the OTLP metrics collector.
+    #[arg(long, env = "OPENSHELL_OTLP_METRICS_CA_FILE")]
+    otlp_metrics_ca_file: Option<PathBuf>,
+
+    /// PEM client certificate for the OTLP metrics collector.
+    #[arg(
+        long,
+        env = "OPENSHELL_OTLP_METRICS_CERT_FILE",
+        requires = "otlp_metrics_key_file"
+    )]
+    otlp_metrics_cert_file: Option<PathBuf>,
+
+    /// PEM client key for the OTLP metrics certificate.
+    #[arg(
+        long,
+        env = "OPENSHELL_OTLP_METRICS_KEY_FILE",
+        requires = "otlp_metrics_cert_file"
+    )]
+    otlp_metrics_key_file: Option<PathBuf>,
+
+    /// Stable service.instance.id for supervisor OTLP metrics.
+    #[arg(
+        long,
+        env = "OPENSHELL_OTLP_METRICS_INSTANCE_ID",
+        value_parser = clap::builder::NonEmptyStringValueParser::new()
+    )]
+    otlp_metrics_instance_id: Option<String>,
+}
+
+impl MetricsArgs {
+    fn bind_address(
         &self,
-        mut runtime_listen: std::net::SocketAddr,
+        runtime_listen: Option<std::net::SocketAddr>,
+        managed: Option<&SupervisorMetrics>,
     ) -> Option<std::net::SocketAddr> {
-        self.metrics_bind_address.or_else(|| {
-            (self.metrics_port != 0).then(|| {
-                runtime_listen.set_port(self.metrics_port);
-                runtime_listen
+        let (bind_address, port) = managed
+            .map_or((self.metrics_bind_address, self.metrics_port), |metrics| {
+                (metrics.bind_address, metrics.port)
+            });
+        bind_address.or_else(|| {
+            (port != 0).then(|| {
+                let mut address = runtime_listen.unwrap_or_else(|| ([127, 0, 0, 1], 0).into());
+                address.set_port(port);
+                address
             })
         })
+    }
+
+    fn otlp_config<'a>(
+        &'a self,
+        gateway_name: Option<&'a str>,
+        managed: Option<&'a SupervisorMetrics>,
+        default_instance_id: impl FnOnce() -> String,
+    ) -> Result<Option<OtlpMetricsConfig<'a>>> {
+        let (endpoint, protocol, headers, tls) = if let Some(metrics) = managed {
+            let Some(otlp) = &metrics.otlp else {
+                return Ok(None);
+            };
+            (
+                otlp.endpoint.as_str(),
+                otlp.protocol,
+                otlp.headers.as_ref(),
+                otlp.tls
+                    .as_ref()
+                    .map_or_else(|| Ok(OtlpTls::default()), OtlpTlsMaterial::otlp_tls)
+                    .into_diagnostic(),
+            )
+        } else {
+            let Some(endpoint) = self.otlp_metrics_endpoint.as_deref() else {
+                return Ok(None);
+            };
+            (
+                endpoint,
+                self.otlp_metrics_protocol,
+                self.otlp_metrics_headers.as_ref(),
+                OtlpTls::from_files(
+                    self.otlp_metrics_ca_file.as_deref(),
+                    self.otlp_metrics_cert_file.as_deref(),
+                    self.otlp_metrics_key_file.as_deref(),
+                )
+                .into_diagnostic(),
+            )
+        };
+        let tls = tls.wrap_err("configure supervisor OTLP metrics TLS")?;
+        Ok(Some(OtlpMetricsConfig {
+            endpoint,
+            transport: CollectorTransport {
+                protocol: protocol.into(),
+                headers: headers.map_or_else(http::HeaderMap::new, |headers| {
+                    parse_otlp_headers(headers.expose_secret())
+                }),
+                tls: tls.into(),
+            },
+            gateway_name,
+            instance_id: self
+                .otlp_metrics_instance_id
+                .clone()
+                .unwrap_or_else(default_instance_id),
+        }))
     }
 }
 
@@ -506,6 +578,17 @@ fn backend_setup(
     })?;
     let launch = read_boundary_launch(path)?;
     Ok(Box::new(registrations.resolve(admitted_backend, launch)?))
+}
+
+fn dedicated_provider_identity(gateway_provider_tokens: bool) -> ProviderIdentitySource {
+    if gateway_provider_tokens {
+        return ProviderIdentitySource::Gateway;
+    }
+    ProviderIdentitySource::WorkloadApi(
+        std::env::var_os(openshell_core::sandbox_env::PROVIDER_SPIFFE_WORKLOAD_API_SOCKET)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from),
+    )
 }
 
 fn auth_bundle(args: &Args) -> Result<SupervisorAuthBundle> {
@@ -746,11 +829,8 @@ fn main() -> Result<()> {
         ),
     };
     // The exporters must be created inside the runtime that drives them.
-    let settings = bundle_export_settings(
-        isolation_inputs.as_ref().map(|(_, _, auth, _, _)| auth),
-        args.otlp_protocol,
-        args.otlp_ocsf_protocol,
-    );
+    let auth = isolation_inputs.as_ref().map(|(_, _, auth, _, _)| auth);
+    let settings = bundle_export_settings(auth, args.otlp_protocol, args.otlp_ocsf_protocol);
     let (otlp_provider, otlp_setup_error) = runtime.block_on(async {
         start_trace_export(
             args.otlp_endpoint.as_deref().map(export_config),
@@ -766,7 +846,8 @@ fn main() -> Result<()> {
     let otlp_layer_provider = otlp_provider.clone();
     let ocsf_layer = ocsf_export.as_ref().map(openshell_otel::OcsfOtlp::layer);
 
-    let exit_code = runtime.block_on(async move {
+    let mut metrics = None;
+    let exit_code = runtime.block_on(async {
         openshell_crypto::tls::ensure_default_provider();
         let log_push_state = if let (Some(sandbox_id), Some(endpoint), Some(credentials)) = (
             &args.sandbox_id,
@@ -825,6 +906,19 @@ fn main() -> Result<()> {
         } else if let Some(endpoint) = &args.otlp_ocsf_endpoint {
             info!(endpoint, protocol = %args.otlp_ocsf_protocol, "OTLP OCSF export enabled");
         }
+
+        let managed_metrics = isolation_inputs
+            .as_ref()
+            .and_then(|(_, _, auth, _, _)| auth.metrics.as_ref());
+        let metrics_otlp =
+            args.metrics
+                .otlp_config(args.gateway_name.as_deref(), managed_metrics, || {
+                    uuid::Uuid::new_v4().to_string()
+                })?;
+        let metrics_bind_address = args
+            .metrics
+            .bind_address(args.runtime_listen, managed_metrics);
+        metrics = Some(Exporters::start(metrics_bind_address, metrics_otlp.as_ref()).await?);
 
         let workdir = args.workdir.clone();
         let (command, interactive, await_main_process_attachment) = if !args.command.is_empty() {
@@ -921,14 +1015,7 @@ fn main() -> Result<()> {
                     ),
                     trace_context: warm_trace_context
                         .or_else(openshell_supervisor::trace_context_from_environment),
-                    provider_identity:
-                        openshell_supervisor_network::run::ProviderIdentitySource::WorkloadApi(
-                            std::env::var_os(
-                                openshell_core::sandbox_env::PROVIDER_SPIFFE_WORKLOAD_API_SOCKET,
-                            )
-                            .filter(|path| !path.is_empty())
-                            .map(PathBuf::from),
-                        ),
+                    provider_identity: dedicated_provider_identity(args.gateway_provider_tokens),
                     proxy_tls: warm_proxy_tls.unwrap_or_else(
                         openshell_supervisor_network::run::ProxyTlsFiles::from_environment,
                     ),
@@ -978,7 +1065,10 @@ fn main() -> Result<()> {
             }
         }
     });
-    // Flush spans and OCSF records before `process::exit` skips destructors.
+    // Flush exports before `process::exit` skips destructors.
+    if let Some(metrics) = metrics {
+        runtime.block_on(metrics.shutdown());
+    }
     if let Some(export) = ocsf_export {
         runtime.block_on(export.shutdown());
     }
@@ -1075,12 +1165,9 @@ fn target(
     config: &openshell_otel::OtlpExportConfig<'_>,
     settings: ExportSettings<'_>,
 ) -> Result<openshell_otel::OtlpTarget, openshell_otel::SetupError> {
-    let transport = openshell_otel::CollectorTransport {
+    let transport = CollectorTransport {
         protocol: settings.protocol.into(),
-        headers: settings
-            .headers
-            .map(openshell_otel::parse_otlp_headers)
-            .unwrap_or_default(),
+        headers: settings.headers.map(parse_otlp_headers).unwrap_or_default(),
         tls: settings
             .tls
             .map(OtlpTlsMaterial::otlp_tls)
@@ -1132,6 +1219,21 @@ fn supervisor_exit(result: Result<i32>) -> Result<i32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dedicated_spiffe_gateway_mode_is_opt_in() {
+        let default = Args::try_parse_from(["openshell-supervisor"]).unwrap();
+        let broker =
+            Args::try_parse_from(["openshell-supervisor", "--gateway-provider-tokens"]).unwrap();
+        assert!(matches!(
+            dedicated_provider_identity(default.gateway_provider_tokens),
+            ProviderIdentitySource::WorkloadApi(_)
+        ));
+        assert!(matches!(
+            dedicated_provider_identity(broker.gateway_provider_tokens),
+            ProviderIdentitySource::Gateway
+        ));
+    }
+
     #[test]
     fn bootstrap_timeout_arguments_reject_invalid_values() {
         assert_eq!(
@@ -1382,6 +1484,97 @@ mod tests {
     }
 
     #[test]
+    fn dedicated_metrics_use_loopback_and_configured_otlp_identity() {
+        test_environment::Environment::new()
+            .remove("OPENSHELL_METRICS_BIND_ADDRESS")
+            .remove("OPENSHELL_OTLP_METRICS_CA_FILE")
+            .remove("OPENSHELL_OTLP_METRICS_CERT_FILE")
+            .remove("OPENSHELL_OTLP_METRICS_KEY_FILE")
+            .run(|| {
+                let args = Args::try_parse_from([
+                    "openshell-supervisor",
+                    "--mode=dedicated",
+                    "--metrics-port=9191",
+                    "--otlp-metrics-endpoint=http://localhost:4318",
+                    "--otlp-metrics-protocol=http/protobuf",
+                    "--otlp-metrics-instance-id=test-process",
+                ])
+                .unwrap();
+                assert_eq!(
+                    args.metrics.bind_address(args.runtime_listen, None),
+                    Some("127.0.0.1:9191".parse().unwrap())
+                );
+                let otlp = args
+                    .metrics
+                    .otlp_config(None, None, || panic!("use the configured instance ID"))
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(otlp.endpoint, "http://localhost:4318");
+                assert_eq!(otlp.instance_id, "test-process");
+            });
+    }
+
+    #[test]
+    fn managed_metrics_match_direct_launch_and_enable_each_export_independently() {
+        use openshell_core::jwt::SupervisorMetricsOtlp;
+
+        test_environment::Environment::new()
+            .remove("OPENSHELL_METRICS_BIND_ADDRESS")
+            .remove("OPENSHELL_OTLP_METRICS_CA_FILE")
+            .remove("OPENSHELL_OTLP_METRICS_CERT_FILE")
+            .remove("OPENSHELL_OTLP_METRICS_KEY_FILE")
+            .run(|| {
+                let args = Args::try_parse_from([
+                    "openshell-supervisor",
+                    "--metrics-port=9191",
+                    "--otlp-metrics-endpoint=http://localhost:4318",
+                    "--otlp-metrics-protocol=http/protobuf",
+                    "--otlp-metrics-headers=authorization=smoke",
+                    "--otlp-metrics-instance-id=process",
+                ])
+                .unwrap();
+                let mut managed = SupervisorMetrics {
+                    bind_address: None,
+                    port: 9191,
+                    otlp: Some(SupervisorMetricsOtlp {
+                        endpoint: "http://localhost:4318".into(),
+                        protocol: OtlpProtocol::HttpProtobuf,
+                        headers: Some(SecretOtlpHeaders::new("authorization=smoke".into())),
+                        tls: None,
+                    }),
+                };
+                assert_eq!(
+                    args.metrics.bind_address(None, Some(&managed)),
+                    args.metrics.bind_address(None, None)
+                );
+                let standalone = args
+                    .metrics
+                    .otlp_config(None, None, String::new)
+                    .unwrap()
+                    .unwrap();
+                let configured = args
+                    .metrics
+                    .otlp_config(None, Some(&managed), String::new)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(configured.endpoint, standalone.endpoint);
+                assert_eq!(configured.transport.protocol, standalone.transport.protocol);
+                assert_eq!(configured.transport.headers, standalone.transport.headers);
+                assert_eq!(configured.instance_id, standalone.instance_id);
+                managed.port = 0;
+                assert_eq!(args.metrics.bind_address(None, Some(&managed)), None);
+                managed.port = 9191;
+                managed.otlp = None;
+                assert!(
+                    args.metrics
+                        .otlp_config(None, Some(&managed), String::new)
+                        .unwrap()
+                        .is_none()
+                );
+            });
+    }
+
+    #[test]
     fn shared_metrics_port_uses_runtime_listen_address() {
         test_environment::Environment::new()
             .set("OPENSHELL_METRICS_PORT", "9191")
@@ -1390,13 +1583,13 @@ mod tests {
                 let args = Args::try_parse_from(["openshell-supervisor"]).unwrap();
                 let runtime_listen = "[::]:5500".parse().unwrap();
                 assert_eq!(
-                    args.shared_metrics_bind_address(runtime_listen),
+                    args.metrics.bind_address(Some(runtime_listen), None),
                     Some("[::]:9191".parse().unwrap())
                 );
 
                 let args =
                     Args::try_parse_from(["openshell-supervisor", "--metrics-port", "0"]).unwrap();
-                assert_eq!(args.shared_metrics_bind_address(runtime_listen), None);
+                assert_eq!(args.metrics.bind_address(Some(runtime_listen), None), None);
             });
     }
 
@@ -1408,7 +1601,7 @@ mod tests {
             .run(|| {
                 let runtime_listen = "0.0.0.0:5500".parse().unwrap();
                 let args = Args::try_parse_from(["openshell-supervisor"]).unwrap();
-                assert_eq!(args.shared_metrics_bind_address(runtime_listen), None);
+                assert_eq!(args.metrics.bind_address(Some(runtime_listen), None), None);
 
                 let args = Args::try_parse_from([
                     "openshell-supervisor",
@@ -1417,7 +1610,7 @@ mod tests {
                 ])
                 .unwrap();
                 assert_eq!(
-                    args.shared_metrics_bind_address(runtime_listen),
+                    args.metrics.bind_address(Some(runtime_listen), None),
                     Some("127.0.0.1:9091".parse().unwrap())
                 );
 
@@ -1430,7 +1623,7 @@ mod tests {
                 ])
                 .unwrap();
                 assert_eq!(
-                    args.shared_metrics_bind_address(runtime_listen),
+                    args.metrics.bind_address(Some(runtime_listen), None),
                     Some("127.0.0.1:9091".parse().unwrap())
                 );
             });
@@ -1445,14 +1638,14 @@ mod tests {
                 let runtime_listen = "0.0.0.0:5500".parse().unwrap();
                 let args = Args::try_parse_from(["openshell-supervisor"]).unwrap();
                 assert_eq!(
-                    args.shared_metrics_bind_address(runtime_listen),
+                    args.metrics.bind_address(Some(runtime_listen), None),
                     Some("127.0.0.1:9090".parse().unwrap())
                 );
             });
     }
 
     #[test]
-    fn shared_metrics_headers_are_redacted_in_debug_output() {
+    fn metrics_headers_are_redacted_in_debug_output() {
         test_environment::Environment::new()
             .set(
                 "OPENSHELL_OTLP_METRICS_HEADERS",
@@ -1461,7 +1654,11 @@ mod tests {
             .run(|| {
                 let args = Args::try_parse_from(["openshell-supervisor"]).unwrap();
                 assert_eq!(
-                    args.otlp_metrics_headers.as_ref().unwrap().expose_secret(),
+                    args.metrics
+                        .otlp_metrics_headers
+                        .as_ref()
+                        .unwrap()
+                        .expose_secret(),
                     "authorization=Bearer%20test-value"
                 );
                 assert!(!format!("{args:?}").contains("test-value"));
@@ -1574,6 +1771,7 @@ mod tests {
             traces_otlp_tls: Some(1),
             ocsf_otlp_tls: Some(0),
             agent_otlp_tls: None,
+            metrics: None,
         };
 
         let summary = |settings: ExportSettings<'_>| {

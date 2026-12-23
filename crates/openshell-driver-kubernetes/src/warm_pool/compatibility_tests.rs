@@ -19,11 +19,8 @@ async fn compatibility_uses_effective_workload_and_ignores_inventory_policy() {
         .config
         .allowed_pod_annotations
         .push("example.com/*".into());
-    driver.config.warm_pool.enabled = false;
-    driver.config.warm_pool.revision += 1;
     driver.config.warm_pool.max_size += 1;
-    pool.revision += 1;
-    pool.target_size = 1;
+    pool.desired.as_mut().unwrap().target_size = 1;
     pool.max_size += 1;
     pool.max_age_secs += 1;
     pool.preparation_timeout_secs += 1;
@@ -32,7 +29,15 @@ async fn compatibility_uses_effective_workload_and_ignores_inventory_policy() {
         original
     );
 
-    pool.spec.template.as_mut().unwrap().image.clear();
+    pool.desired
+        .as_mut()
+        .unwrap()
+        .spec
+        .template
+        .as_mut()
+        .unwrap()
+        .image
+        .clear();
     let fallback = driver.warm_pool_fingerprint(&pool, &trust).await.unwrap();
     driver.config.default_image = "used-default:v3".into();
     assert_ne!(
@@ -118,7 +123,15 @@ async fn compatibility_changes_with_runtime_shape_and_trust() {
         );
     }
     let mut changed_pool = pool.clone();
-    changed_pool.spec.template.as_mut().unwrap().image = "workload:v2".into();
+    changed_pool
+        .desired
+        .as_mut()
+        .unwrap()
+        .spec
+        .template
+        .as_mut()
+        .unwrap()
+        .image = "workload:v2".into();
     assert_ne!(
         driver
             .warm_pool_fingerprint(&changed_pool, &trust)
@@ -128,6 +141,9 @@ async fn compatibility_changes_with_runtime_shape_and_trust() {
     );
     changed_pool = pool.clone();
     changed_pool
+        .desired
+        .as_mut()
+        .unwrap()
         .spec
         .environment
         .insert("TASK_ENV".into(), "changed".into());
@@ -186,21 +202,33 @@ async fn compatibility_canonicalizes_environment_and_uses_overridden_values() {
     let driver = fixture(Arc::new(Mutex::new(State::default())));
     let mut pool = pool_config();
     let trust = request().trust;
-    pool.spec
+    pool.desired
+        .as_mut()
+        .unwrap()
+        .spec
         .environment
         .extend([("A".into(), "one".into()), ("B".into(), "two".into())]);
-    pool.spec
+    pool.desired
+        .as_mut()
+        .unwrap()
+        .spec
         .template
         .as_mut()
         .unwrap()
         .environment
         .insert("A".into(), "overridden".into());
     let original = driver.warm_pool_fingerprint(&pool, &trust).await.unwrap();
-    pool.spec.environment.clear();
-    pool.spec
+    pool.desired.as_mut().unwrap().spec.environment.clear();
+    pool.desired
+        .as_mut()
+        .unwrap()
+        .spec
         .environment
         .extend([("B".into(), "two".into()), ("A".into(), "one".into())]);
-    pool.spec
+    pool.desired
+        .as_mut()
+        .unwrap()
+        .spec
         .template
         .as_mut()
         .unwrap()
@@ -227,100 +255,57 @@ fn sessions(state: &Arc<Mutex<State>>) -> Vec<SandboxSessionId> {
 }
 
 #[tokio::test]
-async fn policy_revision_preserves_compatible_spares_and_fences_stale_replicas() {
+async fn limit_changes_keep_compatible_spares_and_runtime_changes_replace_them() {
     let state = Arc::new(Mutex::new(State::default()));
     let driver = fixture(state.clone());
     let mut pool = pool_config();
     driver.reconcile_warm_pool(&pool).await.unwrap();
     let original = sessions(&state);
     pool.max_size = 3;
-    assert!(driver.reconcile_warm_pool(&pool).await.unwrap().suspended);
-    assert_eq!(sessions(&state), original);
-    pool.revision += 1;
+    pool.max_age_secs += 60;
     let report = driver.reconcile_warm_pool(&pool).await.unwrap();
-    assert!(!report.suspended);
+    assert!(!report.paused);
     assert_eq!(report.retiring, 0);
     assert_eq!(sessions(&state), original);
-    assert!(
-        driver
-            .reconcile_warm_pool(&pool_config())
-            .await
-            .unwrap()
-            .suspended
-    );
 
-    // A new runtime image still needs a revision and replaces incompatible spares.
     let mut upgraded = driver.clone();
     upgraded.config.sandbox_runtime_image = "runtime:v2".into();
-    assert!(upgraded.reconcile_warm_pool(&pool).await.unwrap().suspended);
-    assert_eq!(sessions(&state), original);
-    pool.revision += 1;
     permit_next_attempt(&state);
-    assert_eq!(
-        upgraded.reconcile_warm_pool(&pool).await.unwrap().retiring,
-        2
-    );
+    let report = upgraded.reconcile_warm_pool(&pool).await.unwrap();
+    assert!(!report.paused);
+    assert_eq!(report.retiring, 2);
+    for _ in 0..3 {
+        permit_next_attempt(&state);
+        upgraded.reconcile_warm_pool(&pool).await.unwrap();
+    }
+    let replaced = sessions(&state);
+    assert_eq!(replaced.len(), 2);
+    assert!(replaced.iter().all(|session| !original.contains(session)));
 }
 
 #[tokio::test]
-async fn mismatch_uses_recorded_expiry_and_original_epoch_without_refilling() {
+async fn trust_rotation_retires_with_the_original_epoch_then_refills() {
     let state = Arc::new(Mutex::new(State::default()));
     let driver = fixture(state.clone());
     let pool = pool_config();
     driver.reconcile_warm_pool(&pool).await.unwrap();
-    {
-        let mut state = state.lock().unwrap();
-        state.public_trust.as_mut().unwrap()["auth_epoch"] = json!(2);
-        // One preparation expired under the recorded 120-second timeout;
-        // the other must survive this replica's locally shorter timeout.
-        let entries = &mut state.journal.as_mut().unwrap().state.entries;
-        entries[0].created_at_ms -= 130_000;
-        entries[1].created_at_ms -= 40_000;
-    }
-    let mut changed = pool.clone();
-    changed.preparation_timeout_secs = 30;
-    permit_next_attempt(&state);
-    let report = driver.reconcile_warm_pool(&changed).await.unwrap();
-    assert!(report.suspended);
-    assert_eq!((report.retiring, report.failed), (1, 0));
-    for _ in 0..3 {
+    let original = sessions(&state);
+    state.lock().unwrap().public_trust.as_mut().unwrap()["auth_epoch"] = json!(2);
+    for _ in 0..4 {
         permit_next_attempt(&state);
-        driver.reconcile_warm_pool(&changed).await.unwrap();
+        assert_eq!(driver.reconcile_warm_pool(&pool).await.unwrap().failed, 0);
     }
-    assert_eq!(sessions(&state).len(), 1);
+    let state = state.lock().unwrap();
     assert!(
         state
-            .lock()
-            .unwrap()
             .retired
             .values()
             .all(|r| r.auth_epoch == CredentialEpoch::new(1).unwrap())
     );
-}
-
-#[tokio::test]
-async fn mismatched_disable_drains_and_requires_new_revision_to_reenable() {
-    let state = Arc::new(Mutex::new(State::default()));
-    let driver = fixture(state.clone());
-    let mut pool = pool_config();
-    driver.reconcile_warm_pool(&pool).await.unwrap();
-    let mut disabled = driver.clone();
-    disabled.config.sandbox_runtime_image = "runtime:v2".into();
-    disabled.config.warm_pool.enabled = false;
-    pool.target_size = 0;
-    assert!(disabled.reconcile_warm_pool(&pool).await.unwrap().suspended);
-    assert!(!sessions(&state).is_empty());
-    pool.revision += 1;
-    for _ in 0..4 {
-        permit_next_attempt(&state);
-        assert_eq!(disabled.reconcile_warm_pool(&pool).await.unwrap().failed, 0);
-    }
-    assert!(sessions(&state).is_empty());
-    let report = driver.reconcile_warm_pool(&pool_config()).await.unwrap();
-    assert!(report.suspended);
-    assert!(sessions(&state).is_empty());
-    pool = pool_config();
-    pool.revision += 2;
-    assert!(!driver.reconcile_warm_pool(&pool).await.unwrap().suspended);
-    assert_eq!(sessions(&state).len(), 2);
+    let entries = &state.journal.as_ref().unwrap().state.entries;
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().all(|entry| {
+        !original.contains(&entry.session_id)
+            && entry.auth_epoch == Some(CredentialEpoch::new(2).unwrap())
+    }));
 }

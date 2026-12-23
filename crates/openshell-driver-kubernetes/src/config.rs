@@ -351,6 +351,14 @@ where
     Ok(value)
 }
 
+/// Identity used for dynamic SPIFFE provider grants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderSpiffeIdentitySource {
+    WorkloadApi,
+    Gateway,
+}
+
 /// Scope of a shared supervisor deployment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -447,14 +455,11 @@ fn is_dns_label(value: &str) -> bool {
 /// Each pass may run this many Kubernetes operations concurrently per pool.
 pub const MAX_REFILL_PER_PASS: u32 = 64;
 
-/// Operator limits for template-driven spare capacity. Pools stay off until an
-/// operator sets `enabled`; templates then supply the workload and desired count.
+/// Operator limits for template-driven spare capacity. Templates supply the
+/// workload and desired count.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WarmPoolSettings {
-    pub enabled: bool,
-    /// Increment when changing pool policy or effective runtime configuration.
-    pub revision: u64,
     /// Per-template bound, including provisioning and deleting spares.
     pub max_size: u32,
     pub max_age_secs: u64,
@@ -462,18 +467,31 @@ pub struct WarmPoolSettings {
     /// Pool operations (new spares, resumptions, retirements) started per
     /// template on each reconcile pass. Local pacing, not journal policy.
     pub refill_per_pass: u32,
+    /// Removed settings, accepted so earlier configurations still load.
+    #[serde(rename = "enabled", skip_serializing)]
+    removed_enabled: Option<bool>,
+    #[serde(rename = "revision", skip_serializing)]
+    removed_revision: Option<u64>,
 }
 
 impl Default for WarmPoolSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
-            revision: 1,
             max_size: 16,
             max_age_secs: 3600,
             preparation_timeout_secs: 300,
             refill_per_pass: 4,
+            removed_enabled: None,
+            removed_revision: None,
         }
+    }
+}
+
+impl WarmPoolSettings {
+    /// The configuration still sets `enabled` or `revision`, which are ignored.
+    #[must_use]
+    pub fn has_removed_settings(&self) -> bool {
+        self.removed_enabled.is_some() || self.removed_revision.is_some()
     }
 }
 
@@ -482,23 +500,39 @@ impl Default for WarmPoolSettings {
 pub struct WarmPoolConfig {
     pub name: String,
     pub workspace: String,
-    pub revision: u64,
-    pub target_size: u32,
     pub max_size: u32,
     pub max_age_secs: u64,
     pub preparation_timeout_secs: u64,
     pub refill_per_pass: u32,
+    /// `None` once the template is gone: the pool drains every unclaimed spare.
+    pub desired: Option<ActiveWarmPool>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveWarmPool {
+    pub target_size: u32,
     pub spec: openshell_core::proto::compute::v1::DriverSandboxSpec,
 }
 
 impl WarmPoolConfig {
+    #[must_use]
+    pub fn draining(&self) -> bool {
+        self.desired.is_none()
+    }
+
+    #[must_use]
+    pub fn target_size(&self) -> u32 {
+        self.desired
+            .as_ref()
+            .map_or(0, |desired| desired.target_size)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if !is_dns_label(&self.name)
             || !is_dns_label(&self.workspace)
-            || self.revision == 0
             || self.max_size == 0
             || self.max_size > 256
-            || self.target_size > self.max_size
+            || self.target_size() > self.max_size
             || !(60..=86_400).contains(&self.max_age_secs)
             || !(30..=3600).contains(&self.preparation_timeout_secs)
             || self.preparation_timeout_secs > self.max_age_secs
@@ -510,11 +544,44 @@ impl WarmPoolConfig {
     }
 }
 
+/// Administrator-owned admission contract for one injected, trusted sidecar.
+/// Presence opts in; sandbox requests cannot supply or override this contract.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrustedSidecarConfig {
+    pub name: String,
+    pub image: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub token_volume: String,
+    pub token_audience: String,
+    pub token_path: String,
+    pub token_mount_path: String,
+    pub max_token_expiration_seconds: u32,
+    /// Workload-denied destination ports, including sidecar management listeners.
+    #[serde(default)]
+    pub protected_ports: Vec<u16>,
+    /// Exact volume names the sidecar may mount. Private unless listed below.
+    pub allowed_volumes: Vec<String>,
+    /// Public metadata/CA volumes that may also be mounted by other containers.
+    #[serde(default)]
+    pub shared_volumes: Vec<String>,
+    #[serde(default)]
+    pub pod_labels: BTreeMap<String, String>,
+    #[serde(default)]
+    pub pod_annotations: BTreeMap<String, String>,
+    /// Control-plane DNS aliases; bootstrap `NetworkPolicy` remains operator-owned.
+    #[serde(default)]
+    pub host_aliases: BTreeMap<String, std::net::Ipv4Addr>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct KubernetesComputeConfig {
-    /// Template-driven spare capacity, disabled by default.
+    /// Experimental, administrator-approved injected sidecar; absent by default.
+    pub trusted_sidecar: Option<TrustedSidecarConfig>,
+    /// Limits for template-driven spare capacity.
     pub warm_pool: WarmPoolSettings,
     /// Supervise new sandbox generations with one supervisor shared by the
     /// gateway instead of a supervisor Pod per sandbox. Existing generations
@@ -703,7 +770,11 @@ pub struct KubernetesComputeConfig {
     /// this token within a few seconds of pod start, so any value at
     /// the floor is sufficient. Default 3600.
     pub sa_token_ttl_secs: i64,
-    /// SPIFFE Workload API socket path mounted into sandbox pods for dynamic
+    /// Dedicated supervisors default to the Workload API. Shared supervisors
+    /// always request final provider tokens from the gateway.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_spiffe_identity_source: Option<ProviderSpiffeIdentitySource>,
+    /// SPIFFE Workload API socket path mounted into dedicated supervisors for dynamic
     /// provider token grants. Empty disables provider token-grant SPIFFE
     /// material.
     #[serde(
@@ -757,6 +828,7 @@ pub const ANNOTATION_SCC_SUPPLEMENTAL_GROUPS: &str = "openshift.io/sa.scc.supple
 impl Default for KubernetesComputeConfig {
     fn default() -> Self {
         Self {
+            trusted_sidecar: None,
             warm_pool: WarmPoolSettings::default(),
             supervisor_topology: None,
             shared_supervisor: None,
@@ -812,6 +884,7 @@ impl Default for KubernetesComputeConfig {
             allowed_pod_annotations: Vec::new(),
             allowed_pod_labels: Vec::new(),
             sa_token_ttl_secs: 3600,
+            provider_spiffe_identity_source: None,
             provider_spiffe_workload_api_socket_path: String::new(),
             sandbox_uid: None,
             sandbox_gid: None,
@@ -822,27 +895,20 @@ impl Default for KubernetesComputeConfig {
 impl KubernetesComputeConfig {
     pub fn validate_warm_pools(&self) -> Result<(), String> {
         let pool = &self.warm_pool;
-        if pool.enabled
-            && self.shared_supervisor.is_none()
-            && self.sandbox_runtime.boundary_port == crate::sandbox_runtime::CONTROL_HEALTH_PORT
-        {
-            return Err("dedicated warm supervisors reserve port 5501 for readiness; choose another sandbox_runtime.boundary_port".into());
-        }
-        if pool.revision == 0
-            || pool.revision == u64::MAX
-            || pool.max_size == 0
+        if pool.max_size == 0
             || pool.max_size > 256
             || !(60..=86_400).contains(&pool.max_age_secs)
             || !(30..=3600).contains(&pool.preparation_timeout_secs)
             || pool.preparation_timeout_secs > pool.max_age_secs
             || !(1..=MAX_REFILL_PER_PASS).contains(&pool.refill_per_pass)
         {
-            return Err("warm_pool requires a positive revision below u64::MAX, max_size 1..256, age 60..86400s, preparation timeout 30..3600s <= age, and refill_per_pass 1..64".into());
+            return Err("warm_pool requires max_size 1..256, age 60..86400s, preparation timeout 30..3600s <= age, and refill_per_pass 1..64".into());
         }
         Ok(())
     }
     /// Validate startup configuration without connecting to Kubernetes.
     pub fn validate_configuration(&self) -> Result<(), String> {
+        self.validate_trusted_sidecar()?;
         self.validate_bootstrap_windows()?;
         self.validate_warm_pools()?;
         self.validate_supervisor_topology()?;
@@ -956,6 +1022,10 @@ impl KubernetesComputeConfig {
                     return Err(
                         "shared_supervisor requires supervisor_topology=gateway or node".into(),
                     );
+                }
+                if self.sandbox_runtime.boundary_port == crate::sandbox_runtime::CONTROL_HEALTH_PORT
+                {
+                    return Err("dedicated supervisors reserve port 5501 for readiness; choose another sandbox_runtime.boundary_port".into());
                 }
                 Ok(())
             }
@@ -1096,6 +1166,20 @@ impl KubernetesComputeConfig {
         }
     }
 
+    pub(crate) fn dedicated_provider_identity(
+        &self,
+    ) -> Option<crate::sandbox_runtime::ProviderIdentity<'_>> {
+        use crate::sandbox_runtime::ProviderIdentity;
+        if self.provider_spiffe_identity_source == Some(ProviderSpiffeIdentitySource::Gateway) {
+            Some(ProviderIdentity::Gateway)
+        } else {
+            self.provider_spiffe_enabled()
+                .then_some(ProviderIdentity::WorkloadApi(
+                    &self.provider_spiffe_workload_api_socket_path,
+                ))
+        }
+    }
+
     #[must_use]
     pub fn provider_spiffe_enabled(&self) -> bool {
         !self
@@ -1104,7 +1188,40 @@ impl KubernetesComputeConfig {
             .is_empty()
     }
 
+    /// Check cross-table requirements during gateway preflight and startup.
+    pub fn validate_spiffe_broker(
+        &self,
+        configured: bool,
+        gateway_tls: bool,
+    ) -> Result<(), String> {
+        if !configured {
+            if self.provider_spiffe_identity_source == Some(ProviderSpiffeIdentitySource::Gateway) {
+                return Err("provider_spiffe_identity_source=gateway requires openshell.gateway.spiffe_broker".into());
+            }
+            if self.supervisor_topology.is_some() && self.provider_spiffe_enabled() {
+                return Err("shared supervisor SPIFFE grants require spiffe_broker; remove provider_spiffe_workload_api_socket_path from the shared supervisor".into());
+            }
+        }
+        if self.provider_spiffe_identity_source == Some(ProviderSpiffeIdentitySource::Gateway)
+            && self.supervisor_topology.is_none()
+            && (!gateway_tls
+                || crate::sandbox_runtime::gateway_tls_server_name(&self.grpc_endpoint).is_none())
+        {
+            return Err("provider_spiffe_identity_source=gateway requires gateway TLS and an HTTPS grpc_endpoint".into());
+        }
+        Ok(())
+    }
+
     pub fn validate_provider_spiffe_workload_api_socket_path(&self) -> Result<(), String> {
+        match self.provider_spiffe_identity_source {
+            Some(ProviderSpiffeIdentitySource::WorkloadApi) if self.supervisor_topology.is_some() =>
+                return Err("provider_spiffe_identity_source=workload_api requires dedicated supervisors".into()),
+            Some(ProviderSpiffeIdentitySource::WorkloadApi) if !self.provider_spiffe_enabled() =>
+                return Err("provider_spiffe_identity_source=workload_api requires provider_spiffe_workload_api_socket_path".into()),
+            Some(ProviderSpiffeIdentitySource::Gateway) if self.provider_spiffe_enabled() =>
+                return Err("provider_spiffe_identity_source=gateway conflicts with provider_spiffe_workload_api_socket_path".into()),
+            _ => {}
+        }
         validate_provider_spiffe_workload_api_socket_path_value(
             &self.provider_spiffe_workload_api_socket_path,
         )
@@ -1633,12 +1750,26 @@ mod tests {
     }
 
     #[test]
-    fn dedicated_warm_boundary_cannot_use_readiness_port() {
+    fn dedicated_boundary_cannot_use_readiness_port() {
         let mut config = KubernetesComputeConfig::default();
+        assert!(config.validate_configuration().is_ok());
         config.sandbox_runtime.boundary_port = crate::sandbox_runtime::CONTROL_HEALTH_PORT;
+        assert!(
+            config
+                .validate_configuration()
+                .unwrap_err()
+                .contains("5501")
+        );
+    }
+
+    #[test]
+    fn removed_warm_pool_settings_still_load() {
+        let config: KubernetesComputeConfig =
+            toml::from_str("[warm_pool]\nenabled = true\nrevision = 3\nmax_size = 2\n").unwrap();
+        assert_eq!(config.warm_pool.max_size, 2);
+        assert!(config.warm_pool.has_removed_settings());
         assert!(config.validate_warm_pools().is_ok());
-        config.warm_pool.enabled = true;
-        assert!(config.validate_warm_pools().unwrap_err().contains("5501"));
+        assert!(toml::from_str::<KubernetesComputeConfig>("[warm_pool]\ntarget = 1\n").is_err());
     }
 
     #[test]
@@ -2195,6 +2326,69 @@ mod tests {
         let cfg: KubernetesComputeConfig = serde_json::from_value(json).unwrap();
         assert_eq!(cfg.supervisor_runtime_class_name, "kata-supervisor");
         assert!(cfg.default_runtime_class_name.is_empty());
+    }
+
+    #[test]
+    fn provider_spiffe_identity_source_validation() {
+        use ProviderSpiffeIdentitySource::{Gateway, WorkloadApi};
+
+        assert!(
+            toml::from_str::<KubernetesComputeConfig>("provider_spiffe_identity_source = 'auto'")
+                .is_err()
+        );
+        let mut cfg: KubernetesComputeConfig =
+            toml::from_str("provider_spiffe_identity_source = 'gateway'").unwrap();
+        assert_eq!(cfg.provider_spiffe_identity_source, Some(Gateway));
+        assert!(
+            cfg.validate_spiffe_broker(false, true)
+                .unwrap_err()
+                .contains("spiffe_broker")
+        );
+        cfg.grpc_endpoint = "http://gateway:8080".into();
+        assert!(
+            cfg.validate_spiffe_broker(true, true)
+                .unwrap_err()
+                .contains("HTTPS")
+        );
+        cfg.grpc_endpoint = "https://gateway:8080".into();
+        assert!(
+            cfg.validate_spiffe_broker(true, false)
+                .unwrap_err()
+                .contains("TLS")
+        );
+        cfg.validate_spiffe_broker(true, true).unwrap();
+        cfg.validate_provider_spiffe_workload_api_socket_path()
+            .unwrap();
+        cfg.provider_spiffe_workload_api_socket_path = "/spiffe/agent.sock".into();
+        assert!(
+            cfg.validate_provider_spiffe_workload_api_socket_path()
+                .unwrap_err()
+                .contains("conflicts")
+        );
+        cfg.provider_spiffe_identity_source = Some(WorkloadApi);
+        cfg.validate_provider_spiffe_workload_api_socket_path()
+            .unwrap();
+        cfg.provider_spiffe_workload_api_socket_path.clear();
+        assert!(
+            cfg.validate_provider_spiffe_workload_api_socket_path()
+                .unwrap_err()
+                .contains("socket_path")
+        );
+        for topology in [SupervisorTopology::Gateway, SupervisorTopology::Node] {
+            cfg.supervisor_topology = Some(topology);
+            cfg.provider_spiffe_identity_source = Some(WorkloadApi);
+            assert!(
+                cfg.validate_provider_spiffe_workload_api_socket_path()
+                    .unwrap_err()
+                    .contains("dedicated")
+            );
+            cfg.provider_spiffe_identity_source = Some(Gateway);
+            cfg.validate_spiffe_broker(true, true).unwrap();
+            cfg.validate_provider_spiffe_workload_api_socket_path()
+                .unwrap();
+            cfg.provider_spiffe_identity_source = None;
+            cfg.validate_spiffe_broker(false, true).unwrap();
+        }
     }
 
     #[test]

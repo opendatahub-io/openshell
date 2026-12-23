@@ -4,25 +4,23 @@
 //! gRPC transport stack: channel construction and the insecure-TLS connector.
 
 use crate::config::{AuthConfig, ClientConfig};
-use crate::edge_tunnel;
+use crate::edge_tunnel::EdgeTunnel;
 use crate::error::{Result, SdkError};
 use rustls::{
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     pki_types::{CertificateDer, ServerName, UnixTime},
 };
-use std::collections::HashMap;
 use std::future::Future;
-use std::net::SocketAddr;
-use std::sync::OnceLock;
 use std::time::Duration;
-use tokio::sync::Mutex;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity};
-use tracing::debug;
 
 /// Inspect typed TLS failures before falling back to an untyped `InvalidData` error.
 pub(crate) fn is_definitive_transport_error(mut error: &(dyn std::error::Error + 'static)) -> bool {
     let mut invalid_data = false;
     loop {
+        if matches!(error.downcast_ref::<SdkError>(), Some(SdkError::Tls { .. })) {
+            return true;
+        }
         if let Some(error) = error.downcast_ref::<rustls::Error>() {
             return matches!(
                 error,
@@ -107,37 +105,22 @@ fn standard_endpoint(uri: String) -> Result<Endpoint> {
         .map_err(|e| SdkError::invalid_config(format!("invalid gateway URL: {e}")))
 }
 
-// ── Edge tunnel registry ─────────────────────────────────────────────
-// Each distinct edge-authenticated gateway gets its own local proxy
-// instead of reusing the first gateway touched in the current process.
-static EDGE_TUNNEL_ADDRS: OnceLock<Mutex<HashMap<(String, String), SocketAddr>>> = OnceLock::new();
+/// Open a gRPC channel over an edge-authenticated WebSocket tunnel.
+pub async fn build_edge_channel(gateway: &str, token: &str) -> Result<Channel> {
+    use std::sync::Arc;
 
-/// Look up (or start) the local tunnel proxy for an edge-authenticated
-/// gateway. Subsequent calls with the same `(server, token)` reuse the
-/// existing proxy.
-async fn edge_tunnel_addr(server: &str, token: &str) -> Result<SocketAddr> {
-    let key = (server.to_string(), token.to_string());
-    let registry = EDGE_TUNNEL_ADDRS.get_or_init(|| Mutex::new(HashMap::new()));
-
-    {
-        let addrs = registry.lock().await;
-        if let Some(addr) = addrs.get(&key).copied() {
-            return Ok(addr);
-        }
-    }
-
-    let proxy = edge_tunnel::start_tunnel_proxy(server, token).await?;
-    debug!(
-        local_addr = %proxy.local_addr,
-        server,
-        "edge tunnel proxy started, routing gRPC through local proxy"
-    );
-
-    let mut addrs = registry.lock().await;
-    Ok(*addrs.entry(key).or_insert(proxy.local_addr))
+    let tunnel = Arc::new(EdgeTunnel::new(gateway, token)?);
+    let connector = tower::service_fn(move |_| {
+        let tunnel = Arc::clone(&tunnel);
+        async move { tunnel.connect().await.map(hyper_util::rt::TokioIo::new) }
+    });
+    // The connector supplies the stream. Keep the inner HTTP/2 authority local
+    // and let the WebSocket handle TLS to the edge.
+    standard_endpoint("http://127.0.0.1".to_owned())?
+        .connect_with_connector(connector)
+        .await
+        .map_err(connection_error)
 }
-
-// ── Channel construction ─────────────────────────────────────────────
 
 /// Open a gRPC channel to the gateway described by `config`.
 ///
@@ -149,7 +132,7 @@ async fn edge_tunnel_addr(server: &str, token: &str) -> Result<SocketAddr> {
 /// | `gateway` scheme | `auth` | `insecure_skip_verify` | TLS handling |
 /// |------------------|--------|------------------------|-------------|
 /// | `http://` | (any)  | (any) | plaintext, ignore tls |
-/// | `https://` | `Some(EdgeJwt)` | (any) | tunnel proxy + plaintext to local proxy |
+/// | `https://` | `Some(EdgeJwt)` | (any) | HTTP/2 over an edge-authenticated WebSocket |
 /// | `https://` | (any) | `true` | `InsecureTlsConnector`, no verification |
 /// | `https://` | `Some(Oidc)` or `None` | `false` | tonic TLS, optionally pin `ca_cert` and present `client_identity` |
 pub async fn build_channel(config: &ClientConfig) -> Result<Channel> {
@@ -169,13 +152,9 @@ pub async fn build_channel(config: &ClientConfig) -> Result<Channel> {
         )));
     }
 
-    // Branch 2 — Cloudflare Access edge JWT: tunnel proxy + plaintext-to-local.
+    // Branch 2 — Cloudflare Access edge JWT.
     if let Some(AuthConfig::EdgeJwt(token)) = &config.auth {
-        let local_addr = edge_tunnel_addr(gateway, token).await?;
-        return standard_endpoint(format!("http://{local_addr}"))?
-            .connect()
-            .await
-            .map_err(|error| SdkError::connect(transport_error_message(&error)));
+        return build_edge_channel(gateway, token).await;
     }
 
     // Branch 3 — insecure TLS (skip cert verification): swap the scheme to

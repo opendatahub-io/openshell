@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# Only callers with a client certificate (or, where configured, an OIDC
+# token) are users; the base values let anyone in. For k3s-tls.
+server:
+  auth:
+    allowUnauthenticatedUsers: false

@@ -464,6 +464,8 @@ a workspace. For membership commands, refer to
 
 For gateways behind a reverse proxy that handles authentication (e.g. Cloudflare Access), the CLI uses a browser-based login flow and routes traffic through a WebSocket tunnel. The tunnel is disabled by default; enable it with `enable_websocket_tunnel = true` under `[openshell.gateway]` (Helm: `server.enableWebsocketTunnel=true`).
 
+The tunnel accepts native clients and rejects upgrades that carry an `Origin` header. Configure the reverse proxy to preserve this header when present.
+
 **Registration flow** (`openshell gateway add https://gateway.example.com`):
 
 1. The CLI stores gateway metadata with the edge authentication mode.
@@ -474,11 +476,9 @@ For gateways behind a reverse proxy that handles authentication (e.g. Cloudflare
 
 **Connection flow** (subsequent commands):
 
-1. The CLI starts a local proxy that listens on an ephemeral port.
-2. The proxy opens a WebSocket connection (`wss://`) to the gateway, attaching the stored bearer token in the upgrade headers.
-3. The reverse proxy authenticates the WebSocket upgrade request.
-4. The gateway bridges the WebSocket into the same service that handles direct mTLS connections.
-5. CLI commands send requests through the local proxy as plaintext HTTP/2 over the tunnel.
+1. The CLI opens a WebSocket connection (`wss://`) to the gateway with the stored token in the upgrade headers.
+2. The reverse proxy authenticates the upgrade request.
+3. The CLI sends gRPC requests over the WebSocket. The gateway routes them to the same service that handles direct connections.
 
 This is transparent to the user. All CLI commands work the same regardless of whether the gateway uses mTLS, OIDC, or edge authentication.
 

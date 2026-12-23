@@ -3,7 +3,7 @@
 
 [package]
 name = "provider-refresh"
-description = "Features suite: provider credential refresh against a token issuer the gateway reaches on the test host"
+description = "Features suite: provider credential refresh against a token issuer on the test host"
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.94"

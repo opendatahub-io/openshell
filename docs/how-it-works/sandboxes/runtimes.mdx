@@ -77,7 +77,7 @@ client certificates and private keys stay outside the sandbox boundary.
 
 ### Extension Drivers
 
-Any name other than a built-in driver selects an extension driver. Point the gateway at the Unix socket where the driver listens:
+Any name other than a built-in driver selects an extension driver. Point the gateway at the Unix socket where the driver listens (on Windows, a local named pipe):
 
 ```toml
 [openshell.gateway]
@@ -87,7 +87,7 @@ compute_driver = "kyma"
 socket_path = "/run/openshell/kyma.sock"
 ```
 
-The gateway does not start or supervise extension drivers. Restrict the socket so only the gateway user can access it.
+The gateway does not start or supervise extension drivers. Restrict the socket so only the gateway user can access it. On Windows, set `socket_path` to a local named pipe such as `'\\.\pipe\kyma-compute-driver'` and run the driver and the gateway as the same account; see [Drivers](/extensibility/drivers).
 
 ## Size Sandboxes
 
@@ -298,6 +298,11 @@ On Linux with a non-root gateway, the sandbox can create files in a read-write m
 
 The Kubernetes driver runs sandboxes as pods in a sandbox namespace. It requires the [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) controller. Install the gateway with the Helm chart; see [Kubernetes setup](/kubernetes/setup).
 
+For injected mesh proxies, the administrator-owned
+[`trusted_sidecar` contract](/how-it-works/gateways/configuration#trusted-sidecar-admission)
+preserves workload credential isolation. It is disabled by default. See
+[Istio](/kubernetes/istio) for the Istio CNI with sidecars example and compatibility limits.
+
 <Warning>
 The cluster CNI must enforce `NetworkPolicy` in every sandbox namespace. Without it, sandbox pods can bypass OpenShell network policy.
 
@@ -446,5 +451,11 @@ MicroVM persists the resolved UID:GID with the writable overlay and retains it a
 On Docker and Podman, the image's `WORKDIR` becomes the workspace. Images with no `WORKDIR`, `/`, or `/sandbox` use `/sandbox`. Any other `WORKDIR` must exist in the image and be writable by the sandbox user. Kubernetes and MicroVM always use `/sandbox`.
 
 The default `/sandbox` workspace, which is also the sandbox user's `HOME`, belongs to the sandbox user, and other users cannot write to it. Docker, Podman, and Kubernetes create it with mode `0700`. MicroVM gives the image's `/sandbox` to the sandbox user and keeps the image's mode, so an image for MicroVM must not make `/sandbox` group- or world-writable. On Kubernetes, new sandboxes store the `seed-private-workspace` init command, which earlier `openshell-sandbox` binaries do not recognize; delete and recreate those sandboxes after rolling back to an earlier release.
+
+On Kubernetes, `workspace-init` copies the image's `/sandbox` into a new workspace on first use. If the image has no `/sandbox`, the workspace starts empty. Restarting with the same workspace preserves your changes.
+
+For new sandboxes, the copy runs as the sandbox UID with group 0. Restarting an existing sandbox keeps its stored init group. To use group 0 with an older template, back up your workspace and recreate the sandbox. For OpenShift images, give group 0 read access to files and read and execute access to directories under `/sandbox`, including `/sandbox` itself. The agent runs with its configured sandbox group, not group 0.
+
+Finish upgrading all gateway replicas before creating or restarting sandboxes with group 0 initialization. An older gateway can restart a sandbox with a binary that leaves newly copied files in group 0 instead of the sandbox group. Cluster admission policy must allow group 0 for `workspace-init`.
 
 Custom Docker and Podman workspaces use the workload container's writable layer, not a managed named volume. Files survive stop/start of the same container, but removing or replacing that container removes its workspace changes. Export files you need to retain before deleting the sandbox.

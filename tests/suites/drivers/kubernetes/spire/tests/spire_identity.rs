@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Gateway-owned SPIFFE identities for shared supervisors against real SPIRE
-//! (`ci/values-supervisor-spiffe.yaml`, with the `k3s-spire` fixture).
+//! Gateway-owned SPIFFE identities for shared and dedicated supervisors
+//! against real SPIRE (`k3s-spire` and `k3s-spire-dedicated`).
 //!
 //! What changes the gateway or SPIRE for every sandbox, such as replacing
 //! agents or killing supervisors, is in the `destructive` family.
@@ -113,16 +113,20 @@ async fn expect_gateway_admitted_as_restricted(cx: &Context, cluster: &Cluster) 
     Ok(())
 }
 
-/// No shared supervisor or sandbox workload Pod has a SPIFFE socket, SPIRE
+/// No supervisor or sandbox workload Pod has a SPIFFE socket, SPIRE
 /// mount, or SPIFFE environment.
 async fn expect_no_spiffe_access(cluster: &Cluster) -> Result {
-    let supervisors = cluster
-        .api::<Pod>()
-        .list(&ListParams::default().labels(SUPERVISOR_COMPONENT))
+    let selector = if Setup::dedicated() {
+        "openshell.ai/boundary-role=supervisor"
+    } else {
+        SUPERVISOR_COMPONENT
+    };
+    let supervisors = kube_support::kube::Api::<Pod>::all(cluster.client().clone())
+        .list(&ListParams::default().labels(selector))
         .await
-        .kube_context("list shared supervisor Pods")?
+        .kube_context("list supervisor Pods")?
         .items;
-    testkit::ensure!(!supervisors.is_empty(), "no shared supervisor Pods");
+    testkit::ensure!(!supervisors.is_empty(), "no supervisor Pods");
     let workloads = kube_support::kube::Api::<Pod>::all(cluster.client().clone())
         .list(&ListParams::default().labels(WORKLOAD_SELECTOR))
         .await
@@ -135,23 +139,39 @@ async fn expect_no_spiffe_access(cluster: &Cluster) -> Result {
     Ok(())
 }
 
-/// A shared supervisor acts as each sandbox's registered identity, and only
-/// that identity, to obtain its provider token. Neither the gateway, the
-/// supervisors, nor the sandboxes hold SPIFFE material. A restarted sandbox
+/// Client credentials use the registered sandbox identity without an intermediate exchange.
+#[testkit::test]
+async fn client_credentials_uses_the_sandbox_identity(cx: &mut Context) -> Result {
+    cx.expect_compute_driver("kubernetes").await?;
+    let setup = Setup::client_credentials(cx).await?;
+    let sandbox = setup.registered_sandbox(cx, "client").await?;
+    let identity = setup.spiffe_id(&sandbox);
+    let exchanges = setup.tokens.exchanges();
+    testkit::ensure!(
+        !exchanges.is_empty()
+            && exchanges
+                .iter()
+                .all(|x| !x.intermediate && x.assertion_subject == identity),
+        "unexpected client credentials requests {exchanges:?}"
+    );
+    Ok(())
+}
+
+/// A supervisor acts as each sandbox's registered identity, and only
+/// that identity, to obtain its provider token. Neither the
+/// supervisors nor the sandboxes hold SPIFFE material. A restarted sandbox
 /// acquires under the same identity; one recreated under the same name is a
 /// new sandbox, which the old registration does not cover.
 #[testkit::test]
 #[allow(clippy::too_many_lines)]
-async fn shared_supervisor_acts_as_each_sandboxs_stable_spiffe_identity(
-    cx: &mut Context,
-) -> Result {
+async fn supervisor_acts_as_each_sandboxs_stable_spiffe_identity(cx: &mut Context) -> Result {
     cx.expect_compute_driver("kubernetes").await?;
     let setup = Setup::start(cx).await?;
     let (cluster, tokens, port) = (&setup.cluster, &setup.tokens, setup.target.port());
 
     let (alpha, beta) = futures::try_join!(setup.sandbox(cx, "spa"), setup.sandbox(cx, "spb"))?;
 
-    // Without a registration entry the shared supervisor has no identity to
+    // Without a registration entry the supervisor has no identity to
     // act as, and never falls back to its own.
     let seen = call(&alpha, port).await?;
     testkit::ensure!(seen == DENIED, "an unregistered sandbox saw {seen}");
@@ -197,14 +217,24 @@ async fn shared_supervisor_acts_as_each_sandboxs_stable_spiffe_identity(
 
     // A restart is a new generation with a new sandbox instance and an empty
     // cache, and it acquires under the same SPIFFE ID.
-    let route = generation(cluster, alpha.name()).await?.route;
+    let route = if Setup::dedicated() {
+        None
+    } else {
+        Some(generation(cluster, alpha.name()).await?.route)
+    };
     alpha.stop().await?;
-    alpha.start().await?;
-    let restarted = generation(cluster, alpha.name()).await?.route;
     testkit::ensure!(
-        restarted != route,
-        "the restart kept instance route {route}"
+        spire_support::spiffe_id(&setup.gateway_id, &alpha.get().await?.id) == identities[0],
+        "identity changed while stopped"
     );
+    alpha.start().await?;
+    if let Some(route) = route {
+        let restarted = generation(cluster, alpha.name()).await?.route;
+        testkit::ensure!(
+            restarted != route,
+            "the restart kept instance route {route}"
+        );
+    }
     let before_restart = finals(&tokens.exchanges()).len();
     call_until(&alpha, port, &Setup::saw(&alpha)).await?;
     let after_restart = finals(&tokens.exchanges());

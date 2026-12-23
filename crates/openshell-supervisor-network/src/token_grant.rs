@@ -32,10 +32,11 @@
 //! Each sandbox instance selects one resolver when its networking starts, from
 //! its [`ProviderIdentitySource`]. A token is never served to another sandbox.
 //!
-//! A dedicated supervisor uses a [`SpiffeTokenGrantResolver`], which presents
+//! By default, a dedicated supervisor uses a [`SpiffeTokenGrantResolver`], which presents
 //! the supervisor's own identity from a SPIFFE Workload API socket and owns
 //! the instance's token cache and HTTP client. Without a socket, its grants
-//! fail closed with a configuration failure. A shared supervisor uses a
+//! fail closed with a configuration failure. Shared supervisors and dedicated
+//! supervisors configured for gateway acquisition use a
 //! [`GatewayTokenGrantResolver`], which requests only the final provider access
 //! token from the gateway; the gateway owns SPIRE acquisition, exchange, and
 //! caching.

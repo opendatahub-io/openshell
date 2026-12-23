@@ -465,6 +465,12 @@ impl CedarEngine {
         !self.analysis.network_permits.is_empty()
     }
 
+    /// Whether a deciding policy reads HTTP query parameters.
+    #[must_use]
+    pub fn reads_http_query(&self) -> bool {
+        !self.analysis.query_keys.is_empty()
+    }
+
     /// Returns the `NetworkConnect` hosts and host globs eligible for policy DNS.
     #[must_use]
     pub fn dns_endpoints(&self) -> &[AuthorizedNetworkEndpoint] {

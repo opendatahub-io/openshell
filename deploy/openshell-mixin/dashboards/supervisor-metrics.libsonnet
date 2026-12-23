@@ -149,4 +149,56 @@ local series(id, title, description, x, y, unit, targets, w=12) =
              ],
              w=8),
     ],
+  capacityPanels(q, y):
+    local scope = q.metricsClusterScope;
+    local metric(suffix) = 'openshell_server_supervisor_pool_' + suffix + '{' + scope + '}';
+    local fresh = '(' + metric('snapshot_timestamp_seconds') + ' > 0) and (time() - ' + metric('snapshot_timestamp_seconds') + ' < 60)';
+    local pool = q.metricsClusterLabel + ', namespace, openshell_release';
+    local observed(suffix) = '(' + metric(suffix) + ' and on(' + q.metricsClusterLabel + ', namespace, openshell_release, job, instance) (' + fresh + '))';
+    local maximum(suffix) = 'max by (' + pool + ') ' + observed(suffix);
+    local legend = '{{' + q.metricsClusterLabel + '}} · {{namespace}} · {{openshell_release}}';
+    [
+      g.panel.row.new('Shared supervisor pool capacity') + {
+        id: 46,
+        collapsed: false,
+        gridPos: { x: 0, y: y, w: 24, h: 1 },
+        panels: [],
+      },
+      series(47,
+             'Supervisor allocation per reporting gateway',
+             'Pool members divided by configured members per gateway and the count of gateway snapshots newer than 60 seconds. Uses all gateway targets in the selected clusters; missing scrapes reduce reported capacity.',
+             0,
+             y + 1,
+             'percent',
+             [{ expr: '100 * max by (' + pool + ') (' + observed('members') + ' / ' + metric('max_members_per_gateway') + ') / count by (' + pool + ') (' + fresh + ')', legend: legend }]),
+      series(48,
+             'Allocated sandbox capacity',
+             'Charged slots, including prepared runtimes and reservations, divided by live members and their configured slot limit. Pool observations are deduplicated across gateways. Uses snapshots newer than 60 seconds.',
+             12,
+             y + 1,
+             'percent',
+             [{ expr: '100 * max by (' + pool + ') (' + observed('allocated_slots') + ' / (' + metric('members') + ' * ' + metric('max_instances_per_member') + ' > 0))', legend: legend }]),
+      series(49,
+             'Shared pool allocation and configured limits',
+             'Fresh replicated pool counts and per-replica limits, deduplicated by installation rather than summed across gateway observations.',
+             0,
+             y + 8,
+             'short',
+             [
+               { expr: maximum('members'), legend: legend + ' · Members' },
+               { expr: maximum('allocated_slots'), legend: legend + ' · Slots used' },
+               { expr: maximum('max_instances_per_member'), legend: legend + ' · Slots per supervisor' },
+               { expr: maximum('max_members_per_gateway'), legend: legend + ' · Supervisors per gateway' },
+             ]),
+      series(50,
+             'Pool observation age and ownership stability',
+             'Snapshot age in seconds for each gateway and whether its pool ownership permits downscale. Deployment readiness is checked separately by KEDA.',
+             12,
+             y + 8,
+             'short',
+             [
+               { expr: 'time() - (' + metric('snapshot_timestamp_seconds') + ' > 0)', legend: '{{' + q.metricsInstanceLabel + '}} · Age seconds' },
+               { expr: metric('downscale_safe'), legend: '{{' + q.metricsInstanceLabel + '}} · Ownership stable' },
+             ]),
+    ],
 }

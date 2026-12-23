@@ -528,7 +528,10 @@ OpenShell inspects complete client text messages. It does not inspect binary
 frames or messages from the server. If the endpoint carries provider
 credentials, OpenShell closes the connection with close code `1008` when the
 client sends a binary frame, because it cannot check the frame for credentials.
-Set `allow_uninspected_credentials: true` to relay binary frames anyway. Set
+Set `allow_uninspected_credentials: true` to opt out of this credential check.
+If only `access: read-only` grants the upgrade, `enforce` closes the connection
+with code `1008` on a client binary message. In `audit` mode, OpenShell logs
+the message decision and forwards the message if the credential check allows it. Set
 `websocket_credential_rewrite: true` when client text messages contain credential
 placeholders that must be resolved. This explicitly authorizes WebSocket text
 rewriting for ordinary static credentials, including credentials with HTTP placement metadata.

@@ -148,6 +148,7 @@ fn sandbox_with_phase_ws(
             resource_version: "7".to_string(),
         });
     proto::Sandbox {
+        parent: None,
         metadata: Some(proto::datamodel::v1::ObjectMeta {
             id: format!("id-{name}"),
             name: name.to_string(),
@@ -645,6 +646,7 @@ impl OpenShell for TestOpenShell {
             return Ok(Response::new(proto::ListSandboxesResponse {
                 sandboxes,
                 next_page_token,
+                parent: None,
             }));
         }
         Ok(Response::new(proto::ListSandboxesResponse {
@@ -653,6 +655,7 @@ impl OpenShell for TestOpenShell {
                 sandbox_with_phase("beta", proto::SandboxPhase::Provisioning),
             ],
             next_page_token: String::new(),
+            parent: None,
         }))
     }
 
@@ -780,7 +783,10 @@ impl OpenShell for TestOpenShell {
             let _ = tx
                 .send(Ok(proto::ExecSandboxEvent {
                     payload: Some(proto::exec_sandbox_event::Payload::Exit(
-                        proto::ExecSandboxExit { exit_code: 7 },
+                        proto::ExecSandboxExit {
+                            exit_code: 7,
+                            ..Default::default()
+                        },
                     )),
                 }))
                 .await;
@@ -1387,6 +1393,71 @@ async fn health_returns_curated_snapshot() {
     let h = client.health().await.unwrap();
     assert_eq!(h.status, SdkServiceStatus::Healthy);
     assert_eq!(h.version, "test-1.2.3");
+}
+
+#[tokio::test]
+async fn edge_channel_reconnects_after_websocket_disconnect() {
+    use futures::SinkExt;
+    use openshell_sdk::raw::{GrpcClient, HealthRequest};
+    use openshell_sdk::transport::build_edge_channel;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    async fn relay_one_connection(edge: &TcpListener, gateway: &str) {
+        let (socket, _) = edge.accept().await.unwrap();
+        openshell_core::net::set_tcp_nodelay_best_effort(&socket);
+        let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+        let mut grpc = openshell_core::net::connect_tcp_nodelay_best_effort(
+            gateway.strip_prefix("http://").unwrap(),
+        )
+        .await
+        .unwrap();
+        let mut buf = [0; 8192];
+        loop {
+            tokio::select! {
+                frame = ws.next() => match frame.unwrap().unwrap() {
+                    Message::Binary(data) => grpc.write_all(&data).await.unwrap(),
+                    Message::Close(_) => return,
+                    _ => {}
+                },
+                read = grpc.read(&mut buf) => {
+                    let n = read.unwrap();
+                    assert_ne!(n, 0);
+                    ws.send(Message::binary(buf[..n].to_vec())).await.unwrap();
+                }
+            }
+        }
+    }
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let gateway = start_mock(Arc::new(MockState::default())).await;
+        let edge = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", edge.local_addr().unwrap());
+        let mut client = tokio::select! {
+            () = relay_one_connection(&edge, &gateway) => panic!("first tunnel closed early"),
+            client = async {
+                let channel = build_edge_channel(&endpoint, "fixture").await.unwrap();
+                let mut client = GrpcClient::new(channel);
+                client.health(HealthRequest {}).await.unwrap();
+                client
+            } => client,
+        };
+        // Dropping the first relay closes its WebSocket. A call racing EOF can fail once.
+        tokio::select! {
+            () = relay_one_connection(&edge, &gateway) => panic!("second tunnel closed early"),
+            result = async {
+                match client.health(HealthRequest {}).await {
+                    Ok(response) => response,
+                    Err(error) => {
+                        assert!(std::error::Error::source(&error).is_some(), "{error}");
+                        client.health(HealthRequest {}).await.unwrap()
+                    }
+                }
+            } => assert_eq!(result.into_inner().status, proto::ServiceStatus::Healthy as i32),
+        }
+    })
+    .await
+    .expect("edge channel did not reconnect");
 }
 
 #[tokio::test]

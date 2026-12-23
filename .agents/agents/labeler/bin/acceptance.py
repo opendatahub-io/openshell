@@ -169,13 +169,28 @@ def evaluate_pr_accepted_work(
         except subprocess.CalledProcessError as exc:
             if "(HTTP 404)" not in (exc.stderr or ""):
                 raise
-    return acceptance_evidence(
+    evidence = acceptance_evidence(
         author,
         repository=repository,
         maintainers=maintainers,
         permission=permission,
         closing_issues=_closing_issue_facts(repository, pr["number"], api),
     )
+    if evidence is not None:
+        return evidence
+    return _recorded_label_evidence(repository, pr["number"], api)
+
+
+def _recorded_label_evidence(repository: str, number: int, api: Callable):
+    """Return evidence when the PR currently carries the accepted label.
+
+    GitHub lets only accounts with triage access or above apply labels, so the
+    label records a deliberate decision; who applied it does not matter.
+    """
+    labels = api(f"repos/{repository}/issues/{number}/labels?per_page=100", pages=True)
+    if any(label["name"] == ACCEPTED_LABEL for label in labels):
+        return {"basis": "recorded_label"}
+    return None
 
 
 def check_issue_accepted_work(

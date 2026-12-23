@@ -229,11 +229,9 @@ client requests remain routable through peer relay.
 
 ## Monitor Capacity
 
-Each gateway replica exposes Prometheus metrics on port `9090`
-(`service.metricsPort`). Scrape every gateway pod, not the Service, because
-these signals describe one replica. Refer to
-[Gateway Metrics](/observability/gateway-metrics) for the full catalog, scrape
-configuration, and access control.
+Capacity metrics describe one gateway replica. See
+[Scrape with Prometheus](/observability/metrics#scrape-with-prometheus) to
+collect metrics from each gateway pod.
 
 | Signal | Metrics | Use |
 |---|---|---|
@@ -407,6 +405,172 @@ Disabling autoscaling renders `spec.replicas` from `replicaCount` again,
 which defaults to 1, so set `replicaCount` to the replica count you want in
 that upgrade.
 </Warning>
+
+### Autoscale on CPU, Memory, and Capacity with KEDA
+
+Select the `keda` provider to scale gateways on CPU, memory, and optional shared
+supervisor capacity. Gateway CPU/memory scaling works with dedicated supervisors,
+shared supervisor Deployments, and node supervisor DaemonSets. CPU uses utilization
+against the container request. Memory can use an absolute working-set target.
+Capacity uses the configured shared pool limits.
+KEDA's HPA chooses the largest replica recommendation, so any signal can add
+replicas and all signals must permit a reduction.
+
+Install KEDA 2.18 or newer, Metrics Server, and Prometheus before enabling this
+provider.
+Use a gateway Deployment and external PostgreSQL. Supervisor replica autoscaling
+requires `supervisor_topology: gateway`. Dedicated supervisors are managed by the
+gateway; node supervisor DaemonSets follow eligible nodes. Neither receives a
+supervisor autoscaler.
+Both autoscaling providers default to `hpa`; existing installations keep their
+current behavior unless you select `keda`.
+
+```yaml
+workload:
+  kind: deployment
+server:
+  externalDbSecret: openshell-postgres
+resources:
+  requests:
+    cpu: 500m
+    memory: 512Mi
+autoscaling:
+  enabled: true
+  provider: keda
+  minReplicas: 2
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 80
+  targetMemoryAverageValue: 768Mi
+  targetCapacityUtilizationPercentage: 75
+gatewayConfig:
+  openshell.drivers.kubernetes:
+    supervisor_topology: gateway
+supervisor:
+  resources:
+    requests:
+      cpu: 500m
+      memory: 768Mi
+  autoscaling:
+    enabled: true
+    provider: keda
+    minReplicas: 2
+    maxReplicas: 8
+    targetCPUUtilizationPercentage: 80
+    targetMemoryAverageValue: 1Gi
+    targetCapacityUtilizationPercentage: 75
+keda:
+  prometheus:
+    serverAddress: http://prometheus.monitoring.svc:9090
+```
+
+Prometheus must scrape each gateway with `namespace`, `openshell_release`, `job`,
+and `instance` labels. Set `openshell_release` to the Helm release name. In
+multi-cluster Prometheus, scope gateway and pool queries with
+`keda.prometheus.metricLabels`, for example `{cluster: production}`. See
+[Capacity and Autoscaling](/observability/metrics#capacity-and-autoscaling) for
+the metric names and how to read them.
+For an authenticated Prometheus API, set
+`keda.prometheus.authenticationRef` to an existing KEDA TriggerAuthentication
+reference.
+
+Gateway capacity scaling defaults to 75% with shared supervisor Deployments
+and node supervisor DaemonSets. Set
+`autoscaling.targetCapacityUtilizationPercentage: null` to disable that trigger
+and scale gateways on CPU/memory alone. With dedicated supervisors, the chart
+automatically omits the capacity trigger and uses CPU/memory targets without
+shared pool metrics. Keep `supervisor.autoscaling.enabled: false`
+in dedicated and node deployments; only the gateway Deployment is an autoscaling
+target in those configurations.
+
+With a 75% capacity target, the capacity recommendations are
+`ceil(supervisors / (maxMembersPerGateway × 0.75))` for gateways and
+`ceil(allocated slots / (maxInstancesPerMember × 0.75))` for supervisors.
+Targets and CPU/memory settings are independent for each deployment. Set a
+CPU or memory target to null to disable it. Use either
+`autoscaling.targetMemoryAverageValue` or
+`autoscaling.targetMemoryUtilizationPercentage` for gateway memory, not both.
+`autoscaling.metrics` remains specific to the native `hpa` provider.
+
+The default `hpa` provider supports resource-only autoscaling without KEDA or
+Prometheus. Both native HPAs accept CPU utilization and absolute memory targets.
+Set either target to null to use the other alone.
+Without a gateway capacity trigger, the maximum shared supervisor Deployment
+count must fit behind the minimum gateway replica count, since supervisor
+allocation no longer adds gateways.
+
+To switch between `hpa` and `keda`, use two Helm upgrades in a maintenance
+window. A single upgrade can create the new autoscaler before Helm removes
+the old one, and KEDA rejects a Deployment already controlled by another HPA.
+
+1. Record each Deployment's current replica count. Set `replicaCount` and
+   `supervisor.replicas` to those counts and disable both `autoscaling.enabled`
+   and `supervisor.autoscaling.enabled`. Apply that values file. Wait until
+   both ScaledObjects and their HPAs are gone with
+   `kubectl -n openshell get scaledobjects,hpa`. For a native HPA installation
+   without KEDA installed, check `kubectl -n openshell get hpa` instead.
+2. Select the new provider and enable the autoscalers in a second upgrade.
+   Start with each `minReplicas` set to its recorded count and compatible
+   `maxReplicas`. When selecting `hpa`, the maximum supervisor count must fit
+   behind the gateway minimum. Keep the explicit replica counts from step 1
+   in the values file for a later return to manual scaling.
+
+These steps apply in both directions. Enabling autoscaling again removes
+`spec.replicas`, so the brief replica reset described above can still occur;
+the new autoscaler restores the configured minimum.
+
+Capacity targets follow the cluster's standard HPA tolerance. With the usual
+10% tolerance, a 75% target starts scale-up above approximately 82.5% allocation.
+Scaling also takes a scrape, reconciliation, and Pod startup. Capacity limits
+remain enforced during that delay; a burst that fills the pool can still receive
+admission refusals.
+Scaling adds room for new assignments and does not move healthy sandbox owners.
+A 75% allocation target does not guarantee enough room to lose one member.
+
+A separate membership guard holds the current replica count during handoff,
+unresolved ownership, or the first 30 seconds after membership changes. It also
+holds when removing one live member would leave insufficient capacity for the
+charged sandbox slots or supervisor sessions. Configure the settling interval with
+`gatewayConfig."openshell.gateway".membership_settle_secs` (default
+`30`). Zero skips the timed wait; ownership and capacity checks remain active.
+The chart omits this key unless configured, so upgrades with older gateway images
+keep working. Set it only when the gateway image supports the setting.
+Use the same value on all gateways; changing it requires a gateway rollout.
+The guard protects a pool containing a
+disconnected Pod even when Kubernetes still considers that Pod ready. Capacity,
+CPU, and memory triggers can still request scale-up while the guard holds.
+
+The guard uses an external `Value` metric with a target of one. A value of one
+tells the HPA to retain its current count; zero releases that hold to the other
+triggers. OpenShell does not read Deployment replica counts or need additional
+Kubernetes permissions. Missing membership observations or snapshots older than
+`keda.prometheus.snapshotMaxAgeSeconds` make the guard fail, preventing scale-in
+while the other triggers can still request scale-up.
+
+With dedicated supervisors, the gateway guard uses only gateway membership
+and its freshness. It holds during membership changes and when only one live
+gateway remains, without querying shared supervisor pool metrics. Shared
+topologies retain the pool ownership and remaining-capacity checks even when
+the gateway capacity trigger is disabled, so gateway scale-in preserves the
+capacity to serve the healthy supervisors. Resource targets determine demand
+when the capacity trigger is disabled.
+
+Scale-down defaults to a five-minute stabilization window and at most one
+removal every two minutes. With KEDA, retain exactly one `Pods` scale-down policy
+with `value: 1`, or disable scale-down with `selectPolicy: Disabled`. The removal
+period must be at least the larger of 30 seconds (membership expiry) and
+`membership_settle_secs`, plus `snapshotMaxAgeSeconds` plus twice
+`pollingInterval` (120 seconds with the defaults). This lets membership expiry
+and old metric observations settle before another removal. The chart rejects
+faster or multiple-member removals; the native HPA provider retains configurable
+scaling policies. Inspect `kubectl get scaledobjects,hpa` and
+`kubectl describe scaledobject <release>` to diagnose these conditions.
+
+The guard's hold recommendation enters the HPA stabilization history. Each
+membership change can therefore delay the next removal by the settling interval
+plus `behavior.scaleDown.stabilizationWindowSeconds`. Gateway session rebalancing
+can reset the supervisor guard too. To scale in faster, shorten stabilization
+for both autoscalers and, if needed, the membership settling interval; keep the
+required removal cadence above.
 
 ### Autoscale on Custom Metrics
 
@@ -606,7 +770,12 @@ Tune the pool through the top-level `supervisor` values.
 Each supervisor authenticates with a gateway-minted supervisor token and a
 Pod-bound token for the chart's `<release>-supervisor` ServiceAccount. Allow
 only cluster administrators to create Pods that use that ServiceAccount or to
-`create` its `serviceaccounts/token` subresource.
+`create` its `serviceaccounts/token` subresource. When either token rotates,
+the supervisor presents the new tokens over its existing gateway connection,
+and the gateway verifies them again. The connection stays open while the tokens
+remain valid, and closes when verification fails or the supervisor Pod is gone.
+Until the gateway and supervisor both run a release with this behavior, the
+supervisor reconnects whenever a token expires.
 
 Supervisors from earlier releases send no Pod-bound token, so the gateway
 admits a supervisor without one until you set
@@ -660,7 +829,10 @@ reconnect.
 
 Set `supervisor.autoscaling.enabled` to let a HorizontalPodAutoscaler manage
 the supervisor replica count. Your cluster must provide the Kubernetes resource
-metrics API, usually through Metrics Server.
+metrics API, usually through Metrics Server. The default `hpa` provider also
+accepts `supervisor.autoscaling.targetCPUUtilizationPercentage` when you set a
+positive `supervisor.resources.requests.cpu`. Set the memory target to null
+for CPU-only scaling, or configure both targets to scale on either resource.
 
 ```yaml
 gatewayConfig:
@@ -706,7 +878,10 @@ limit is reached, `openshell sandbox create` fails at once with
 Rendering fails when
 `supervisor.replicas` or `supervisor.autoscaling.maxReplicas` exceeds
 `replicaCount` × `maxMembersPerGateway`; with gateway autoscaling, the chart
-uses `autoscaling.minReplicas`.
+uses `autoscaling.minReplicas`. With gateway KEDA capacity scaling enabled,
+it uses `autoscaling.maxReplicas`, because the supervisor-capacity trigger adds
+gateways as the pool grows. Disabling that trigger retains the minimum-gateway
+bound. Size the database for that maximum and rollout headroom.
 
 To run more supervisors, raise `replicaCount` or `maxMembersPerGateway`. More
 than one gateway replica needs an external PostgreSQL database and a
@@ -805,4 +980,4 @@ the new topology.
 - To configure user authentication and authorization, refer to
   [Access Control](/kubernetes/access-control).
 - To scrape and alert on gateway metrics, refer to
-  [Gateway Metrics](/observability/gateway-metrics).
+  [Metrics](/observability/metrics).

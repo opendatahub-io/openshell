@@ -100,13 +100,13 @@ The profile defines the refresh strategy and Graph network policy. The `tenant_i
 
 ## Create the Provider
 
-Create the provider with the current Microsoft Graph access token:
+Export the current access token as `MS_GRAPH_ACCESS_TOKEN` in your shell, then create the provider.
 
 ```shell
 openshell provider create \
   --name microsoft-mail \
   --type microsoft-graph-mail \
-  --credential MS_GRAPH_ACCESS_TOKEN="$MS_GRAPH_ACCESS_TOKEN"
+  --credential MS_GRAPH_ACCESS_TOKEN
 ```
 
 The current CLI requires an initial credential at provider creation time. Refresh material is configured separately and is not injected into the sandbox.

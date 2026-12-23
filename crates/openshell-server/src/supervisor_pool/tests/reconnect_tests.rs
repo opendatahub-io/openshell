@@ -40,6 +40,7 @@ impl openshell_core::proto::supervisor_host::v1::supervisor_host_server::Supervi
             token_id: "repro".into(),
             expires_at: i64::MAX,
             node: None,
+            pod_uid: None,
         };
         let (_, stream) = self
             .0

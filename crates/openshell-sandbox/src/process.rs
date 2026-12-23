@@ -2033,6 +2033,36 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn omitted_filesystem_policy_grants_the_workdir() {
+        if sandbox::linux::require_landlock_abi().is_err() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let workdir = root.path().join("workdir");
+        let sibling = root.path().join("sibling");
+        std::fs::create_dir(&workdir).unwrap();
+        std::fs::write(&sibling, b"outside").unwrap();
+        let policy = openshell_policy::parse_sandbox_policy("version: 1")
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let prepared = prepare_child_sandbox(&policy, workdir.to_str(), &[])
+            .expect("prepare workdir grant")
+            .expect("prepared sandbox");
+        std::thread::spawn(move || {
+            sandbox::linux::enforce(prepared).unwrap();
+            std::fs::write(workdir.join("marker"), b"inside").unwrap();
+            assert_eq!(
+                std::fs::read(sibling).unwrap_err().kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn runtime_ca_paths_are_added_to_the_effective_read_only_policy() {
         let mut policy = policy_with_process(ProcessPolicy::default());
         policy.filesystem.read_only = vec![PathBuf::from("/usr")];
@@ -2061,6 +2091,9 @@ mod tests {
     #[test]
     #[allow(unsafe_code)]
     fn runtime_ca_material_remains_readable_after_landlock_for_non_root_workload() {
+        if sandbox::linux::require_landlock_abi().is_err() {
+            return;
+        }
         let root = tempfile::tempdir_in("/tmp").unwrap();
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let ca_directory = root.path().join("openshell-supervisor-ca");
@@ -2075,14 +2108,15 @@ mod tests {
         }
 
         let mut policy = policy_with_process(ProcessPolicy::default());
+        policy.filesystem.include_workdir = false;
         policy.landlock = LandlockPolicy {
             compatibility: openshell_core::policy::LandlockCompatibility::HardRequirement,
         };
         let runtime_paths =
             ca_runtime_read_only_paths(Some(&(certificate.clone(), bundle.clone())));
-        let Ok(Some(prepared)) = prepare_child_sandbox(&policy, None, &runtime_paths) else {
-            return;
-        };
+        let prepared = prepare_child_sandbox(&policy, root.path().to_str(), &runtime_paths)
+            .expect("prepare runtime CA grants")
+            .expect("prepared sandbox");
 
         match unsafe { fork() }.expect("fork should succeed") {
             ForkResult::Child => {
