@@ -1,4 +1,3 @@
-# SPDX-FileCopyrightText: Copyright (c) 2026 Red Hat, Inc.
 # SPDX-License-Identifier: Apache-2.0
 
 """ODH pytest configuration for the shared task scripts."""
