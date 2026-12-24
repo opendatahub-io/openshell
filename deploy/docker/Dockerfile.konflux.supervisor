@@ -108,7 +108,7 @@ RUN . /tmp/build-env && \
 # ---------------------------------------------------------------------------
 # ubi-minimal-pqc already ships DEFAULT:PQ. No runtime RPMs: the binary is
 # copied onto the base as-is, so this stage has no Hermeto RPM prefetch.
-FROM registry.redhat.io/ubi9/ubi-minimal-pqc:9.9@sha256:796ebd120739af6983ec875b236db0d7cd6ef77a1a45c3bfe587e62a5d65da78
+FROM registry.redhat.io/ubi9/ubi-minimal-pqc:9.9@sha256:61a3ca2522f175febb87ad1845329089cd922fc0034cebb43b957d591deef3fd
 
 # Fail the build if the PQC base stops shipping DEFAULT:PQ.
 RUN test "$(cat /etc/crypto-policies/config)" = "DEFAULT:PQ"
