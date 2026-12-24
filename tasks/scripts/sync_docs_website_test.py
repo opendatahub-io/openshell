@@ -18,8 +18,7 @@ import pytest
 import sync_docs_website as sdw
 import yaml
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
+WORKFLOWS_DIR = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 
 
 def read_yaml(path: Path) -> dict:
@@ -58,12 +57,6 @@ def test_dev_release_workflow_syncs_and_publishes_docs_once() -> None:
 
 
 def test_stable_release_workflow_syncs_and_publishes_docs_once() -> None:
-    if (
-        not (WORKFLOWS_DIR / "release.yml").exists()
-        and (REPO_ROOT / "odh" / "README.md").is_file()
-    ):
-        pytest.skip("ODH releases through Konflux")
-
     tag_job = read_workflow("release.yml")["jobs"]["publish-fern-docs"]
     assert tag_job["needs"] == [
         "build",
