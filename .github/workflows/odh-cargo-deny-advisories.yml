@@ -1,9 +1,7 @@
-# Midstream RustSec advisory scan. Catch crate CVEs in Cargo.lock early,
-# before a build is released on a GA branch. Kept separate from
-# cargo-deny.yml so ODH does not depend on NVIDIA self-hosted runners or
-# the NVIDIA CI image.
+# Check ODH Rust dependencies and policy fixtures on a GitHub-hosted runner.
+# Keep this workflow independent of the upstream release CI image.
 
-name: ODH Cargo Deny Advisories
+name: ODH Cargo Deny
 
 on:
   schedule:
@@ -23,8 +21,8 @@ env:
   MISE_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
 jobs:
-  advisories:
-    name: Cargo Deny advisories
+  cargo-deny:
+    name: Cargo Deny
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -41,28 +39,37 @@ jobs:
           install: false
           experimental: true
 
-      # Pin rust + cargo-deny from mise.lock. rust is required for cargo metadata.
       - name: Install cargo-deny
+        id: install-cargo-deny
         run: mise install --locked rust github:EmbarkStudios/cargo-deny
 
       # mise shims re-apply mise.toml RUSTC_WRAPPER=sccache. env -u before
       # `cargo` is not enough. Call the real binaries and drop the wrapper
       # so cargo metadata does not need sccache (this job does not install it).
-      - name: Check dependency advisories
+      - name: Check dependencies
         run: |
           set -euo pipefail
           cargo_bin="$(mise which cargo)"
           deny_bin="$(mise which cargo-deny)"
-          env -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER \
+          env -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER \
             CARGO="$cargo_bin" \
             PATH="$(dirname "$cargo_bin"):$(dirname "$deny_bin"):$PATH" \
-            "$deny_bin" check advisories
+            "$deny_bin" check
+
+      - name: Check crypto dependency policy fixtures
+        if: ${{ !cancelled() && steps.install-cargo-deny.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          mise install --locked python uv
+          mise exec rust github:EmbarkStudios/cargo-deny python uv -- \
+            env -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER \
+            uv run --no-project python tasks/scripts/test-crypto-dependency-policy.py
   notify-slack:
     name: Notify Slack on failure
-    needs: advisories
+    needs: cargo-deny
     if: >-
       ${{ always() &&
-          needs.advisories.result == 'failure' &&
+          needs.cargo-deny.result == 'failure' &&
           github.repository == 'red-hat-data-services/openshell' }}
     runs-on: ubuntu-latest
     permissions: {}
@@ -78,7 +85,7 @@ jobs:
           fi
 
           message="$(printf '%s\n%s' \
-            ':x: ODH Cargo Deny Advisories' \
+            ':x: ODH Cargo Deny' \
             "Run: $WORKFLOW_RUN_URL")"
 
           jq -nc \
