@@ -4,6 +4,18 @@ There is automation to auto-sync upstream commits to downstream, but in case of 
 
 Merge `NVIDIA/OpenShell` `main` into `opendatahub-io/openshell` `main`. Use merge, not rebase.
 
+## ODH release and dependency checks
+
+ODH and RHDS build and release OpenShell through Konflux. The upstream
+GitHub release instructions in `CI.md` apply to the upstream repository.
+Keep the workflows retired in the `openshell-upstream` source-sync mapping
+deleted when resolving a manual sync. The ODH-to-RHDS sync carries the
+workflow deletions downstream.
+
+Use **ODH Cargo Deny** in GitHub Actions for the scheduled dependency scan
+or to run it manually. It checks advisories, bans, licenses, and sources and
+runs the crypto dependency policy fixtures.
+
 ## Fetch remotes
 
 Clone your fork of `opendatahub-io/openshell`. That remote is `origin`, which you push to for the PR. Add NVIDIA as `upstream` and the ODH repo as `odh` if they are missing.

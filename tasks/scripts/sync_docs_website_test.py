@@ -18,21 +18,26 @@ import pytest
 import sync_docs_website as sdw
 import yaml
 
+WORKFLOWS_DIR = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+
 
 def read_yaml(path: Path) -> dict:
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
 def read_workflow(name: str) -> dict:
-    path = Path(__file__).resolve().parents[2] / ".github" / "workflows" / name
+    path = WORKFLOWS_DIR / name
     return yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
 
 
-def test_release_workflows_sync_and_publish_docs_once() -> None:
-    dev = read_workflow("release-dev.yml")
-    tag = read_workflow("release.yml")
-    dev_job = dev["jobs"]["publish-fern-docs"]
-    tag_job = tag["jobs"]["publish-fern-docs"]
+def assert_workflow_syncs_docs_once(name: str) -> None:
+    workflow_text = (WORKFLOWS_DIR / name).read_text(encoding="utf-8")
+    assert workflow_text.count("uses: ./.github/workflows/sync-docs.yml") == 1
+    assert "fern generate --docs" not in workflow_text
+
+
+def test_dev_release_workflow_syncs_and_publishes_docs_once() -> None:
+    dev_job = read_workflow("release-dev.yml")["jobs"]["publish-fern-docs"]
 
     assert dev_job["needs"] == [
         "compute-versions",
@@ -48,7 +53,11 @@ def test_release_workflows_sync_and_publish_docs_once() -> None:
     assert dev_job["with"]["publish"] == "true"
     assert dev_job["with"]["display_name"] == "Dev"
     assert "availability" not in dev_job["with"]
+    assert_workflow_syncs_docs_once("release-dev.yml")
 
+
+def test_stable_release_workflow_syncs_and_publishes_docs_once() -> None:
+    tag_job = read_workflow("release.yml")["jobs"]["publish-fern-docs"]
     assert tag_job["needs"] == [
         "build",
         "publish",
@@ -61,18 +70,11 @@ def test_release_workflows_sync_and_publish_docs_once() -> None:
         tag_job["with"]["display_name"] == "Latest (v${{ needs.build.outputs.semver }})"
     )
     assert tag_job["with"]["publish"] == "true"
-    assert "publish-fern-docs" not in read_workflow("release-publish.yml")["jobs"]
+    assert_workflow_syncs_docs_once("release.yml")
 
-    for workflow_name in ("release-dev.yml", "release.yml"):
-        workflow_path = (
-            Path(__file__).resolve().parents[2]
-            / ".github"
-            / "workflows"
-            / workflow_name
-        )
-        workflow_text = workflow_path.read_text(encoding="utf-8")
-        assert workflow_text.count("uses: ./.github/workflows/sync-docs.yml") == 1
-        assert "fern generate --docs" not in workflow_text
+
+def test_release_publish_workflow_leaves_docs_publication_to_callers() -> None:
+    assert "publish-fern-docs" not in read_workflow("release-publish.yml")["jobs"]
 
 
 def test_sync_workflow_serializes_sync_and_publish() -> None:
